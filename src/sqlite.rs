@@ -81,6 +81,30 @@ impl SqliteConnection {
         Ok(Self { inner: Arc::new(Mutex::new(connection)) })
     }
 
+    /// Close the native connection on a blocking worker.
+    ///
+    /// Waits for any running operation on this handle. All shared references
+    /// become unusable after a successful close. Repeated closes succeed.
+    /// If SQLite reports a close error, retain the handle so close can be retried.
+    /// Once dispatched, closing may finish even if the awaiting task is cancelled.
+    pub async fn close(&self) -> Result<()> {
+        let mut guard = self.inner.clone().lock_owned().await;
+        if guard.0.is_none() {
+            return Ok(());
+        }
+        let permit = BLOCKING_JOBS.acquire().await?;
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            let _permit = permit;
+            if let Some(connection) = guard.0.take() {
+                if let Err((connection, error)) = connection.close() {
+                    guard.0 = Some(connection);
+                    return Err(error.into());
+                }
+            }
+            Ok(())
+        }).await?
+    }
+
     /// Execute trusted SQL. A started batch may finish after caller cancellation.
     /// Unfinished transactions are rolled back before another caller can use
     /// this connection. Statements committed before an error are not undone.

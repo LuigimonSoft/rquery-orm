@@ -33,7 +33,12 @@ Started batches may finish after caller cancellation. SQL batches are trusted in
 Empty paths are rejected; SQLite URI interpretation is disabled. Open, setup
 and worker errors are exposed through SqliteConnectionError. Unfinished
 transactions are rolled back before reuse; a failed rollback discards the
-connection. Native handle destruction is dispatched off the async executor.
+connection. Use close().await for deterministic native resource release across
+all shared references; repeated closes succeed, and operations on a closed
+handle return SqliteBatchError::Unusable. Implicit last-handle destruction
+is dispatched off the async executor, including when the handle outlives
+the Tokio runtime. Implicit destruction is asynchronous; await close() when
+file removal or immediate resource release is required.
 
 Compatibility: adding Sqlite to the public DbKind and DatabaseRef enums
 requires downstream exhaustive matches to add a Sqlite arm (or wildcard).
