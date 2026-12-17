@@ -272,6 +272,44 @@ writes, new composite-key API, generated keys, transactions or migrations
 are included.
 Linux uses existing LCOV instrumentation and Sonar remains GREEN-only.
 
+## Explicit-key UPDATE milestone
+
+The existing Crud::update_async(&entity) -> anyhow::Result<()> is the only
+write operation under test. A SQLite opt-in entity with one explicit i32
+key updates the matching row's non-key fields, including ordinary apostrophe
+text, i64, bool and nullable text. A second row must remain unchanged.
+The fixture has a physical primary key and a BEFORE UPDATE OF Id trigger
+that rejects even an assignment of the key to itself; the key belongs in
+the predicate, not SET. Constant DDL/DML is fixture setup only.
+
+Missing-row contract for this increment: zero matches is a successful
+no-op, consistent with the existing server update path which discards the
+affected-row count. No insert/upsert is implied. Updating identical values
+also succeeds. The issue requires defining not-found semantics but does not
+prescribe an error for zero matches. Existing API and legacy behavior remain
+unchanged. No DELETE, composite-key API, transactions or migrations.
+
+RED run 50045551806 confirmed all three runtime failures at the existing
+SQLite CRUD guard. GREEN uses a default opt-in update values hook, private
+statement builder and existing serialized blocking worker. The key is
+separated from SET, names are quoted and values bound. Zero direct changes
+is success, including missing rows; more than one is an error after execution
+(not rollback). A physical unique key is a schema precondition; trigger
+effects are outside direct-row guarantees. Review contracts demonstrate
+both matching rows remain changed after AffectedRows on a nonunique key,
+with the nonmatching sibling intact, and RAISE(IGNORE) returns success
+without changing the fixture. No atomic rollback guarantee is introduced.
+Manual hooks cover key position/case, duplicate and missing/NULL keys,
+default hook, composite rejection and validation. Typed physical checks
+cover UUID, Decimal TEXT, BLOB, DateTime, quoted names and NULL to Some.
+REPLACE/IGNORE, NOT NULL and FK conflicts preserve the fixture and leave
+the connection usable. PostgreSQL real UPDATE checks present/missing keys
+and sibling isolation; manual legacy SQL/params are checked for both styles.
+Additional contracts cover
+unsupported metadata, empty SET, exclusions, prepare/constraint errors and
+closed handles. No legacy builders, dependencies or CI gates change.
+Linux uses existing LCOV instrumentation and Sonar remains GREEN-only.
+
 ## Acceptance matrix
 
 | Contract | Required executable coverage |

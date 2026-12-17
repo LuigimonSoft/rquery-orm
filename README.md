@@ -74,7 +74,7 @@ scale-preserving Decimal, and space-separated datetime with matching
 fractional-second formatting. Alternate valid representations can be
 decoded but need explicit text predicates or data normalization to match.
 See [SQLite contracts](tests/sqlite_contract/README.md#single-terminal-and-textual-equality)
-for details. SQLite currently supports only explicit-key INSERT among write operations.
+for details. SQLite currently supports explicit-key INSERT and UPDATE among write operations.
 
 ### SQLite simple-key lookup
 
@@ -133,12 +133,33 @@ not a constraint. Without physical uniqueness, repeated keys can be inserted.
 Triggers are outside the no-overwrite guarantee. The affected-row check
 measures direct SQLite changes only; a count error does not imply absence
 of trigger side effects. No generated keys, upsert,
-UPDATE, DELETE or transaction APIs are introduced. As with the existing
+DELETE or transaction APIs are introduced. As with the existing
 blocking worker, a dispatched write may finish after caller cancellation.
 Manual Persistable implementations can opt in through sqlite_insert_values;
 the default remains unsupported. Hook column names must be unique using
 ASCII case-insensitive comparison; duplicates return DuplicateColumn before
 SQL is constructed.
+
+### SQLite explicit-key UPDATE
+
+The existing `Crud::update_async(&entity)` supports SQLite opt-in entities
+with exactly one explicit non-identity key, included in the predicate but
+never assigned by SET. Derive honors ignore and ignore_in_update attributes.
+The key must be non-NULL and at least one writable non-key column is
+required. Manual mappings may implement sqlite_update_values; the default
+is unsupported. Column names must be ASCII case-insensitively unique.
+Identifiers are quoted and values bound through numbered parameters.
+UPDATE OR ABORT overrides schema conflict policies. Zero direct changes
+is a successful no-op; identical values also succeed. No upsert is implied.
+A physical PRIMARY KEY or UNIQUE constraint on the key is required for
+single-row isolation. If the schema violates that precondition, a count
+greater than one returns AffectedRows **after** execution, not a rollback.
+All directly matching rows may already be changed and committed; unrelated
+rows are not selected by the predicate. A BEFORE UPDATE RAISE(IGNORE)
+can suppress the update and return zero direct changes, also success.
+Triggers may affect other rows; direct counts do not measure trigger effects. Dispatched writes may finish after cancellation.
+Server update paths are unchanged. DELETE, generated keys, composite-key
+writes, transactions and migrations remain outside this increment.
 
 ## Building queries
 All queries start from a `GenericRepository` tied to an entity. Chaining methods configures the SQL without executing it until an async terminal call:

@@ -121,3 +121,30 @@ async fn pg_lookup_preserves_simple_key_keyless_and_composite_behavior() -> anyh
     assert!(repo.get_by_key_async(SqlParam::I32(99)).await?.is_none());
     Ok(())
 }
+
+#[derive(Entity, Debug)]
+#[table(name = "UpdateLegacy")]
+struct UpdateLegacy {
+    #[column(name = "Label")]
+    label: String,
+    #[key(name = "Id")]
+    id: i32,
+    #[column(name = "Quantity")]
+    quantity: i32,
+}
+
+#[tokio::test]
+#[ignore]
+async fn pg_update_preserves_matching_row_and_missing_key_noop() -> anyhow::Result<()> {
+    use rquery_orm::{Crud, SqlParam};
+    let db = connect_postgres("localhost", 5432, "tempdb", "postgres", "YourStrong!Passw0rd").await?;
+    let repo = GenericRepository::<UpdateLegacy>::new(db);
+    repo.update_async(&UpdateLegacy { label: "Changed".into(), id: 7, quantity: 23 }).await?;
+    repo.update_async(&UpdateLegacy { label: "Missing".into(), id: 99, quantity: 12 }).await?;
+    let rows = repo.Select().OrderBy("Id").to_list_async().await?;
+    assert_eq!(rows.len(), 2);
+    assert_eq!((rows[0].id, rows[0].label.as_str(), rows[0].quantity), (7, "Changed", 23));
+    assert_eq!((rows[1].id, rows[1].label.as_str(), rows[1].quantity), (17, "Second", 9));
+    assert!(repo.get_by_key_async(SqlParam::I32(99)).await?.is_none());
+    Ok(())
+}

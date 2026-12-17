@@ -151,6 +151,14 @@ pub trait Persistable {
         None
     }
 
+    /// SQLite opt-in UPDATE values: the single explicit non-NULL key and
+    /// writable non-key columns only. Names must be ASCII case-insensitively
+    /// unique. The repository separates the key from SET; the schema must
+    /// enforce physical key uniqueness. Legacy implementations need no hook.
+    fn sqlite_update_values(&self) -> Option<Vec<(&'static str, SqlParam)>> {
+        None
+    }
+
     fn build_insert(&self, style: PlaceholderStyle) -> (String, Vec<SqlParam>, bool);
     fn build_update(&self, style: PlaceholderStyle) -> (String, Vec<SqlParam>);
     fn build_delete(&self, style: PlaceholderStyle) -> (String, Vec<SqlParam>);

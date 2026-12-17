@@ -79,6 +79,33 @@ pub enum SqliteInsertError {
     Worker,
 }
 
+/// Errors from the SQLite explicit-key UPDATE terminal.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum SqliteUpdateError {
+    #[error("SQLite entity UPDATE mapping is not enabled")]
+    MappingNotEnabled,
+    #[error("SQLite UPDATE requires exactly one explicit non-identity key")]
+    ExplicitKeyRequired,
+    #[error("SQLite UPDATE requires a non-NULL bound key")]
+    MissingKeyValue,
+    #[error("SQLite UPDATE contains a duplicate column")]
+    DuplicateColumn,
+    #[error("SQLite UPDATE has no writable columns")]
+    NoUpdateColumns,
+    #[error("SQLite UPDATE preparation failed")]
+    Prepare,
+    #[error("SQLite UPDATE execution failed")]
+    Execute,
+    #[error("SQLite UPDATE affected more than one row")]
+    AffectedRows,
+    #[error("SQLite blocking worker unavailable")]
+    WorkerUnavailable,
+    #[error("SQLite blocking worker failed")]
+    Worker,
+}
+
+
 fn bind_value(param: SqlParam) -> Value {
     match param {
         SqlParam::I32(value) => Value::Integer(i64::from(value)),
@@ -210,6 +237,25 @@ impl SqliteConnection {
             }
             Ok(())
         }).await.map_err(|_| SqliteInsertError::Worker)?
+    }
+
+    /// Execute a repository-generated UPDATE. A dispatched write may finish
+    /// after cancellation. The schema must enforce physical key uniqueness.
+    pub(crate) async fn update_row(&self, sql: String, params: Vec<SqlParam>) -> Result<()> {
+        let guard = self.inner.clone().lock_owned().await;
+        let permit = BLOCKING_JOBS.acquire().await.map_err(|_| SqliteUpdateError::WorkerUnavailable)?;
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            let _permit = permit;
+            let connection = guard.0.as_ref().ok_or(SqliteBatchError::Unusable)?;
+            let mut statement = connection.prepare(&sql).map_err(|_| SqliteUpdateError::Prepare)?;
+            let values = params.into_iter().map(bind_value).collect::<Vec<_>>();
+            let affected = statement.execute(params_from_iter(values.iter()))
+                .map_err(|_| SqliteUpdateError::Execute)?;
+            if affected > 1 {
+                return Err(SqliteUpdateError::AffectedRows.into());
+            }
+            Ok(())
+        }).await.map_err(|_| SqliteUpdateError::Worker)?
     }
 
     /// Execute trusted SQL. A started batch may finish after caller cancellation.
