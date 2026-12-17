@@ -464,17 +464,125 @@ async fn sqlite_update_composite_targets_full_key_and_never_assigns_key_parts() 
             Label TEXT NOT NULL,
             PRIMARY KEY (PartA, PartB)
         ) WITHOUT ROWID;
-        INSERT INTO CompositeUpdateRecords VALUES (7,'A','North'),(7,'O''Connor','South');
+        INSERT INTO CompositeUpdateRecords VALUES (7,'A','North'),(7,'O''Connor','South'),(17,'O''Connor','East');
         CREATE TRIGGER preserve_composite_key BEFORE UPDATE OF PartA, PartB ON CompositeUpdateRecords
         BEGIN SELECT RAISE(ABORT, 'key parts must not be assigned'); END;
     ").await?;
     let repo = GenericRepository::<CompositeUpdateRecord>::new(db);
     let changed = pair(7, "O'Connor", "Updated");
     let _: () = repo.update_async(&changed).await?;
-    assert_eq!(repo.Select().OrderBy("PartA, PartB").to_list_async().await?, vec![pair(7,"A","North"),changed]);
+    assert_eq!(repo.Select().OrderBy("PartA, PartB").to_list_async().await?, vec![pair(7,"A","North"),changed,pair(17,"O'Connor","East")]);
     // Preserve zero-match and repeated-update success semantics.
     let _: () = repo.update_async(&pair(7,"Missing","No insert")).await?;
+    let _: () = repo.update_async(&pair(99,"O'Connor","No insert")).await?;
     let _: () = repo.update_async(&pair(7,"O'Connor","Updated")).await?;
-    assert_eq!(repo.Select().OrderBy("PartA, PartB").to_list_async().await?, vec![pair(7,"A","North"),pair(7,"O'Connor","Updated")]);
+    assert_eq!(repo.Select().OrderBy("PartA, PartB").to_list_async().await?, vec![pair(7,"A","North"),pair(7,"O'Connor","Updated"),pair(17,"O'Connor","East")]);
+    Ok(())
+}
+
+#[derive(Debug)]
+struct CompositeUpdateManual<const MODE: u8>;
+impl<const MODE: u8> Entity for CompositeUpdateManual<MODE> {
+    fn table() -> &'static rquery_orm::TableMeta { CompositeUpdateRecord::table() }
+}
+impl<const MODE: u8> FromRowNamed for CompositeUpdateManual<MODE> {
+    fn from_row_ms(_: &tiberius::Row) -> anyhow::Result<Self> { panic!("not used") }
+    fn from_row_pg(_: &tokio_postgres::Row) -> anyhow::Result<Self> { panic!("not used") }
+    fn supports_sqlite() -> bool { true }
+}
+impl<const MODE: u8> Validatable for CompositeUpdateManual<MODE> {
+    fn validate(&self) -> Result<(), Vec<String>> { Ok(()) }
+}
+impl<const MODE: u8> Persistable for CompositeUpdateManual<MODE> {
+    fn sqlite_update_values(&self) -> Option<Vec<(&'static str, SqlParam)>> {
+        let mut values = vec![("partb",SqlParam::Text("B".into())),("Label",SqlParam::Text("Manual".into())),("PARTA",SqlParam::I32(7))];
+        match MODE {
+            1 => { values.remove(0); }
+            2 => { values.remove(2); }
+            3 => values[0].1 = SqlParam::Null,
+            4 => values[2].1 = SqlParam::Null,
+            5 => values.push(("PartB",SqlParam::Text("A".into()))),
+            6 => { values.remove(1); }
+            _ => {}
+        }
+        Some(values)
+    }
+    fn build_insert(&self, _: PlaceholderStyle) -> (String, Vec<SqlParam>, bool) { panic!("not used") }
+    fn build_update(&self, _: PlaceholderStyle) -> (String, Vec<SqlParam>) { panic!("not used") }
+    fn build_delete(&self, _: PlaceholderStyle) -> (String, Vec<SqlParam>) { panic!("not used") }
+    fn build_delete_by_key(_: SqlParam, _: PlaceholderStyle) -> (String, Vec<SqlParam>) { panic!("not used") }
+}
+#[tokio::test]
+async fn sqlite_update_composite_manual_requires_all_parts_and_nonempty_set() -> anyhow::Result<()> {
+    let db = connect_sqlite(":memory:").await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    conn.execute_batch("CREATE TABLE CompositeUpdateRecords (PartA INTEGER NOT NULL, PartB TEXT NOT NULL, Label TEXT NOT NULL, PRIMARY KEY(PartA,PartB)) WITHOUT ROWID;
+        INSERT INTO CompositeUpdateRecords VALUES (7,'A','North'),(7,'B','South'),(17,'B','East');
+        CREATE TRIGGER preserve_keys BEFORE UPDATE OF PartA, PartB ON CompositeUpdateRecords BEGIN SELECT RAISE(ABORT,'key must not be assigned'); END;").await?;
+    let reader = GenericRepository::<CompositeUpdateRecord>::new(DatabaseRef::Sqlite(conn.clone()));
+    macro_rules! reject {
+        ($mode:literal, $variant:ident) => {{
+            let error = GenericRepository::<CompositeUpdateManual<$mode>>::new(DatabaseRef::Sqlite(conn.clone())).update_async(&CompositeUpdateManual::<$mode>).await.unwrap_err();
+            assert!(matches!(error.downcast_ref::<SqliteUpdateError>(),Some(SqliteUpdateError::$variant)));
+            assert_eq!(reader.Select().OrderBy("PartA, PartB").to_list_async().await?,vec![pair(7,"A","North"),pair(7,"B","South"),pair(17,"B","East")]);
+        }}
+    }
+    reject!(1, MissingKeyValue);
+    reject!(2, MissingKeyValue);
+    reject!(3, MissingKeyValue);
+    reject!(4, MissingKeyValue);
+    reject!(5, DuplicateColumn);
+    reject!(6, NoUpdateColumns);
+    GenericRepository::<CompositeUpdateManual<0>>::new(db).update_async(&CompositeUpdateManual::<0>).await?;
+    assert_eq!(reader.Select().OrderBy("PartA, PartB").to_list_async().await?,vec![pair(7,"A","North"),pair(7,"B","Manual"),pair(17,"B","East")]);
+    Ok(())
+}
+#[derive(Debug)]
+struct CompositeUpdateMetadata<const MODE: u8>;
+impl<const MODE: u8> Entity for CompositeUpdateMetadata<MODE> {
+    fn table() -> &'static rquery_orm::TableMeta {
+        const fn key(column: &'static str, identity: bool, excluded: bool) -> rquery_orm::KeyMeta {
+            rquery_orm::KeyMeta { column, is_identity: identity, ignore_in_update: excluded, ignore_in_insert: false }
+        }
+        const fn table(keys: &'static [rquery_orm::KeyMeta]) -> rquery_orm::TableMeta {
+            rquery_orm::TableMeta { name:"CompositeUpdateRecords", schema:None, columns:&[], relations:&[], keys }
+        }
+        static DUP: rquery_orm::TableMeta = table(&[key("PartA",false,false),key("parta",false,false)]);
+        static IDENTITY: rquery_orm::TableMeta = table(&[key("PartA",false,false),key("PartB",true,false)]);
+        static EXCLUDED: rquery_orm::TableMeta = table(&[key("PartA",false,false),key("PartB",false,true)]);
+        match MODE { 0 => &DUP, 1 => &IDENTITY, _ => &EXCLUDED }
+    }
+}
+impl<const MODE: u8> FromRowNamed for CompositeUpdateMetadata<MODE> {
+    fn from_row_ms(_: &tiberius::Row) -> anyhow::Result<Self> { panic!("not used") }
+    fn from_row_pg(_: &tokio_postgres::Row) -> anyhow::Result<Self> { panic!("not used") }
+    fn supports_sqlite() -> bool { true }
+}
+impl<const MODE: u8> Validatable for CompositeUpdateMetadata<MODE> {
+    fn validate(&self) -> Result<(), Vec<String>> { Ok(()) }
+}
+impl<const MODE: u8> Persistable for CompositeUpdateMetadata<MODE> {
+    fn sqlite_update_values(&self) -> Option<Vec<(&'static str, SqlParam)>> { panic!("invalid metadata must reject before hook") }
+    fn build_insert(&self, _: PlaceholderStyle) -> (String, Vec<SqlParam>, bool) { panic!("not used") }
+    fn build_update(&self, _: PlaceholderStyle) -> (String, Vec<SqlParam>) { panic!("not used") }
+    fn build_delete(&self, _: PlaceholderStyle) -> (String, Vec<SqlParam>) { panic!("not used") }
+    fn build_delete_by_key(_: SqlParam, _: PlaceholderStyle) -> (String, Vec<SqlParam>) { panic!("not used") }
+}
+#[tokio::test]
+async fn sqlite_update_composite_rejects_ambiguous_identity_and_excluded_metadata() -> anyhow::Result<()> {
+    let db = connect_sqlite(":memory:").await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    conn.execute_batch("CREATE TABLE CompositeUpdateRecords (PartA INTEGER NOT NULL, PartB TEXT NOT NULL, Label TEXT NOT NULL, PRIMARY KEY(PartA,PartB)); INSERT INTO CompositeUpdateRecords VALUES (7,'A','North'),(7,'B','South'),(17,'B','East');").await?;
+    let reader = GenericRepository::<CompositeUpdateRecord>::new(DatabaseRef::Sqlite(conn.clone()));
+    macro_rules! reject {
+        ($mode:literal, $variant:ident) => {{
+            let error = GenericRepository::<CompositeUpdateMetadata<$mode>>::new(DatabaseRef::Sqlite(conn.clone())).update_async(&CompositeUpdateMetadata::<$mode>).await.unwrap_err();
+            assert!(matches!(error.downcast_ref::<SqliteUpdateError>(),Some(SqliteUpdateError::$variant)));
+            assert_eq!(reader.Select().OrderBy("PartA, PartB").to_list_async().await?,vec![pair(7,"A","North"),pair(7,"B","South"),pair(17,"B","East")]);
+        }}
+    }
+    reject!(0, DuplicateColumn);
+    reject!(1, ExplicitKeyRequired);
+    reject!(2, ExplicitKeyRequired);
     Ok(())
 }

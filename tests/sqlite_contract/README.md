@@ -457,11 +457,11 @@ PK/UNIQUE conflicts under REPLACE/IGNORE, and repeated keys without a
 physical unique constraint. Three-part manual fixture uses quoted names,
 canonical UUID TEXT and reordered binding with an interleaved non-key
 column; missing/NULL third part and full duplicate are rejected. Same
-fixture family confirms adjacent key terminals still reject composite
-metadata. Actual server tests assert both complete key parameters and
+fixture family confirmed adjacent key terminals rejected composite
+metadata at the INSERT milestone; UPDATE is now covered by its own increment. Actual server tests assert both complete key parameters and
 legacy Result<()> with sibling rows preserved. No production changes.
 
-## Explicit composite-key UPDATE milestone (RED)
+## Explicit composite-key UPDATE milestone
 
 RQ-RF-007 / UPDATE portion of RQ-AC-004. Existing Crud::update_async(&T)
 returns Result<()> and the existing SQLite update hook emits eligible
@@ -472,8 +472,19 @@ two rows sharing PartA, a text key containing an apostrophe, and a BEFORE
 UPDATE OF trigger guarding both key columns. Only the full-key match may
 change its non-key label. Missing full key remains successful no-op and
 repeated identical update remains successful. Read-back uses SELECT list,
-not composite lookup. Expected RED: ExplicitKeyRequired on the first
-update. Obsolete blanket composite UPDATE rejection assertions in UPDATE
+not composite lookup. RED run 50117989005 confirmed ExplicitKeyRequired
+on the first update and twelve passing tests on each OS. GREEN validates
+all explicit key parts (nonempty unique metadata, non-NULL values),
+separates all keys from SET, and builds an AND predicate in metadata order
+with SET parameters first. The strengthened fixture adds a third row
+sharing only PartB, verifies both siblings and both missing-key directions,
+and retains the trigger guarding both key columns. Additional manual
+contracts exercise reversed hook order, case-insensitive binding,
+missing/NULL parts, duplicate columns and empty SET; ambiguous metadata,
+identity and excluded key parts are rejected before hook execution.
+ExplicitKeyRequired Display changes, not its enum variant or signature.
+Physical complete-key uniqueness and existing worker count semantics remain
+unchanged. Obsolete blanket composite UPDATE rejection assertions in UPDATE
 and INSERT suites are superseded only for UPDATE; other terminal guards
 remain tested. No production, worker, server, API, CI or count semantics
 changes in RED. No lookup/DELETE, transaction, migration or release.

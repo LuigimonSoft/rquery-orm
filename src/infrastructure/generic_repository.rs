@@ -30,15 +30,18 @@ fn sqlite_update_statement<T: Entity + FromRowNamed + Persistable>(entity: &T) -
         return Err(SqliteUpdateError::MappingNotEnabled.into());
     }
     let table = T::table();
-    let [key] = table.keys else {
+    if table.keys.is_empty() || table.keys.iter().any(|key| key.is_identity || key.ignore_in_update) {
         return Err(SqliteUpdateError::ExplicitKeyRequired.into());
-    };
-    if key.is_identity || key.ignore_in_update {
-        return Err(SqliteUpdateError::ExplicitKeyRequired.into());
+    }
+    let mut key_names = std::collections::HashSet::with_capacity(table.keys.len());
+    for key in table.keys {
+        if !key_names.insert(key.column.to_ascii_lowercase()) {
+            return Err(SqliteUpdateError::DuplicateColumn.into());
+        }
     }
     let values = entity.sqlite_update_values().ok_or(SqliteUpdateError::MappingNotEnabled)?;
     let mut names = std::collections::HashSet::with_capacity(values.len());
-    let mut key_value = None;
+    let mut key_values = std::collections::HashMap::with_capacity(table.keys.len());
     let mut sets = Vec::new();
     let mut params = Vec::new();
     let quote = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
@@ -46,22 +49,27 @@ fn sqlite_update_statement<T: Entity + FromRowNamed + Persistable>(entity: &T) -
         if !names.insert(name.to_ascii_lowercase()) {
             return Err(SqliteUpdateError::DuplicateColumn.into());
         }
-        if name.eq_ignore_ascii_case(key.column) {
+        if key_names.contains(&name.to_ascii_lowercase()) {
             if !matches!(value, SqlParam::Null) {
-                key_value = Some(value);
+                key_values.insert(name.to_ascii_lowercase(), value);
             }
         } else {
             sets.push(format!("{} = ?{}", quote(name), params.len() + 1));
             params.push(value);
         }
     }
-    let key_value = key_value.ok_or(SqliteUpdateError::MissingKeyValue)?;
+    let mut predicates = Vec::with_capacity(table.keys.len());
+    for key in table.keys {
+        let value = key_values.remove(&key.column.to_ascii_lowercase())
+            .ok_or(SqliteUpdateError::MissingKeyValue)?;
+        params.push(value);
+        predicates.push(format!("{} = ?{}", quote(key.column), params.len()));
+    }
     if sets.is_empty() {
         return Err(SqliteUpdateError::NoUpdateColumns.into());
     }
-    params.push(key_value);
-    let sql = format!("UPDATE OR ABORT {} SET {} WHERE {} = ?{}",
-        quote(table.name), sets.join(", "), quote(key.column), params.len());
+    let sql = format!("UPDATE OR ABORT {} SET {} WHERE {}",
+        quote(table.name), sets.join(", "), predicates.join(" AND "));
     Ok((sql, params))
 }
 

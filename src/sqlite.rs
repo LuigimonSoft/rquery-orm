@@ -91,7 +91,7 @@ pub enum SqliteInsertError {
 pub enum SqliteUpdateError {
     #[error("SQLite entity UPDATE mapping is not enabled")]
     MappingNotEnabled,
-    #[error("SQLite UPDATE requires exactly one explicit non-identity key")]
+    #[error("SQLite UPDATE requires explicit non-identity keys")]
     ExplicitKeyRequired,
     #[error("SQLite UPDATE requires a non-NULL bound key")]
     MissingKeyValue,
