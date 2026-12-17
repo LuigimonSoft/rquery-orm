@@ -1,19 +1,21 @@
 # SQLite acceptance contracts (#6)
 
-PR #7 is infrastructure only. MSSQL and PostgreSQL run their existing Rust
-tests; SonarQube enforces its quality gate. The SQLite fixture matrix runs
-real SQLite through Python's standard library on Linux, macOS and Windows.
-These smoke tests validate the fixture and runner environment, not the Rust ORM.
+PR #7 established infrastructure. This dialect milestone activates the Rust
+SELECT generation contracts on Linux, macOS and Windows while retaining
+the real SQLite fixture smoke checks. MSSQL and PostgreSQL regression tests
+and SonarQube remain mandatory.
 
-The Rust contracts below are intentionally staged specifications, not Cargo
-targets, because the backend APIs are not available in this infrastructure PR.
-They must be promoted to tests/ in the corresponding implementation PR.
-They are not counted as passing tests. Their prior RED results and the
-initial dialect implementation are preserved on feature/6-sqlite-dialect.
+SQLite repository contracts remain staged until connection, mapping and CRUD
+are implemented. They are not counted as passing tests.
 
-- Next PR: activate unit_sqlite_query.rs and implement/verify the dialect.
-- Following PR: activate it_sqlite.rs with connection, mapping and basic CRUD.
-- Subsequent PRs: cover the remaining acceptance cases.
+Use Query::with_dialect(table, SqlDialect::Sqlite).try_to_sql() for checked
+SELECT generation. Numbered parameters use ?1, ?2, etc. RIGHT/FULL JOIN
+are deliberately unsupported in this initial milestone; use INNER/LEFT JOIN.
+The legacy infallible to_sql API is unchecked. No SQLite connection or
+execution is available yet. DualQuery and DML generation are future work.
+
+The table name, column names and OrderBy strings are trusted SQL fragments;
+only values passed as parameters are bound.
 
 ## Acceptance matrix
 

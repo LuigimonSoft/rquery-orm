@@ -13,6 +13,68 @@ pub enum PlaceholderStyle {
     Dollar,
 }
 
+/// SQL syntax capabilities, independent of legacy placeholder selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SqlDialect {
+    Mssql,
+    Postgres,
+    Sqlite,
+}
+
+#[derive(Clone, Copy)]
+enum ParameterStyle {
+    AtP,
+    Dollar,
+    NumberedQuestion,
+}
+
+impl From<PlaceholderStyle> for ParameterStyle {
+    fn from(style: PlaceholderStyle) -> Self {
+        match style {
+            PlaceholderStyle::AtP => Self::AtP,
+            PlaceholderStyle::Dollar => Self::Dollar,
+        }
+    }
+}
+
+impl ParameterStyle {
+    fn placeholder(self, index: usize) -> String {
+        match self {
+            Self::AtP => format!("@P{}", index),
+            Self::Dollar => format!("${}", index),
+            Self::NumberedQuestion => format!("?{}", index),
+        }
+    }
+}
+
+impl SqlDialect {
+    fn parameters(self) -> ParameterStyle {
+        match self {
+            Self::Mssql => ParameterStyle::AtP,
+            Self::Postgres => ParameterStyle::Dollar,
+            Self::Sqlite => ParameterStyle::NumberedQuestion,
+        }
+    }
+}
+
+impl From<PlaceholderStyle> for SqlDialect {
+    fn from(style: PlaceholderStyle) -> Self {
+        match style {
+            PlaceholderStyle::AtP => Self::Mssql,
+            PlaceholderStyle::Dollar => Self::Postgres,
+        }
+    }
+}
+
+/// Validation failures for the checked SQL generation API.
+#[derive(Debug, thiserror::Error)]
+pub enum QueryBuildError {
+    #[error("query limit must be non-negative")]
+    NegativeLimit,
+    #[error("join type is not supported by the configured SQLite dialect")]
+    UnsupportedJoin,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum SqlParam {
     I32(i32),
@@ -189,19 +251,19 @@ impl Expr {
     }
 
     pub fn to_sql_with(&self, style: PlaceholderStyle, params: &mut Vec<SqlParam>) -> String {
+        self.render_sql(ParameterStyle::from(style), params)
+    }
+
+    fn render_sql(&self, style: ParameterStyle, params: &mut Vec<SqlParam>) -> String {
         match self {
             Expr::Col(c) => c.clone(),
             Expr::Param(p) => {
                 params.push(p.clone());
-                let idx = params.len();
-                match style {
-                    PlaceholderStyle::AtP => format!("@P{}", idx),
-                    PlaceholderStyle::Dollar => format!("${}", idx),
-                }
+                style.placeholder(params.len())
             }
             Expr::Binary { left, op, right } => {
-                let l = left.to_sql_with(style, params);
-                let r = right.to_sql_with(style, params);
+                let l = left.render_sql(style, params);
+                let r = right.render_sql(style, params);
                 if *op == "AND" || *op == "OR" {
                     format!("{} {} {}", l, op, r)
                 } else {
@@ -209,31 +271,20 @@ impl Expr {
                 }
             }
             Expr::Like { left, right } => {
+                let left = left.render_sql(style, params);
                 params.push(right.clone());
-                let idx = params.len();
-                let ph = match style {
-                    PlaceholderStyle::AtP => format!("@P{}", idx),
-                    PlaceholderStyle::Dollar => format!("${}", idx),
-                };
-                format!("({} LIKE {})", left.to_sql_with(style, params), ph)
+                format!("({} LIKE {})", left, style.placeholder(params.len()))
             }
             Expr::InList { left, list } => {
+                let left = left.render_sql(style, params);
                 let mut phs = Vec::new();
                 for p in list {
                     params.push(p.clone());
-                    let idx = params.len();
-                    phs.push(match style {
-                        PlaceholderStyle::AtP => format!("@P{}", idx),
-                        PlaceholderStyle::Dollar => format!("${}", idx),
-                    });
+                    phs.push(style.placeholder(params.len()));
                 }
-                format!(
-                    "{} IN ({})",
-                    left.to_sql_with(style, params),
-                    phs.join(", ")
-                )
+                format!("{} IN ({})", left, phs.join(", "))
             }
-            Expr::Group(e) => format!("({})", e.to_sql_with(style, params)),
+            Expr::Group(e) => format!("({})", e.render_sql(style, params)),
         }
     }
 }
@@ -501,7 +552,8 @@ where
     T: Entity + crate::mapping::FromRowNamed,
 {
     table: String,
-    style: PlaceholderStyle,
+    dialect: SqlDialect,
+    parameters: ParameterStyle,
     db: Option<Arc<DatabaseRef>>,
     joins: Vec<JoinClause>,
     filters: Vec<Expr>,
@@ -516,9 +568,14 @@ where
     T: Entity + crate::mapping::FromRowNamed,
 {
     pub fn new(table: &str, style: PlaceholderStyle) -> Self {
+        Self::with_dialect(table, style.into())
+    }
+
+    pub fn with_dialect(table: &str, dialect: SqlDialect) -> Self {
         Self {
             table: table.to_string(),
-            style,
+            dialect,
+            parameters: dialect.parameters(),
             db: None,
             joins: Vec::new(),
             filters: Vec::new(),
@@ -557,18 +614,36 @@ where
         self
     }
 
+    /// Generate SQL after validating dialect capabilities.
+    pub fn try_to_sql(&self) -> Result<(String, Vec<SqlParam>)> {
+        if self.top.is_some_and(|limit| limit < 0) {
+            return Err(QueryBuildError::NegativeLimit.into());
+        }
+        if self.dialect == SqlDialect::Sqlite
+            && self.joins.iter().any(|join| matches!(join.join_type, JoinType::Right | JoinType::Full))
+        {
+            return Err(QueryBuildError::UnsupportedJoin.into());
+        }
+        Ok(self.render_sql())
+    }
+
+    /// Legacy infallible API. Use try_to_sql for validated queries.
     pub fn to_sql(&self) -> (String, Vec<SqlParam>) {
+        self.render_sql()
+    }
+
+    fn render_sql(&self) -> (String, Vec<SqlParam>) {
         let mut params = Vec::new();
         let mut sql = String::new();
-        match self.style {
-            PlaceholderStyle::AtP => {
+        match self.dialect {
+            SqlDialect::Mssql => {
                 if let Some(n) = self.top {
                     sql.push_str(&format!("SELECT TOP({}) * FROM {}", n, self.table));
                 } else {
                     sql.push_str(&format!("SELECT * FROM {}", self.table));
                 }
             }
-            PlaceholderStyle::Dollar => {
+            SqlDialect::Postgres | SqlDialect::Sqlite => {
                 sql.push_str(&format!("SELECT * FROM {}", self.table));
             }
         }
@@ -578,16 +653,16 @@ where
             sql.push(' ');
             sql.push_str(&j.table);
             sql.push_str(" ON ");
-            sql.push_str(&j.on.to_sql_with(self.style, &mut params));
+            sql.push_str(&j.on.render_sql(self.parameters, &mut params));
         }
         if !self.filters.is_empty() {
             let mut it = self.filters.iter();
             if let Some(first) = it.next() {
                 sql.push_str(" WHERE ");
-                sql.push_str(&first.to_sql_with(self.style, &mut params));
+                sql.push_str(&first.render_sql(self.parameters, &mut params));
                 for f in it {
                     sql.push_str(" AND ");
-                    sql.push_str(&f.to_sql_with(self.style, &mut params));
+                    sql.push_str(&f.render_sql(self.parameters, &mut params));
                 }
             }
         }
@@ -596,7 +671,7 @@ where
             sql.push_str(ob);
         }
         if let Some(n) = self.top {
-            if self.style == PlaceholderStyle::Dollar {
+            if self.dialect != SqlDialect::Mssql {
                 sql.push_str(&format!(" LIMIT {}", n));
             }
         }
@@ -604,7 +679,11 @@ where
     }
 
     pub async fn to_list_async(self) -> Result<Vec<T>> {
-        let db = self.db.clone().expect("database reference not set");
+        let db = self.db.clone().ok_or_else(|| anyhow::anyhow!("database reference not set"))?;
+        if self.dialect == SqlDialect::Sqlite {
+            self.try_to_sql()?;
+            return Err(anyhow::anyhow!("SQLite query execution is not implemented yet"));
+        }
         let (sql, params) = self.to_sql();
         match db.as_ref() {
             DatabaseRef::Mssql(conn) => {

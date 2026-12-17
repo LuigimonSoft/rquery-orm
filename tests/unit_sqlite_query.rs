@@ -95,3 +95,31 @@ fn sqlite_like_and_in_preserve_binding_order() -> anyhow::Result<()> {
     assert_eq!(params, vec![SqlParam::Text("A%".into()), SqlParam::I32(1), SqlParam::I32(2)]);
     Ok(())
 }
+
+#[test]
+fn explicit_dialects_preserve_legacy_sql() -> anyhow::Result<()> {
+    use rquery_orm::PlaceholderStyle;
+    for (dialect, style) in [
+        (SqlDialect::Mssql, PlaceholderStyle::AtP),
+        (SqlDialect::Postgres, PlaceholderStyle::Dollar),
+    ] {
+        let legacy = Query::<Employee>::new("Employees", style)
+            .Where(condition!(Employee::country_id == "Mex")).Top(5).to_sql();
+        let explicit = Query::<Employee>::with_dialect("Employees", dialect)
+            .Where(condition!(Employee::country_id == "Mex")).Top(5).try_to_sql()?;
+        assert_eq!(legacy, explicit);
+    }
+    Ok(())
+}
+
+#[test]
+fn sqlite_parameters_span_join_and_where() -> anyhow::Result<()> {
+    let (sql, params) = Query::<Employee>::with_dialect("Employees", SqlDialect::Sqlite)
+        .Join(JoinType::Inner, "Countries C",
+            col!("Employees.CountryId").eq(col!("C.CountryId"))
+                .and(col!("C.Name").eq(val!("Mexico"))))
+        .Where(condition!(Employee::country_id == "Mex")).try_to_sql()?;
+    assert_eq!(sql, "SELECT * FROM Employees INNER JOIN Countries C ON (Employees.CountryId = C.CountryId) AND (C.Name = ?1) WHERE (Employees.CountryId = ?2)");
+    assert_eq!(params, vec![SqlParam::Text("Mexico".into()), SqlParam::Text("Mex".into())]);
+    Ok(())
+}

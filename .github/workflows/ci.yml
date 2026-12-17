@@ -73,6 +73,9 @@ jobs:
           python-version: '3.12'
       - name: Verify SQLite fixture (not ORM integration)
         run: python tests/sqlite_fixture_smoke.py
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run SQLite dialect contracts
+        run: cargo test --locked --test unit_sqlite_query
 
   sonar:
     name: SonarQube Cloud
