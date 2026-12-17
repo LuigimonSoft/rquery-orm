@@ -27,7 +27,10 @@
 - SQLite single-entity SELECT execution and bound parameters for all SqlParam
   variants through GenericRepository, with opt-in entity mapping.
 
+- SQLite DualQuery with prefixed mapping and an additive optional-right LEFT
+  JOIN terminal, preserving required-pair and legacy SQL APIs.
+
 ### Limitations
 
-- SQLite DualQuery, dictionary terminals, CRUD and explicit transaction APIs
+- SQLite dictionary terminals, CRUD and explicit transaction APIs
   are not yet supported. This is an incremental development milestone.

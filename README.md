@@ -74,7 +74,19 @@ scale-preserving Decimal, and space-separated datetime with matching
 fractional-second formatting. Alternate valid representations can be
 decoded but need explicit text predicates or data normalization to match.
 See [SQLite contracts](tests/sqlite_contract/README.md#single-terminal-and-textual-equality)
-for details. DualQuery and CRUD are not yet implemented for SQLite.
+for details. SQLite CRUD is not yet implemented.
+
+### SQLite two-entity queries
+
+Both entities must opt in with the sqlite table attribute. The existing
+`GenericRepository::<(T, U)>::Select()` supports INNER and LEFT JOIN,
+with t_/u_ result aliases and numbered parameters. `to_list_async()`
+returns required pairs; the new SQLite-only `to_list_optional_right_async()`
+returns `Vec<(T, Option<U>)>` for a LEFT JOIN. A missing right row is None
+only when every right key is NULL; invalid present rows are mapping errors.
+The optional terminal requires right-side key metadata. Negative limits,
+RIGHT/FULL JOIN and missing joins are rejected for SQLite. Existing server
+SQL and required-pair signatures are unchanged.
 
 ## Building queries
 All queries start from a `GenericRepository` tied to an entity. Chaining methods configures the SQL without executing it until an async terminal call:

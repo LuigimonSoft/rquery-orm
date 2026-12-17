@@ -68,6 +68,22 @@ pub trait FromRowNamed: Sized {
 pub trait FromRowWithPrefix: Sized {
     fn from_row_ms_with(row: &tiberius::Row, prefix: &str) -> anyhow::Result<Self>;
     fn from_row_pg_with(row: &tokio_postgres::Row, prefix: &str) -> anyhow::Result<Self>;
+
+    /// Opt-in SQLite prefixed mapping; legacy implementations remain valid.
+    fn from_row_sqlite_with(_row: &crate::SqliteRow<'_, '_>, _prefix: &str) -> anyhow::Result<Self> {
+        Err(crate::SqliteQueryError::MappingNotEnabled.into())
+    }
+
+    /// Optional-side mapping must distinguish absent keys from mapping errors.
+    fn from_optional_row_sqlite_with(
+        _row: &crate::SqliteRow<'_, '_>, _prefix: &str,
+    ) -> anyhow::Result<Option<Self>> {
+        Err(crate::SqliteQueryError::MappingNotEnabled.into())
+    }
+
+    fn supports_sqlite_prefix() -> bool {
+        false
+    }
 }
 
 pub trait Validatable {

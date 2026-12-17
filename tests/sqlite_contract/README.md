@@ -11,7 +11,7 @@ are implemented. They are not counted as passing tests.
 Use Query::with_dialect(table, SqlDialect::Sqlite).try_to_sql() for checked
 SELECT generation. Numbered parameters use ?1, ?2, etc. RIGHT/FULL JOIN
 are deliberately unsupported in this initial milestone; use INNER/LEFT JOIN.
-The legacy infallible to_sql API is unchecked. SQLite connection support is available; single-entity SQLite SELECT execution is available. DualQuery and DML generation are future work.
+The legacy infallible to_sql API is unchecked. SQLite connection support is available; single-entity SQLite SELECT execution is available. DualQuery SELECT is supported; DML generation is future work.
 
 The table name, column names and OrderBy strings are trusted SQL fragments;
 only values passed as parameters are bound.
@@ -109,7 +109,7 @@ materializes the result set in memory. Opt-in Entity derives override a new
 default FromRowNamed SQLite hook; server-only implementations remain valid.
 SQLite execution requires the matching dialect and an attached database.
 Only read-only statements are accepted; query driver errors are redacted.
-DualQuery, dictionary terminals, key lookup contracts, CRUD, transactions
+Dictionary terminals, key lookup contracts, CRUD, transactions
 and migration remain separate increments. Linux coverage includes this
 target on GREEN; SonarQube is skipped if any matrix test fails.
 
@@ -140,7 +140,7 @@ NULL, wrong storage class and invalid UTF-8), and canonical versus alternate
 text spellings. The initial review RED (run 49997950478) reproduced the
 single-terminal zero-limit failure; the other nine execution tests passed.
 
-## DualQuery milestone (RED)
+## DualQuery milestone
 
 Two isolated functional targets exercise real SQLite joins using the existing
 GenericRepository<(T,U)> DSL. Required-side contracts preserve the current
@@ -148,15 +148,23 @@ Vec<(T,U)> terminal and verify t_/u_ aliases, colliding column names, nullable
 fields, ON/WHERE parameter association, LIMIT, and typed missing/malformed
 right-side errors. SQLite retains its INNER/LEFT-only baseline.
 
-Proposed additive API: to_list_optional_right_async() returns Vec<(T, Option<U>)>
+Additive SQLite-only API: to_list_optional_right_async() returns Vec<(T, Option<U>)>
 for a left join; absence is determined by all right-side key columns being NULL,
 not by swallowing mapping failures. A matched row with nullable fields is Some;
 an invalid present row is a typed error. Composite/partial-key detection is
-already covered by the entity mapping target. No changes to the legacy
-required-pair API are proposed. The optional terminal is deliberately isolated
-in its own target: missing-method compilation RED must not conceal the existing
-API's functional RED. Both targets are mandatory on each OS; the optional step
+already covered by the entity mapping target. The legacy required-pair signature is unchanged. The optional terminal is isolated in its own target. RED run 50003709798
+confirmed five runtime/dialect failures and the expected missing-method E0599. Both targets are mandatory on each OS; the optional step
 runs even if the required target fails, and Sonar remains GREEN-only.
+DualQuery::new(PlaceholderStyle) retains legacy SQL; with_dialect and try_to_sql
+provide explicit SQLite generation and validation. SQLite requires an explicit
+INNER or LEFT JOIN, rejects negative limits, and binds ON before WHERE.
+The required-pair terminal strictly maps both sides; absent mandatory values
+are errors. The optional terminal requires LEFT JOIN, SQLite opt-in on both
+entities and right-side key metadata (even for empty results). Unsupported
+server use returns an error rather than changing legacy semantics. SQLite
+projections omit ignored non-key fields, which the derive defaults. Both
+terminals use the same bounded worker and owned-row adapter as single SELECT.
+Self joins with table aliases are not introduced in this increment.
 Dictionary terminals, CRUD and key operations remain out of scope.
 
 ## Acceptance matrix
