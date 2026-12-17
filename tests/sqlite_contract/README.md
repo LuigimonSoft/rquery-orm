@@ -422,6 +422,27 @@ file reopen, AFTER triggers, FK and conflict policies and server rejection
 plus legacy explicit INSERT. Attached schemas are unsupported.
 Linux uses existing LCOV; Sonar GREEN-only.
 
+## Explicit composite-key INSERT milestone (RED)
+
+RQ-RF-007 / INSERT portion of RQ-AC-004. Existing Crud::insert_async(&T)
+returns Result<()>; the SQLite INSERT hook already emits all non-excluded
+explicit key values. Current repository rejects multiple KeyMeta entries.
+No public signature or server path needs changing for this increment.
+Two synthetic contracts use a physical PRIMARY KEY (PartA, PartB),
+both NOT NULL, WITHOUT ROWID: rows sharing PartA but distinct PartB must
+coexist, and a full-key duplicate must return the existing redacted
+Execute error without overwriting any row, followed by successful recovery.
+The duplicate fixture is seeded by constant SQL to reach the duplicate
+operation in RED; the coexistence test uses repository writes exclusively.
+Existing blanket composite rejection assertion is superseded by the
+new positive contract; ignored-key rejection remains intact.
+Expected RED: two runtime failures at ExplicitKeyRequired (one direct
+error and one incorrect error variant). Existing simple-key INSERT
+contracts and generated-key tests remain unchanged apart from removing
+the obsolete rejection assertion. Existing CI target and coverage remain
+unchanged. Composite lookup/update/delete, generated composite keys,
+transactions, migrations and releases are out of scope.
+
 ## Acceptance matrix
 
 | Contract | Required executable coverage |

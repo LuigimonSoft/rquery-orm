@@ -341,15 +341,6 @@ async fn sqlite_insert_constraint_and_zero_count_errors_leave_connection_usable(
 
 #[derive(Entity, Debug)]
 #[table(name = "InsertRecords", sqlite)]
-struct CompositeInsert {
-    #[key(name = "Id")]
-    id: i32,
-    #[key(name = "Quantity")]
-    quantity: i64,
-}
-
-#[derive(Entity, Debug)]
-#[table(name = "InsertRecords", sqlite)]
 struct IgnoredInsertKey {
     #[key(name = "Id")]
     #[column(ignore)]
@@ -357,13 +348,10 @@ struct IgnoredInsertKey {
 }
 
 #[tokio::test]
-async fn sqlite_insert_rejects_composite_and_ignored_keys() -> anyhow::Result<()> {
+async fn sqlite_insert_rejects_ignored_key() -> anyhow::Result<()> {
     let db = connect_sqlite(":memory:").await?;
     setup(&db).await?;
     let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
-    let repo = GenericRepository::<CompositeInsert>::new(DatabaseRef::Sqlite(conn.clone()));
-    let error = repo.insert_async(&CompositeInsert { id: 1, quantity: 2 }).await.unwrap_err();
-    assert!(matches!(error.downcast_ref::<SqliteInsertError>(), Some(SqliteInsertError::ExplicitKeyRequired)));
     let repo = GenericRepository::<IgnoredInsertKey>::new(DatabaseRef::Sqlite(conn.clone()));
     let error = repo.insert_async(&IgnoredInsertKey { id: 1 }).await.unwrap_err();
     assert!(matches!(error.downcast_ref::<SqliteInsertError>(), Some(SqliteInsertError::MissingKeyValue)));
@@ -508,5 +496,62 @@ async fn sqlite_insert_default_hook_and_legacy_sql_remain_compatible() -> anyhow
     let error = repo.insert_async(&LegacyPersistable).await.unwrap_err();
     assert!(matches!(error.downcast_ref::<SqliteInsertError>(), Some(SqliteInsertError::MappingNotEnabled)));
     assert!(GenericRepository::<Record>::new(db).Select().to_list_async().await?.is_empty());
+    Ok(())
+}
+
+#[derive(Entity, Debug, PartialEq)]
+#[table(name = "CompositeInsertRecords", sqlite)]
+struct CompositeRecord {
+    #[key(name = "PartA")]
+    part_a: i32,
+    #[key(name = "PartB")]
+    part_b: String,
+    #[column(name = "Label")]
+    label: String,
+}
+
+fn composite(a: i32, b: &str, label: &str) -> CompositeRecord {
+    CompositeRecord { part_a: a, part_b: b.into(), label: label.into() }
+}
+
+async fn composite_fixture() -> anyhow::Result<DatabaseRef> {
+    let db = connect_sqlite(":memory:").await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    conn.execute_batch("CREATE TABLE CompositeInsertRecords (
+        PartA INTEGER NOT NULL,
+        PartB TEXT COLLATE BINARY NOT NULL,
+        Label TEXT NOT NULL,
+        PRIMARY KEY (PartA, PartB)
+    ) WITHOUT ROWID;").await?;
+    Ok(db)
+}
+
+#[tokio::test]
+async fn sqlite_insert_composite_explicit_preserves_both_key_parts() -> anyhow::Result<()> {
+    let repo = GenericRepository::<CompositeRecord>::new(composite_fixture().await?);
+    let first = composite(7, "A", "North");
+    let second = composite(7, "O'Connor", "South");
+    let sibling = composite(17, "A", "East");
+    let _: () = repo.insert_async(&first).await?;
+    let _: () = repo.insert_async(&second).await?;
+    let _: () = repo.insert_async(&sibling).await?;
+    assert_eq!(repo.Select().OrderBy("PartA, PartB").to_list_async().await?, vec![first, second, sibling]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_insert_composite_explicit_rejects_full_duplicate_without_overwrite() -> anyhow::Result<()> {
+    let db = composite_fixture().await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    // Seed only this constraint fixture so RED reaches the duplicate operation.
+    conn.execute_batch("INSERT INTO CompositeInsertRecords VALUES (7,'A','North'),(7,'B','South'),(17,'A','East');").await?;
+    let repo = GenericRepository::<CompositeRecord>::new(db);
+    let error = repo.insert_async(&composite(7, "A", "Replacement")).await.unwrap_err();
+    assert!(matches!(error.downcast_ref::<rquery_orm::SqliteInsertError>(), Some(rquery_orm::SqliteInsertError::Execute)), "{error}");
+    assert_eq!(error.to_string(), "SQLite INSERT execution failed");
+    assert_eq!(repo.Select().OrderBy("PartA, PartB").to_list_async().await?, vec![composite(7,"A","North"),composite(7,"B","South"),composite(17,"A","East")]);
+    let next = composite(7, "C", "West");
+    repo.insert_async(&next).await?;
+    assert_eq!(repo.Select().OrderBy("PartA, PartB").to_list_async().await?, vec![composite(7,"A","North"),composite(7,"B","South"),next,composite(17,"A","East")]);
     Ok(())
 }
