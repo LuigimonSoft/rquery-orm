@@ -1,0 +1,116 @@
+use chrono::NaiveDateTime;
+use rquery_orm::{condition, connect_sqlite, Crud, DatabaseRef, Entity, GenericRepository, QueryExecutor};
+use std::sync::atomic::{AtomicU64, Ordering};
+static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
+use std::path::PathBuf;
+
+struct TempDirectory(PathBuf);
+
+impl TempDirectory {
+    fn new() -> anyhow::Result<Self> {
+        let path = std::env::temp_dir().join(format!(
+            "rquery-sqlite-{}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos(),
+            NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&path)?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for TempDirectory {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+
+#[derive(Entity, Debug, PartialEq)]
+#[table(name = "InsertRecords", sqlite)]
+struct Record {
+    #[key(name = "Id")]
+    id: i32,
+    #[column(name = "Name")]
+    name: String,
+    #[column(name = "Quantity")]
+    quantity: i64,
+    #[column(name = "Active")]
+    active: bool,
+    #[column(name = "Stamp")]
+    stamp: NaiveDateTime,
+    #[column(name = "Note", allow_null)]
+    note: Option<String>,
+}
+
+fn record(id: i32, name: &str, quantity: i64, active: bool, note: Option<&str>) -> Record {
+    Record {
+        id, name: name.into(), quantity, active,
+        stamp: NaiveDateTime::parse_from_str("2025-01-02 03:04:05.123456789", "%Y-%m-%d %H:%M:%S%.f").unwrap(),
+        note: note.map(str::to_owned),
+    }
+}
+
+async fn setup(db: &DatabaseRef) -> anyhow::Result<()> {
+    let DatabaseRef::Sqlite(conn) = db else { anyhow::bail!("expected SQLite"); };
+    conn.execute_batch("CREATE TABLE InsertRecords (
+        Id INTEGER NOT NULL PRIMARY KEY,
+        Name TEXT NOT NULL,
+        Quantity INTEGER NOT NULL,
+        Active INTEGER NOT NULL CHECK (Active IN (0, 1)),
+        Stamp TEXT NOT NULL,
+        Note TEXT
+    ) WITHOUT ROWID;").await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_insert_explicit_key_round_trips_bound_values() -> anyhow::Result<()> {
+    let db = connect_sqlite(":memory:").await?;
+    setup(&db).await?;
+    let repo = GenericRepository::<Record>::new(db);
+    let first = record(41, "O'Connor", 9_000_000_001, true, Some("delivery: café"));
+    let second = record(17, "Ana", -12, false, None);
+    repo.insert_async(&first).await?;
+    repo.insert_async(&second).await?;
+    let rows = repo.Select().OrderBy("InsertRecords.Id").to_list_async().await?;
+    assert_eq!(rows, vec![second, first]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_insert_explicit_key_persists_after_file_reopen() -> anyhow::Result<()> {
+    let dir = TempDirectory::new()?;
+    let path = dir.0.join("records.sqlite");
+    let expected = record(73, "María", 25, true, None);
+    {
+        let db = connect_sqlite(&path).await?;
+        setup(&db).await?;
+        let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+        let conn = conn.clone();
+        let repo = GenericRepository::<Record>::new(db);
+        repo.insert_async(&expected).await?;
+        conn.close().await?;
+    }
+    let db = connect_sqlite(&path).await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    let conn = conn.clone();
+    let repo = GenericRepository::<Record>::new(db);
+    let actual = repo.Select().Where(condition!(Record::id == 73)).to_single_async().await?;
+    assert_eq!(actual, Some(expected));
+    conn.close().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_insert_explicit_key_rejects_duplicate_without_overwriting() -> anyhow::Result<()> {
+    let db = connect_sqlite(":memory:").await?;
+    setup(&db).await?;
+    let repo = GenericRepository::<Record>::new(db);
+    let original = record(12, "Original", 7, true, None);
+    repo.insert_async(&original).await?;
+    let duplicate = record(12, "Replacement", 99, false, Some("different"));
+    assert!(repo.insert_async(&duplicate).await.is_err());
+    assert_eq!(repo.Select().to_list_async().await?, vec![original]);
+    Ok(())
+}

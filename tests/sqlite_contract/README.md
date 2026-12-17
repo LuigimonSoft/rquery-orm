@@ -206,6 +206,23 @@ RED run 50013230972 confirmed all nine tests failed at the unimplemented stub.
 CI runs this target on all three OS; Linux includes it in existing LCOV and
 Sonar remains GREEN-only.
 
+## Explicit-key INSERT milestone (RED)
+
+The existing Crud::insert_async(&entity) -> anyhow::Result<()> is the
+only operation under test here. SQLite opt-in Record has one explicit
+i32 key and ordinary text, i64, bool, datetime and nullable text fields.
+The WITHOUT ROWID fixture requires the provided key, not an auto-generated
+identity. Tests cover round-trip values (including apostrophe and Unicode),
+file persistence after explicit close/reopen, and duplicate-key rejection
+without overwriting the original row. Trusted constant SQL creates only
+the fixture; all tested writes use the repository. Existing SELECT
+terminals verify results; no key lookup API is introduced. The tests verify
+value round trips, not the internal binding implementation by inspection.
+RED is expected at the existing SQLite CRUD unsupported guard, not fixture
+setup or compilation. No production code, dependencies, server behavior,
+generated keys, update/delete, transactions or migrations are changed.
+Linux uses the existing instrumented test path and Sonar remains GREEN-only.
+
 ## Acceptance matrix
 
 | Contract | Required executable coverage |
