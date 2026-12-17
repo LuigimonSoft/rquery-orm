@@ -201,3 +201,251 @@ async fn sqlite_update_prepare_and_constraint_errors_are_redacted() -> anyhow::R
     assert!(matches!(error.downcast_ref::<SqliteBatchError>(), Some(SqliteBatchError::Unusable)));
     Ok(())
 }
+
+use rquery_orm::{FromRowNamed, Persistable, PlaceholderStyle, SqliteUpdateError, Validatable};
+
+#[tokio::test]
+async fn sqlite_update_nonunique_key_reports_error_after_both_matching_rows_change() -> anyhow::Result<()> {
+    let db = connect_sqlite(":memory:").await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    conn.execute_batch("CREATE TABLE UpdateRecords (Id INTEGER, Name TEXT, Quantity INTEGER, Active INTEGER, Note TEXT);
+        INSERT INTO UpdateRecords VALUES (7, 'First', 3, 1, 'original'), (7, 'Other', 4, 0, NULL), (17, 'Second', 9, 0, NULL);").await?;
+    let repo = GenericRepository::<Record>::new(db);
+    let changed = Record { name: "Changed".into(), quantity: 12, ..first() };
+    let error = repo.update_async(&changed).await.unwrap_err();
+    assert!(matches!(error.downcast_ref::<SqliteUpdateError>(), Some(SqliteUpdateError::AffectedRows)));
+    let rows = repo.Select().OrderBy("Id").to_list_async().await?;
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0], changed);
+    assert_eq!(rows[1], changed);
+    assert_eq!(rows[2], second());
+    Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_update_trigger_ignore_is_successful_zero_direct_changes() -> anyhow::Result<()> {
+    let db = connect_sqlite(":memory:").await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    conn.execute_batch("CREATE TABLE UpdateRecords (Id INTEGER PRIMARY KEY, Name TEXT, Quantity INTEGER, Active INTEGER, Note TEXT);
+        INSERT INTO UpdateRecords VALUES (7, 'First', 3, 1, 'original'), (17, 'Second', 9, 0, NULL);
+        CREATE TRIGGER skip_update BEFORE UPDATE ON UpdateRecords WHEN OLD.Id = 7 BEGIN SELECT RAISE(IGNORE); END;").await?;
+    let repo = GenericRepository::<Record>::new(db);
+    repo.update_async(&Record { name: "Skipped".into(), ..first() }).await?;
+    assert_eq!(repo.Select().OrderBy("Id").to_list_async().await?, vec![first(), second()]);
+    Ok(())
+}
+
+#[derive(Debug)]
+struct Manual<const MODE: u8>;
+impl<const MODE: u8> Entity for Manual<MODE> {
+    fn table() -> &'static rquery_orm::TableMeta { Record::table() }
+}
+impl<const MODE: u8> FromRowNamed for Manual<MODE> {
+    fn from_row_ms(_: &tiberius::Row) -> anyhow::Result<Self> { Ok(Self) }
+    fn from_row_pg(_: &tokio_postgres::Row) -> anyhow::Result<Self> { Ok(Self) }
+    fn supports_sqlite() -> bool { true }
+}
+impl<const MODE: u8> Validatable for Manual<MODE> {
+    fn validate(&self) -> Result<(), Vec<String>> {
+        if MODE == 5 { Err(vec!["invalid fixture".into()]) } else { Ok(()) }
+    }
+}
+impl<const MODE: u8> Persistable for Manual<MODE> {
+    fn build_insert(&self, style: PlaceholderStyle) -> (String, Vec<SqlParam>, bool) { first().build_insert(style) }
+    fn build_update(&self, style: PlaceholderStyle) -> (String, Vec<SqlParam>) { first().build_update(style) }
+    fn build_delete(&self, style: PlaceholderStyle) -> (String, Vec<SqlParam>) { first().build_delete(style) }
+    fn build_delete_by_key(key: SqlParam, style: PlaceholderStyle) -> (String, Vec<SqlParam>) { Record::build_delete_by_key(key, style) }
+    fn sqlite_update_values(&self) -> Option<Vec<(&'static str, SqlParam)>> {
+        let mut values = vec![("Name", SqlParam::Text("Manual".into())), ("iD", SqlParam::I32(7)),
+            ("Quantity", SqlParam::I64(23)), ("Note", SqlParam::Text("restored".into()))];
+        match MODE {
+            1 => values.push(("Id", SqlParam::I32(17))),
+            2 => values.push(("NAME", SqlParam::Text("Other".into()))),
+            3 => { values.remove(1); },
+            4 => values[1].1 = SqlParam::Null,
+            6 => values.push(("Active", SqlParam::Null)),
+            7 => values.push(("Active", SqlParam::I32(99))),
+            _ => {}
+        }
+        Some(values)
+    }
+}
+
+#[derive(Entity, Debug)]
+#[table(name = "UpdateRecords", sqlite)]
+struct Composite {
+    #[key(name = "Id")]
+    id: i32,
+    #[key(name = "Quantity")]
+    quantity: i64,
+    #[column(name = "Name")]
+    name: String,
+}
+
+#[derive(Debug)]
+struct DefaultHook;
+impl Entity for DefaultHook {
+    fn table() -> &'static rquery_orm::TableMeta { Record::table() }
+}
+impl FromRowNamed for DefaultHook {
+    fn from_row_ms(_: &tiberius::Row) -> anyhow::Result<Self> { Ok(Self) }
+    fn from_row_pg(_: &tokio_postgres::Row) -> anyhow::Result<Self> { Ok(Self) }
+    fn supports_sqlite() -> bool { true }
+}
+impl Validatable for DefaultHook {
+    fn validate(&self) -> Result<(), Vec<String>> { Ok(()) }
+}
+impl Persistable for DefaultHook {
+    fn build_insert(&self, style: PlaceholderStyle) -> (String, Vec<SqlParam>, bool) { first().build_insert(style) }
+    fn build_update(&self, style: PlaceholderStyle) -> (String, Vec<SqlParam>) { first().build_update(style) }
+    fn build_delete(&self, style: PlaceholderStyle) -> (String, Vec<SqlParam>) { first().build_delete(style) }
+    fn build_delete_by_key(key: SqlParam, style: PlaceholderStyle) -> (String, Vec<SqlParam>) { Record::build_delete_by_key(key, style) }
+}
+
+#[tokio::test]
+async fn sqlite_update_manual_hooks_and_metadata_are_validated_before_writing() -> anyhow::Result<()> {
+    let db = connect_sqlite(":memory:").await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    conn.execute_batch("CREATE TABLE UpdateRecords (Id INTEGER PRIMARY KEY, Name TEXT, Quantity INTEGER, Active INTEGER, Note TEXT);
+        INSERT INTO UpdateRecords VALUES (7, 'First', 3, 1, 'original'), (17, 'Second', 9, 0, NULL);
+        CREATE TRIGGER preserve_key BEFORE UPDATE OF Id ON UpdateRecords BEGIN SELECT RAISE(ABORT, 'key must not be assigned'); END;").await?;
+    let reader = GenericRepository::<Record>::new(DatabaseRef::Sqlite(conn.clone()));
+    macro_rules! reject {
+        ($ty:ty, $value:expr, $variant:ident) => {{
+            let repo = GenericRepository::<$ty>::new(DatabaseRef::Sqlite(conn.clone()));
+            let error = repo.update_async(&$value).await.unwrap_err();
+            assert!(matches!(error.downcast_ref::<SqliteUpdateError>(), Some(SqliteUpdateError::$variant)));
+            assert_eq!(reader.Select().OrderBy("Id").to_list_async().await?, vec![first(), second()]);
+            error
+        }};
+    }
+    for error in [reject!(Manual<1>, Manual, DuplicateColumn), reject!(Manual<2>, Manual, DuplicateColumn)] {
+        assert_eq!(error.to_string(), "SQLite UPDATE contains a duplicate column");
+    }
+    reject!(Manual<3>, Manual, MissingKeyValue);
+    reject!(Manual<4>, Manual, MissingKeyValue);
+    reject!(DefaultHook, DefaultHook, MappingNotEnabled);
+    reject!(Composite, Composite { id: 7, quantity: 3, name: "Changed".into() }, ExplicitKeyRequired);
+    let repo = GenericRepository::<Manual<5>>::new(DatabaseRef::Sqlite(conn.clone()));
+    assert_eq!(repo.update_async(&Manual).await.unwrap_err().to_string(), "invalid fixture");
+    assert_eq!(reader.Select().OrderBy("Id").to_list_async().await?, vec![first(), second()]);
+    let repo = GenericRepository::<Manual<0>>::new(db);
+    repo.update_async(&Manual).await?;
+    assert_eq!(reader.Select().OrderBy("Id").to_list_async().await?,
+        vec![Record { name: "Manual".into(), quantity: 23, note: Some("restored".into()), ..first() }, second()]);
+    Ok(())
+}
+
+#[derive(Entity, Debug)]
+#[table(name = "Typed Updates", sqlite)]
+struct TypedBase {
+    #[column(name = "Amount Text")]
+    amount: String,
+    #[key(name = "Record Id")]
+    id: uuid::Uuid,
+    #[column(name = "Stamp")]
+    stamp: chrono::NaiveDateTime,
+    #[column(name = "Note", allow_null)]
+    note: Option<String>,
+}
+#[derive(Debug)]
+struct TypedManual {
+    base: TypedBase,
+    amount: rust_decimal::Decimal,
+    bytes: Vec<u8>,
+}
+impl Entity for TypedManual {
+    fn table() -> &'static rquery_orm::TableMeta { TypedBase::table() }
+}
+impl FromRowNamed for TypedManual {
+    fn from_row_ms(_: &tiberius::Row) -> anyhow::Result<Self> { anyhow::bail!("not used") }
+    fn from_row_pg(_: &tokio_postgres::Row) -> anyhow::Result<Self> { anyhow::bail!("not used") }
+    fn supports_sqlite() -> bool { true }
+}
+impl Validatable for TypedManual {
+    fn validate(&self) -> Result<(), Vec<String>> { self.base.validate() }
+}
+impl Persistable for TypedManual {
+    fn build_insert(&self, style: PlaceholderStyle) -> (String, Vec<SqlParam>, bool) { self.base.build_insert(style) }
+    fn build_update(&self, style: PlaceholderStyle) -> (String, Vec<SqlParam>) { self.base.build_update(style) }
+    fn build_delete(&self, style: PlaceholderStyle) -> (String, Vec<SqlParam>) { self.base.build_delete(style) }
+    fn build_delete_by_key(key: SqlParam, style: PlaceholderStyle) -> (String, Vec<SqlParam>) { TypedBase::build_delete_by_key(key, style) }
+    fn sqlite_update_values(&self) -> Option<Vec<(&'static str, SqlParam)>> {
+        let mut values = self.base.sqlite_update_values()?;
+        values.iter_mut().find(|(name, _)| *name == "Amount Text")?.1 = SqlParam::Decimal(self.amount);
+        values.push(("Binary\"Data", SqlParam::Bytes(self.bytes.clone())));
+        Some(values)
+    }
+}
+
+#[tokio::test]
+async fn sqlite_update_typed_values_and_quoted_identifiers_preserve_sibling() -> anyhow::Result<()> {
+    let db = connect_sqlite(":memory:").await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    conn.execute_batch(r#"CREATE TABLE "Typed Updates" ("Record Id" TEXT PRIMARY KEY, "Amount Text" TEXT, "Stamp" TEXT, "Note" TEXT, "Binary""Data" BLOB) WITHOUT ROWID;
+        INSERT INTO "Typed Updates" VALUES ('12345678-1234-5678-9abc-def012345678', '1.00', '2025-01-01 00:00:00', NULL, X'01'),
+            ('00000000-0000-0000-0000-000000000002', '2.00', '2025-01-01 00:00:00', 'sibling', X'02');
+        CREATE TRIGGER preserve_key BEFORE UPDATE OF "Record Id" ON "Typed Updates" BEGIN SELECT RAISE(ABORT, 'key must not be assigned'); END;"#).await?;
+    let conn = conn.clone();
+    let repo = GenericRepository::<TypedManual>::new(db);
+    let value = TypedManual {
+        base: TypedBase { amount: "placeholder".into(), id: uuid::Uuid::parse_str("12345678-1234-5678-9abc-def012345678")?,
+            stamp: chrono::NaiveDateTime::parse_from_str("2025-01-02 03:04:05.123456789", "%Y-%m-%d %H:%M:%S%.f")?,
+            note: Some("restored".into()) },
+        amount: rust_decimal::Decimal::from_str_exact("12345678901234567890.123400")?, bytes: vec![0,255,42],
+    };
+    repo.update_async(&value).await?;
+    conn.execute_batch(r#"CREATE TEMP TABLE Verified (N INTEGER CHECK (N = 1));
+        INSERT INTO Verified SELECT COUNT(*) FROM "Typed Updates"
+        WHERE "Record Id" = '12345678-1234-5678-9abc-def012345678' AND typeof("Record Id") = 'text'
+        AND "Amount Text" = '12345678901234567890.123400' AND typeof("Amount Text") = 'text'
+        AND "Stamp" = '2025-01-02 03:04:05.123456789' AND typeof("Stamp") = 'text'
+        AND "Note" = 'restored' AND "Binary""Data" = X'00FF2A' AND typeof("Binary""Data") = 'blob';
+        INSERT INTO Verified SELECT COUNT(*) FROM "Typed Updates"
+        WHERE "Record Id" = '00000000-0000-0000-0000-000000000002' AND "Amount Text" = '2.00'
+        AND "Stamp" = '2025-01-01 00:00:00' AND "Note" = 'sibling' AND "Binary""Data" = X'02';
+        INSERT INTO Verified SELECT COUNT(*) FROM (SELECT COUNT(*) AS N FROM "Typed Updates" HAVING N = 2);"#).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_update_conflict_policies_and_constraints_preserve_rows() -> anyhow::Result<()> {
+    for ddl in [
+        "CREATE TABLE UpdateRecords (Id INTEGER PRIMARY KEY, Name TEXT UNIQUE ON CONFLICT REPLACE, Quantity INTEGER, Active INTEGER NOT NULL REFERENCES Allowed(Id), Note TEXT);",
+        "CREATE TABLE UpdateRecords (Id INTEGER PRIMARY KEY, Name TEXT UNIQUE ON CONFLICT IGNORE, Quantity INTEGER, Active INTEGER NOT NULL REFERENCES Allowed(Id), Note TEXT);",
+    ] {
+        let db = connect_sqlite(":memory:").await?;
+        let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+        conn.execute_batch("CREATE TABLE Allowed (Id INTEGER PRIMARY KEY); INSERT INTO Allowed VALUES (0), (1);").await?;
+        conn.execute_batch(ddl).await?;
+        conn.execute_batch("INSERT INTO UpdateRecords VALUES (7, 'First', 3, 1, 'original'), (17, 'Second', 9, 0, NULL);").await?;
+        let reader = GenericRepository::<Record>::new(DatabaseRef::Sqlite(conn.clone()));
+        let error = reader.update_async(&Record { name: "Second".into(), ..first() }).await.unwrap_err();
+        assert!(matches!(error.downcast_ref::<SqliteUpdateError>(), Some(SqliteUpdateError::Execute)));
+        assert_eq!(error.to_string(), "SQLite UPDATE execution failed");
+        assert_eq!(reader.Select().OrderBy("Id").to_list_async().await?, vec![first(), second()]);
+        let repo = GenericRepository::<Manual<6>>::new(DatabaseRef::Sqlite(conn.clone()));
+        let error = repo.update_async(&Manual).await.unwrap_err();
+        assert!(matches!(error.downcast_ref::<SqliteUpdateError>(), Some(SqliteUpdateError::Execute)));
+        assert_eq!(reader.Select().OrderBy("Id").to_list_async().await?, vec![first(), second()]);
+        let repo = GenericRepository::<Manual<7>>::new(db);
+        let error = repo.update_async(&Manual).await.unwrap_err();
+        assert!(matches!(error.downcast_ref::<SqliteUpdateError>(), Some(SqliteUpdateError::Execute)));
+        assert_eq!(error.to_string(), "SQLite UPDATE execution failed");
+        assert_eq!(reader.Select().OrderBy("Id").to_list_async().await?, vec![first(), second()]);
+        reader.update_async(&Record { name: "Valid".into(), ..first() }).await?;
+        assert_eq!(reader.Select().OrderBy("Id").to_list_async().await?, vec![Record { name: "Valid".into(), ..first() }, second()]);
+    }
+    Ok(())
+}
+
+#[test]
+fn legacy_manual_update_keeps_sql_and_parameter_order() {
+    for (style, p) in [(PlaceholderStyle::AtP, "@P"), (PlaceholderStyle::Dollar, "$")] {
+        let (sql, params) = DefaultHook.build_update(style);
+        assert_eq!(sql, format!("UPDATE UpdateRecords SET Name = {p}1, Quantity = {p}2, Active = {p}3, Note = {p}4 WHERE Id = {p}5"));
+        assert_eq!(params, vec![SqlParam::Text("First".into()), SqlParam::I64(3), SqlParam::Bool(true),
+            SqlParam::Text("original".into()), SqlParam::I32(7)]);
+    }
+    assert!(DefaultHook.sqlite_update_values().is_none());
+}

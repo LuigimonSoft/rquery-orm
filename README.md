@@ -154,8 +154,10 @@ is a successful no-op; identical values also succeed. No upsert is implied.
 A physical PRIMARY KEY or UNIQUE constraint on the key is required for
 single-row isolation. If the schema violates that precondition, a count
 greater than one returns AffectedRows **after** execution, not a rollback.
-Triggers may affect other rows or suppress updates; direct counts do not
-measure trigger effects. Dispatched writes may finish after cancellation.
+All directly matching rows may already be changed and committed; unrelated
+rows are not selected by the predicate. A BEFORE UPDATE RAISE(IGNORE)
+can suppress the update and return zero direct changes, also success.
+Triggers may affect other rows; direct counts do not measure trigger effects. Dispatched writes may finish after cancellation.
 Server update paths are unchanged. DELETE, generated keys, composite-key
 writes, transactions and migrations remain outside this increment.
 

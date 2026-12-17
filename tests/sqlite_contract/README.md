@@ -295,7 +295,17 @@ statement builder and existing serialized blocking worker. The key is
 separated from SET, names are quoted and values bound. Zero direct changes
 is success, including missing rows; more than one is an error after execution
 (not rollback). A physical unique key is a schema precondition; trigger
-effects are outside direct-row guarantees. Additional contracts cover
+effects are outside direct-row guarantees. Review contracts demonstrate
+both matching rows remain changed after AffectedRows on a nonunique key,
+with the nonmatching sibling intact, and RAISE(IGNORE) returns success
+without changing the fixture. No atomic rollback guarantee is introduced.
+Manual hooks cover key position/case, duplicate and missing/NULL keys,
+default hook, composite rejection and validation. Typed physical checks
+cover UUID, Decimal TEXT, BLOB, DateTime, quoted names and NULL to Some.
+REPLACE/IGNORE, NOT NULL and FK conflicts preserve the fixture and leave
+the connection usable. PostgreSQL real UPDATE checks present/missing keys
+and sibling isolation; manual legacy SQL/params are checked for both styles.
+Additional contracts cover
 unsupported metadata, empty SET, exclusions, prepare/constraint errors and
 closed handles. No legacy builders, dependencies or CI gates change.
 Linux uses existing LCOV instrumentation and Sonar remains GREEN-only.
