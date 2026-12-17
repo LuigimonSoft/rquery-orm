@@ -158,6 +158,14 @@ jobs:
           else
             cargo test --locked --test it_sqlite_dual_optional
           fi
+      - name: Run SQLite dictionary terminal contracts
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            cargo llvm-cov --no-report --remap-path-prefix --locked --test it_sqlite_dictionary
+          else
+            cargo test --locked --test it_sqlite_dictionary
+          fi
       - name: Export SQLite coverage without rebuilding
         if: runner.os == 'Linux'
         run: cargo llvm-cov report --remap-path-prefix --lcov --output-path sqlite.lcov

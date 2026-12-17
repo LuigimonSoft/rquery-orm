@@ -173,6 +173,28 @@ SqliteQueryError retain their pre-PR variants. All validations apply with Top(0)
 Self joins with table aliases are not introduced in this increment.
 Dictionary terminals, CRUD and key operations remain out of scope.
 
+## Dictionary terminals milestone (RED)
+
+The existing Query<T> terminals ToDictionaryKeyIntAsync,
+ToDictionaryKeyGuidAsync and ToDictionaryKeyStringAsync currently panic
+with an unimplemented execution stub on all engines. This increment
+proposes implementing SQLite only, preserving existing signatures and
+server behavior; no new trait bounds on those methods are proposed.
+The functional target it_sqlite_dictionary uses actual in-memory SQLite
+and trusted fixture DDL/DML. It checks typed keys, filtered/limited results,
+bound text, empty results, duplicate keys (including duplicate decoded UUIDs),
+mapping failures, and negative limits. Proposed semantics: reject duplicate
+keys instead of overwriting, without exposing key values in errors; require
+exactly one key of the terminal's requested Rust type, even for Top(0).
+Reject composite keys rather than silently using their first component.
+New dictionary-specific errors should not extend existing public enums.
+The existing key traits are not changed by this contract; any additive
+mapping mechanism must preserve existing callers. Dictionary key extraction
+is not CRUD or key lookup. Those, transactions and releases remain separate.
+All nine tests are expected to reach the existing unimplemented panic in RED.
+CI runs this target on all three OS; Linux includes it in existing LCOV and
+Sonar remains GREEN-only.
+
 ## Acceptance matrix
 
 | Contract | Required executable coverage |
