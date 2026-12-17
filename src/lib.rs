@@ -13,7 +13,7 @@ pub use mapping::{
     KeyMeta, Persistable, RelationMeta, TableMeta, Validatable,
 };
 pub use query::{DualQuery, Expr, JoinType, PlaceholderStyle, Query, QueryBuildError, SqlDialect, SqlParam, ToParam};
-pub use sqlite::SqliteConnection;
+pub use sqlite::{SqliteBatchError, SqliteConnection, SqliteConnectionError};
 pub use repository::{Crud, QueryExecutor, Repository};
 
 pub use rquery_orm_macros::Entity; // derive macro

@@ -27,9 +27,18 @@ The API accepts paths (including ":memory:") and exposes an async
 execute_batch on the SQLite handle for trusted SQL fixture/DDL only.
 ORM mapping, CRUD, read-only/open-existing options, cancellation guarantees
 and transaction APIs are separate milestones; no contract is waived.
-The driver uses bundled rusqlite 0.32.1, an eight-job global blocking limit,
+The driver uses bundled rusqlite =0.32.1, an eight-job global blocking limit,
 one serialized connection per handle and a two-second SQLite busy timeout.
 Started batches may finish after caller cancellation. SQL batches are trusted input only.
+Empty paths are rejected; SQLite URI interpretation is disabled. Open, setup
+and worker errors are exposed through SqliteConnectionError. Unfinished
+transactions are rolled back before reuse; a failed rollback discards the
+connection. Native handle destruction is dispatched off the async executor.
+
+Compatibility: adding Sqlite to the public DbKind and DatabaseRef enums
+requires downstream exhaustive matches to add a Sqlite arm (or wildcard).
+This breaking API change must be recorded in release notes and reflected in
+appropriate pre-1.0 versioning before publishing.
 
 ## Acceptance matrix
 
@@ -49,7 +58,7 @@ Started batches may finish after caller cancellation. SQL batches are trusted in
 Proposed APIs in the draft: SqlDialect::Sqlite, Query::with_dialect,
 try_to_sql(), connect_sqlite(path), and an async execute_batch method on the
 SQLite handle. These are design proposals, not approved API changes.
-Driver, transactions, migration, mapping, and composite key API decisions
+Transactions, migration, mapping, and composite key API decisions
 remain open. No ignored tests or false success assertions should substitute
 for real acceptance coverage.
 

@@ -92,7 +92,7 @@ pub async fn connect_postgres(
 }
 
 /** Open or create a SQLite database, or use ":memory:" for an isolated database. */
-pub async fn connect_sqlite(path: impl AsRef<std::path::Path>) -> Result<DatabaseRef> {
+pub async fn connect_sqlite(path: impl AsRef<std::path::Path>) -> std::result::Result<DatabaseRef, crate::sqlite::SqliteConnectionError> {
     let connection = crate::sqlite::SqliteConnection::open(path.as_ref()).await?;
     Ok(DatabaseRef::Sqlite(Arc::new(connection)))
 }

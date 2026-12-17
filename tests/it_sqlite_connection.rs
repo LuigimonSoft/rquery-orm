@@ -1,4 +1,6 @@
-use rquery_orm::{connect_sqlite, DatabaseRef, DbKind};
+use rquery_orm::{connect_sqlite, DatabaseRef, DbKind, SqliteConnectionError, SqliteBatchError};
+use std::sync::atomic::{AtomicU64, Ordering};
+static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -7,9 +9,10 @@ struct TempDirectory(PathBuf);
 impl TempDirectory {
     fn new() -> anyhow::Result<Self> {
         let path = std::env::temp_dir().join(format!(
-            "rquery-sqlite-{}-{}",
+            "rquery-sqlite-{}-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos(),
+            NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir(&path)?;
         Ok(Self(path))
@@ -72,7 +75,7 @@ async fn sqlite_file_persists_across_reopen() -> anyhow::Result<()> {
 #[tokio::test]
 async fn sqlite_open_invalid_parent_returns_error() -> anyhow::Result<()> {
     let directory = TempDirectory::new()?;
-    assert!(connect_sqlite(directory.0.join("missing").join("database.sqlite")).await.is_err());
+    assert!(matches!(connect_sqlite(directory.0.join("missing").join("database.sqlite")).await, Err(SqliteConnectionError::Open(_))));
     Ok(())
 }
 
@@ -127,7 +130,7 @@ async fn sqlite_busy_wait_is_bounded() -> anyhow::Result<()> {
 
 #[tokio::test]
 async fn sqlite_rejects_empty_path() {
-    assert!(connect_sqlite("").await.is_err());
+    assert!(matches!(connect_sqlite("").await, Err(SqliteConnectionError::EmptyPath)));
 }
 
 #[tokio::test]
@@ -136,9 +139,21 @@ async fn sqlite_unfinished_batch_rolls_back() -> anyhow::Result<()> {
         anyhow::bail!("expected a SQLite connection");
     };
     conn.execute_batch("CREATE TABLE Probe (Id INTEGER PRIMARY KEY);").await?;
-    assert!(conn.execute_batch("BEGIN; INSERT INTO Probe VALUES (1);").await.is_err());
+    let error = conn.execute_batch("BEGIN; INSERT INTO Probe VALUES (1);").await.expect_err("unfinished transaction");
+    assert!(matches!(error.downcast_ref::<SqliteBatchError>(), Some(SqliteBatchError::UnfinishedTransaction)));
     conn.execute_batch("INSERT INTO Probe VALUES (1);").await?;
     assert!(conn.execute_batch("BEGIN; INSERT INTO Probe VALUES (2); INSERT INTO Probe VALUES (1);").await.is_err());
     conn.execute_batch("INSERT INTO Probe VALUES (2);").await?;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sqlite_file_prefix_is_literal() -> anyhow::Result<()> {
+    let directory = TempDirectory::new()?;
+    // Absolute paths containing a colon are valid on Unix. A URI prefix
+    // with mode=memory must not silently create a memory-only database.
+    let uri = format!("file:{}?mode=memory", directory.0.join("probe.sqlite").display());
+    assert!(matches!(connect_sqlite(uri).await, Err(SqliteConnectionError::Open(_))));
     Ok(())
 }

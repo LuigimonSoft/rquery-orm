@@ -1,7 +1,6 @@
 //! Async access to a single SQLite connection.
-//! Blocking jobs are limited globally and serialized per connection.
 use anyhow::Result;
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 use std::{path::Path, sync::Arc, time::Duration};
 use tokio::sync::{Mutex, Semaphore};
 
@@ -9,36 +8,95 @@ const MAX_BLOCKING_JOBS: usize = 8;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(2);
 static BLOCKING_JOBS: Semaphore = Semaphore::const_new(MAX_BLOCKING_JOBS);
 
+/// Failures while opening and configuring a SQLite connection.
+#[derive(Debug, thiserror::Error)]
+pub enum SqliteConnectionError {
+    #[error("SQLite path must not be empty")]
+    EmptyPath,
+    #[error("SQLite database open failed")]
+    Open(#[source] rusqlite::Error),
+    #[error("SQLite connection configuration failed")]
+    Setup(#[source] rusqlite::Error),
+    #[error("SQLite blocking worker unavailable")]
+    WorkerUnavailable,
+    #[error("SQLite blocking worker failed")]
+    Worker(#[source] tokio::task::JoinError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum SqliteBatchError {
+    #[error("SQLite batch left an unfinished transaction; changes rolled back")]
+    UnfinishedTransaction,
+    #[error("SQLite rollback failed; connection discarded")]
+    Rollback(#[source] rusqlite::Error),
+    #[error("SQLite connection is closed or unusable")]
+    Unusable,
+}
+
+// Owns the native connection and ensures its destructor runs off the executor.
+// In the absence of a runtime, close on a separate OS thread.
+struct NativeConnection(Option<Connection>);
+
+impl Drop for NativeConnection {
+    fn drop(&mut self) {
+        if let Some(connection) = self.0.take() {
+            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                runtime.spawn_blocking(move || drop(connection));
+            } else {
+                std::thread::spawn(move || drop(connection));
+            }
+        }
+    }
+}
+
 pub struct SqliteConnection {
-    inner: Arc<Mutex<Connection>>,
+    inner: Arc<Mutex<NativeConnection>>,
 }
 
 impl SqliteConnection {
-    pub(crate) async fn open(path: &Path) -> Result<Self> {
+    pub(crate) async fn open(path: &Path) -> std::result::Result<Self, SqliteConnectionError> {
+        if path.as_os_str().is_empty() {
+            return Err(SqliteConnectionError::EmptyPath);
+        }
         let path = path.to_path_buf();
-        let permit = BLOCKING_JOBS.acquire().await?;
+        let permit = BLOCKING_JOBS.acquire().await
+            .map_err(|_| SqliteConnectionError::WorkerUnavailable)?;
         let connection = tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            let connection = Connection::open(path)?;
-            connection.busy_timeout(BUSY_TIMEOUT)?;
-            connection.pragma_update(None, "foreign_keys", true)?;
-            Ok::<_, rusqlite::Error>(connection)
-        }).await??;
+            let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+            let connection = Connection::open_with_flags(path, flags)
+                .map_err(SqliteConnectionError::Open)?;
+            connection.busy_timeout(BUSY_TIMEOUT).map_err(SqliteConnectionError::Setup)?;
+            connection.pragma_update(None, "foreign_keys", true)
+                .map_err(SqliteConnectionError::Setup)?;
+            Ok::<_, SqliteConnectionError>(NativeConnection(Some(connection)))
+        }).await.map_err(SqliteConnectionError::Worker)??;
         Ok(Self { inner: Arc::new(Mutex::new(connection)) })
     }
 
-    /// Execute trusted SQL (such as schema setup). Do not interpolate user values.
-    ///
-    /// A started batch may finish even if the awaiting task is cancelled.
-    /// This method does not provide atomic batch or transaction guarantees.
+    /// Execute trusted SQL. A started batch may finish after caller cancellation.
+    /// Unfinished transactions are rolled back before another caller can use
+    /// this connection. Statements committed before an error are not undone.
     pub async fn execute_batch(&self, sql: &str) -> Result<()> {
         let sql = sql.to_owned();
-        let connection = self.inner.clone().lock_owned().await;
+        let mut guard = self.inner.clone().lock_owned().await;
         let permit = BLOCKING_JOBS.acquire().await?;
-        tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || -> Result<()> {
             let _permit = permit;
-            connection.execute_batch(&sql)
-        }).await??;
-        Ok(())
+            let connection = guard.0.as_ref().ok_or(SqliteBatchError::Unusable)?;
+            let result = connection.execute_batch(&sql);
+            if !connection.is_autocommit() {
+                if let Err(error) = connection.execute_batch("ROLLBACK") {
+                    // Discard the native handle on this blocking worker.
+                    drop(guard.0.take());
+                    return Err(SqliteBatchError::Rollback(error).into());
+                }
+                result?;
+                return Err(SqliteBatchError::UnfinishedTransaction.into());
+            }
+            result?;
+            Ok(())
+        }).await?
     }
 }
