@@ -461,6 +461,23 @@ fixture family confirms adjacent key terminals still reject composite
 metadata. Actual server tests assert both complete key parameters and
 legacy Result<()> with sibling rows preserved. No production changes.
 
+## Explicit composite-key UPDATE milestone (RED)
+
+RQ-RF-007 / UPDATE portion of RQ-AC-004. Existing Crud::update_async(&T)
+returns Result<()> and the existing SQLite update hook emits eligible
+explicit key parts and writable non-key values. The historical helper
+rejects multiple KeyMeta entries; no new public signature is needed.
+One functional contract uses a physical two-part PRIMARY KEY WITHOUT ROWID,
+two rows sharing PartA, a text key containing an apostrophe, and a BEFORE
+UPDATE OF trigger guarding both key columns. Only the full-key match may
+change its non-key label. Missing full key remains successful no-op and
+repeated identical update remains successful. Read-back uses SELECT list,
+not composite lookup. Expected RED: ExplicitKeyRequired on the first
+update. Obsolete blanket composite UPDATE rejection assertions in UPDATE
+and INSERT suites are superseded only for UPDATE; other terminal guards
+remain tested. No production, worker, server, API, CI or count semantics
+changes in RED. No lookup/DELETE, transaction, migration or release.
+
 ## Acceptance matrix
 
 | Contract | Required executable coverage |

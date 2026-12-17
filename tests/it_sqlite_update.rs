@@ -271,17 +271,6 @@ impl<const MODE: u8> Persistable for Manual<MODE> {
     }
 }
 
-#[derive(Entity, Debug)]
-#[table(name = "UpdateRecords", sqlite)]
-struct Composite {
-    #[key(name = "Id")]
-    id: i32,
-    #[key(name = "Quantity")]
-    quantity: i64,
-    #[column(name = "Name")]
-    name: String,
-}
-
 #[derive(Debug)]
 struct DefaultHook;
 impl Entity for DefaultHook {
@@ -325,7 +314,6 @@ async fn sqlite_update_manual_hooks_and_metadata_are_validated_before_writing() 
     reject!(Manual<3>, Manual, MissingKeyValue);
     reject!(Manual<4>, Manual, MissingKeyValue);
     reject!(DefaultHook, DefaultHook, MappingNotEnabled);
-    reject!(Composite, Composite { id: 7, quantity: 3, name: "Changed".into() }, ExplicitKeyRequired);
     let repo = GenericRepository::<Manual<5>>::new(DatabaseRef::Sqlite(conn.clone()));
     assert_eq!(repo.update_async(&Manual).await.unwrap_err().to_string(), "invalid fixture");
     assert_eq!(reader.Select().OrderBy("Id").to_list_async().await?, vec![first(), second()]);
@@ -448,4 +436,45 @@ fn legacy_manual_update_keeps_sql_and_parameter_order() {
             SqlParam::Text("original".into()), SqlParam::I32(7)]);
     }
     assert!(DefaultHook.sqlite_update_values().is_none());
+}
+
+#[derive(Entity, Debug, PartialEq)]
+#[table(name = "CompositeUpdateRecords", sqlite)]
+struct CompositeUpdateRecord {
+    #[key(name = "PartA")]
+    part_a: i32,
+    #[key(name = "PartB")]
+    part_b: String,
+    #[column(name = "Label")]
+    label: String,
+}
+
+fn pair(a: i32, b: &str, label: &str) -> CompositeUpdateRecord {
+    CompositeUpdateRecord { part_a: a, part_b: b.into(), label: label.into() }
+}
+
+#[tokio::test]
+async fn sqlite_update_composite_targets_full_key_and_never_assigns_key_parts() -> anyhow::Result<()> {
+    let db = connect_sqlite(":memory:").await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    conn.execute_batch("
+        CREATE TABLE CompositeUpdateRecords (
+            PartA INTEGER NOT NULL,
+            PartB TEXT COLLATE BINARY NOT NULL,
+            Label TEXT NOT NULL,
+            PRIMARY KEY (PartA, PartB)
+        ) WITHOUT ROWID;
+        INSERT INTO CompositeUpdateRecords VALUES (7,'A','North'),(7,'O''Connor','South');
+        CREATE TRIGGER preserve_composite_key BEFORE UPDATE OF PartA, PartB ON CompositeUpdateRecords
+        BEGIN SELECT RAISE(ABORT, 'key parts must not be assigned'); END;
+    ").await?;
+    let repo = GenericRepository::<CompositeUpdateRecord>::new(db);
+    let changed = pair(7, "O'Connor", "Updated");
+    let _: () = repo.update_async(&changed).await?;
+    assert_eq!(repo.Select().OrderBy("PartA, PartB").to_list_async().await?, vec![pair(7,"A","North"),changed]);
+    // Preserve zero-match and repeated-update success semantics.
+    let _: () = repo.update_async(&pair(7,"Missing","No insert")).await?;
+    let _: () = repo.update_async(&pair(7,"O'Connor","Updated")).await?;
+    assert_eq!(repo.Select().OrderBy("PartA, PartB").to_list_async().await?, vec![pair(7,"A","North"),pair(7,"O'Connor","Updated")]);
+    Ok(())
 }
