@@ -113,7 +113,7 @@ fn sqlite_entity_delete_key<T: Entity + FromRowNamed>(entity: &T) -> Result<SqlP
 }
 
 // The generated-key terminal never consumes a supplied key value.
-fn sqlite_generated_insert_statement<T: Entity + FromRowNamed + Persistable>(entity: &T) -> Result<(String, Vec<SqlParam>, &'static str, &'static str)> {
+fn sqlite_generated_insert_statement<T: Entity + FromRowNamed + Persistable>(entity: &T) -> Result<(String, Vec<SqlParam>, &'static str, &'static str, Vec<&'static str>)> {
     use crate::SqliteInsertError;
     if !T::supports_sqlite() {
         return Err(SqliteInsertError::MappingNotEnabled.into());
