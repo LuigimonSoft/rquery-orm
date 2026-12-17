@@ -149,8 +149,8 @@ fields, ON/WHERE parameter association, LIMIT, and typed missing/malformed
 right-side errors. SQLite retains its INNER/LEFT-only baseline.
 
 Additive SQLite-only API: to_list_optional_right_async() returns Vec<(T, Option<U>)>
-for a left join; absence is determined by all right-side key columns being NULL,
-not by swallowing mapping failures. A matched row with nullable fields is Some;
+for a left join; absence is determined by a constant projected from a nested right-side
+join operand, independently of key values. Matched NULL keys are errors. A matched row with nullable fields is Some;
 an invalid present row is a typed error. Composite/partial-key detection is
 already covered by the entity mapping target. The legacy required-pair signature is unchanged. The optional terminal is isolated in its own target. RED run 50003709798
 confirmed five runtime/dialect failures and the expected missing-method E0599. Both targets are mandatory on each OS; the optional step
@@ -164,6 +164,12 @@ entities and right-side key metadata (even for empty results). Unsupported
 server use returns an error rather than changing legacy semantics. SQLite
 projections omit ignored non-key fields, which the derive defaults. Both
 terminals use the same bounded worker and owned-row adapter as single SELECT.
+The marker uses an internal __rquery_presence alias reserved for this terminal.
+It does not rely on rowid and supports views and WITHOUT ROWID tables.
+For matched rows, all-NULL keys yield UnexpectedNull and partial keys yield
+PartialEntityKey; the standalone key-only mapper retains its previous contract.
+DualQueryError carries new validation variants; QueryBuildError and
+SqliteQueryError retain their pre-PR variants. All validations apply with Top(0).
 Self joins with table aliases are not introduced in this increment.
 Dictionary terminals, CRUD and key operations remain out of scope.
 

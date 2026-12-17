@@ -82,8 +82,8 @@ Both entities must opt in with the sqlite table attribute. The existing
 `GenericRepository::<(T, U)>::Select()` supports INNER and LEFT JOIN,
 with t_/u_ result aliases and numbered parameters. `to_list_async()`
 returns required pairs; the new SQLite-only `to_list_optional_right_async()`
-returns `Vec<(T, Option<U>)>` for a LEFT JOIN. A missing right row is None
-only when every right key is NULL; invalid present rows are mapping errors.
+returns `Vec<(T, Option<U>)>` for a LEFT JOIN. A missing right row is None only when the independent SQL presence marker
+is NULL; a matched row with NULL keys is a mapping error.
 The optional terminal requires right-side key metadata. Negative limits,
 RIGHT/FULL JOIN and missing joins are rejected for SQLite. Existing server
 SQL and required-pair signatures are unchanged.

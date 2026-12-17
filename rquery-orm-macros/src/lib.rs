@@ -544,10 +544,6 @@ pub fn entity(input: TokenStream) -> TokenStream {
                 Ok(<Self as ::rquery_orm::FromSqliteRow>::from_sqlite_row_with_prefix(row, prefix)?)
             }
 
-            fn from_optional_row_sqlite_with(row: &::rquery_orm::SqliteRow<'_, '_>, prefix: &str) -> anyhow::Result<Option<Self>> {
-                Ok(<Self as ::rquery_orm::FromSqliteRow>::from_optional_sqlite_row_with_prefix(row, prefix)?)
-            }
-
             fn supports_sqlite_prefix() -> bool {
                 true
             }

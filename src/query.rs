@@ -73,10 +73,21 @@ pub enum QueryBuildError {
     NegativeLimit,
     #[error("join type is not supported by the configured SQLite dialect")]
     UnsupportedJoin,
+}
+
+/// Errors specific to dual-query validation, without extending legacy enums.
+#[derive(Debug, thiserror::Error)]
+pub enum DualQueryError {
     #[error("SQLite dual query requires an explicit join")]
     MissingJoin,
     #[error("optional right-side terminal requires a LEFT JOIN")]
     OptionalRightRequiresLeftJoin,
+    #[error("optional right-side terminal is currently supported only for SQLite")]
+    OptionalRightUnsupported,
+    #[error("SQLite query dialect and database backend do not match")]
+    BackendMismatch,
+    #[error("database reference not set")]
+    MissingDatabase,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -436,7 +447,7 @@ where
                 return Err(QueryBuildError::NegativeLimit.into());
             }
             match self.join.as_ref().map(|(kind, _)| *kind) {
-                None => return Err(QueryBuildError::MissingJoin.into()),
+                None => return Err(DualQueryError::MissingJoin.into()),
                 Some(JoinType::Right | JoinType::Full) => return Err(QueryBuildError::UnsupportedJoin.into()),
                 _ => {}
             }
@@ -445,6 +456,10 @@ where
     }
 
     pub fn to_sql(&self) -> (String, Vec<SqlParam>) {
+        self.render_sql(false)
+    }
+
+    fn render_sql(&self, optional_right: bool) -> (String, Vec<SqlParam>) {
         let mut params = Vec::new();
         let tname = T::table().name;
         let uname = U::table().name;
@@ -463,6 +478,11 @@ where
             }
             cols.push(format!("{}.{} AS u_{}", uname, c.name, c.name));
         }
+        // The constant belongs to the right operand of the outer join.
+        // It is NULL only for a genuinely unmatched row, even with nullable keys.
+        if optional_right {
+            cols.push("__rquery_presence.marker AS __rquery_right_present".into());
+        }
         let mut sql = String::new();
         match self.dialect {
             SqlDialect::Mssql => {
@@ -480,7 +500,11 @@ where
             sql.push(' ');
             sql.push_str(jt.to_sql());
             sql.push(' ');
-            sql.push_str(uname);
+            if optional_right {
+                sql.push_str(&format!("({} CROSS JOIN (SELECT 1 AS marker) AS __rquery_presence)", uname));
+            } else {
+                sql.push_str(uname);
+            }
             sql.push_str(" ON ");
             sql.push_str(&on.render_sql(self.parameters, &mut params));
         }
@@ -518,33 +542,40 @@ where
     /// entity is None; malformed present rows are errors.
     pub async fn to_list_optional_right_async(self) -> Result<Vec<(T, Option<U>)>> {
         if self.dialect != SqlDialect::Sqlite {
-            return Err(crate::SqliteQueryError::OptionalRightUnsupported.into());
+            return Err(DualQueryError::OptionalRightUnsupported.into());
         }
-        let (sql, params) = self.try_to_sql()?;
+        self.try_to_sql()?;
         if !matches!(self.join.as_ref(), Some((JoinType::Left, _))) {
-            return Err(QueryBuildError::OptionalRightRequiresLeftJoin.into());
+            return Err(DualQueryError::OptionalRightRequiresLeftJoin.into());
         }
-        let db = self.db.as_ref().ok_or_else(|| anyhow::anyhow!("database reference not set"))?;
+        let db = self.db.as_ref().ok_or_else(|| DualQueryError::MissingDatabase)?;
         let DatabaseRef::Sqlite(conn) = db.as_ref() else {
-            anyhow::bail!("SQLite query dialect and database backend do not match");
+            return Err(DualQueryError::BackendMismatch.into());
         };
         Self::sqlite_mapping_enabled()?;
         if U::table().keys.is_empty() {
             return Err(crate::SqliteMappingError::MissingEntityKey { table: U::table().name }.into());
         }
+        let (sql, params) = self.render_sql(true);
         let rows = conn.query_rows(sql, params).await?;
         rows.iter().map(|row| {
             let row = crate::SqliteRow::from_owned(row);
-            Ok((T::from_row_sqlite_with(&row, "t")?,
-                U::from_optional_row_sqlite_with(&row, "u")?))
+            let left = T::from_row_sqlite_with(&row, "t")?;
+            let right = if row.get::<Option<i32>>("__rquery_right_present")?.is_some() {
+                row.validate_present_key(U::table(), "u")?;
+                Some(U::from_row_sqlite_with(&row, "u")?)
+            } else {
+                None
+            };
+            Ok((left, right))
         }).collect()
     }
 
     pub async fn to_list_async(self) -> Result<Vec<(T, U)>> {
         let (sql, params) = self.try_to_sql()?;
-        let db = self.db.as_ref().ok_or_else(|| anyhow::anyhow!("database reference not set"))?;
+        let db = self.db.as_ref().ok_or_else(|| DualQueryError::MissingDatabase)?;
         if (self.dialect == SqlDialect::Sqlite) != matches!(db.as_ref(), DatabaseRef::Sqlite(_)) {
-            anyhow::bail!("SQLite query dialect and database backend do not match");
+            return Err(DualQueryError::BackendMismatch.into());
         }
         match db.as_ref() {
             DatabaseRef::Sqlite(conn) => {

@@ -147,17 +147,17 @@ async fn sqlite_optional_present_nullable_single_key_is_not_absent() -> anyhow::
 
 #[tokio::test]
 async fn sqlite_optional_validates_metadata_and_dialect_even_with_zero_limit() -> anyhow::Result<()> {
-    use rquery_orm::{DualQuery, SqlDialect, SqliteQueryError};
+    use rquery_orm::{DualQuery, DualQueryError, SqlDialect, SqliteQueryError};
     use std::sync::Arc;
     let repo = GenericRepository::<(Person, Group)>::new(fixture().await?);
     let on = || col!("People.GroupId").eq(col!("Groups.Id"));
     let error = repo.Select().Top(0).to_list_optional_right_async().await.unwrap_err();
-    assert!(error.to_string().contains("explicit join"));
+    assert!(matches!(error.downcast_ref::<DualQueryError>(), Some(DualQueryError::MissingJoin)));
     let error = repo.Select().Join(JoinType::Inner, on()).Top(0).to_list_optional_right_async().await.unwrap_err();
-    assert!(error.to_string().contains("LEFT JOIN"));
+    assert!(matches!(error.downcast_ref::<DualQueryError>(), Some(DualQueryError::OptionalRightRequiresLeftJoin)));
     let error = DualQuery::<Person, Group>::with_dialect(SqlDialect::Postgres)
         .Join(JoinType::Left, on()).Top(0).to_list_optional_right_async().await.unwrap_err();
-    assert!(error.to_string().contains("only for SQLite"));
+    assert!(matches!(error.downcast_ref::<DualQueryError>(), Some(DualQueryError::OptionalRightUnsupported)));
     let legacy = GenericRepository::<(Person, LegacyGroup)>::new(fixture().await?);
     let error = legacy.Select().Join(JoinType::Left, on()).Top(0).to_list_optional_right_async().await.unwrap_err();
     assert!(matches!(error.downcast_ref::<SqliteQueryError>(), Some(SqliteQueryError::MappingNotEnabled)));
@@ -166,10 +166,10 @@ async fn sqlite_optional_validates_metadata_and_dialect_even_with_zero_limit() -
     assert!(matches!(error.downcast_ref::<SqliteMappingError>(), Some(SqliteMappingError::MissingEntityKey { table: "Groups" })));
     let error = DualQuery::<Person, Group>::with_dialect(SqlDialect::Sqlite)
         .Join(JoinType::Left, on()).Top(0).to_list_optional_right_async().await.unwrap_err();
-    assert!(error.to_string().contains("database reference not set"));
+    assert!(matches!(error.downcast_ref::<DualQueryError>(), Some(DualQueryError::MissingDatabase)));
     let error = DualQuery::<Person, Group>::with_dialect(SqlDialect::Postgres)
         .with_db(Arc::new(fixture().await?)).Join(JoinType::Left, on()).Top(0).to_list_async().await.unwrap_err();
-    assert!(error.to_string().contains("dialect and database backend do not match"));
+    assert!(matches!(error.downcast_ref::<DualQueryError>(), Some(DualQueryError::BackendMismatch)));
     for kind in [JoinType::Right, JoinType::Full] {
         let error = repo.Select().Join(kind, on()).Top(0).to_list_optional_right_async().await.unwrap_err();
         assert!(matches!(error.downcast_ref::<rquery_orm::QueryBuildError>(), Some(rquery_orm::QueryBuildError::UnsupportedJoin)));
@@ -177,5 +177,31 @@ async fn sqlite_optional_validates_metadata_and_dialect_even_with_zero_limit() -
     let error = repo.Select().Join(JoinType::Left, on()).Top(-1).to_list_optional_right_async().await.unwrap_err();
     assert!(matches!(error.downcast_ref::<rquery_orm::QueryBuildError>(), Some(rquery_orm::QueryBuildError::NegativeLimit)));
     assert!(repo.Select().Join(JoinType::Left, on()).Top(0).to_list_optional_right_async().await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_optional_presence_supports_views_and_without_rowid() -> anyhow::Result<()> {
+    let db = fixture().await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    conn.execute_batch("CREATE TABLE StrictGroups (Id INTEGER PRIMARY KEY, Name TEXT NOT NULL, Note TEXT) WITHOUT ROWID;
+        INSERT INTO StrictGroups VALUES (10, 'North', NULL);
+        CREATE VIEW GroupView AS SELECT Id, Name, Note FROM StrictGroups;").await?;
+    #[derive(Entity, Debug, PartialEq)]
+    #[table(name = "GroupView", sqlite)]
+    struct GroupView {
+        #[key(name = "Id")]
+        id: i32,
+        #[column(name = "Name")]
+        name: String,
+        #[column(name = "Note", allow_null)]
+        note: Option<String>,
+    }
+    let repo = GenericRepository::<(Person, GroupView)>::new(db);
+    let rows = repo.Select().Join(JoinType::Left, col!("People.GroupId").eq(col!("GroupView.Id")))
+        .Where(col!("People.Id").le(Expr::Param(SqlParam::I32(2))))
+        .OrderBy("People.Id").to_list_optional_right_async().await?;
+    assert_eq!(rows[0].1, Some(GroupView { id: 10, name: "North".into(), note: None }));
+    assert_eq!(rows[1].1, None);
     Ok(())
 }

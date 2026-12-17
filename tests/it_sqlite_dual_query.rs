@@ -112,3 +112,67 @@ async fn sqlite_dual_zero_limit_returns_empty() -> anyhow::Result<()> {
         .Top(0).to_list_async().await?.is_empty());
     Ok(())
 }
+
+#[test]
+fn dual_legacy_sql_and_public_error_enums_remain_compatible() {
+    use rquery_orm::{DualQuery, PlaceholderStyle, QueryBuildError, SqliteQueryError};
+    // Exhaustive matches intentionally compile against the pre-PR enum variants.
+    fn build_error(error: QueryBuildError) -> &'static str {
+        match error {
+            QueryBuildError::NegativeLimit => "limit",
+            QueryBuildError::UnsupportedJoin => "join",
+        }
+    }
+    fn sqlite_error(error: SqliteQueryError) -> &'static str {
+        match error {
+            SqliteQueryError::MappingNotEnabled => "mapping",
+            SqliteQueryError::NotReadOnly => "readonly",
+            SqliteQueryError::Prepare => "prepare",
+            SqliteQueryError::Execute => "execute",
+            SqliteQueryError::Read => "read",
+            SqliteQueryError::WorkerUnavailable => "unavailable",
+            SqliteQueryError::Worker => "worker",
+        }
+    }
+    assert_eq!(build_error(QueryBuildError::NegativeLimit), "limit");
+    assert_eq!(sqlite_error(SqliteQueryError::MappingNotEnabled), "mapping");
+    for (style, first, second, prefix, suffix) in [
+        (PlaceholderStyle::AtP, "@P1", "@P2", "SELECT TOP(2) ", ""),
+        (PlaceholderStyle::Dollar, "$1", "$2", "SELECT ", " LIMIT 2"),
+    ] {
+        let query = DualQuery::<Person, Group>::new(style)
+            .Join(JoinType::Inner, col!("People.GroupId").eq(col!("Groups.Id"))
+                .and(col!("Groups.Name").eq(Expr::Param(SqlParam::Text("North".into())))))
+            .Where(condition!(Person::id == 1)).Where(condition!(Person::name == "Ana"))
+            .OrderBy("People.Id").Top(2);
+        let (sql, params) = query.try_to_sql().unwrap();
+        assert!(sql.starts_with(prefix), "{sql}");
+        assert!(sql.contains(&format!("Groups.Name = {first}")), "{sql}");
+        assert!(sql.contains(&format!("People.Id = {second}")), "{sql}");
+        assert!(sql.ends_with(suffix), "{sql}");
+        assert_eq!(params, vec![SqlParam::Text("North".into()), SqlParam::I32(1), SqlParam::Text("Ana".into())]);
+        assert_eq!(query.to_sql(), (sql, params));
+    }
+}
+
+#[tokio::test]
+async fn sqlite_dual_required_validates_before_zero_limit() -> anyhow::Result<()> {
+    use rquery_orm::{DualQuery, DualQueryError, SqlDialect, SqliteQueryError};
+    let repo = GenericRepository::<(Person, Group)>::new(fixture().await?);
+    let on = || col!("People.GroupId").eq(col!("Groups.Id"));
+    let error = repo.Select().Top(0).to_list_async().await.unwrap_err();
+    assert!(matches!(error.downcast_ref::<DualQueryError>(), Some(DualQueryError::MissingJoin)));
+    let error = DualQuery::<Person, Group>::with_dialect(SqlDialect::Sqlite)
+        .Join(JoinType::Inner, on()).Top(0).to_list_async().await.unwrap_err();
+    assert!(matches!(error.downcast_ref::<DualQueryError>(), Some(DualQueryError::MissingDatabase)));
+    #[derive(Entity, Debug, PartialEq)]
+    #[table(name = "People")]
+    struct LegacyPerson {
+        #[key(name = "Id")]
+        id: i32,
+    }
+    let legacy = GenericRepository::<(LegacyPerson, Group)>::new(fixture().await?);
+    let error = legacy.Select().Join(JoinType::Inner, on()).Top(0).to_list_async().await.unwrap_err();
+    assert!(matches!(error.downcast_ref::<SqliteQueryError>(), Some(SqliteQueryError::MappingNotEnabled)));
+    Ok(())
+}

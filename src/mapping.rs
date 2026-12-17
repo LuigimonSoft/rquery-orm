@@ -74,13 +74,6 @@ pub trait FromRowWithPrefix: Sized {
         Err(crate::SqliteQueryError::MappingNotEnabled.into())
     }
 
-    /// Optional-side mapping must distinguish absent keys from mapping errors.
-    fn from_optional_row_sqlite_with(
-        _row: &crate::SqliteRow<'_, '_>, _prefix: &str,
-    ) -> anyhow::Result<Option<Self>> {
-        Err(crate::SqliteQueryError::MappingNotEnabled.into())
-    }
-
     fn supports_sqlite_prefix() -> bool {
         false
     }

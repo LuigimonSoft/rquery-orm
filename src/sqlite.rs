@@ -40,8 +40,6 @@ pub enum SqliteBatchError {
 pub enum SqliteQueryError {
     #[error("SQLite entity mapping is not enabled")]
     MappingNotEnabled,
-    #[error("optional right-side terminal is currently supported only for SQLite")]
-    OptionalRightUnsupported,
     #[error("SQLite SELECT requires a read-only statement")]
     NotReadOnly,
     #[error("SQLite query preparation failed")]
