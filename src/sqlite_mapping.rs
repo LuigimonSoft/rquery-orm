@@ -1,0 +1,147 @@
+//! Strict, typed reads of SQLite result columns.
+use chrono::NaiveDateTime;
+use rusqlite::{types::{Type, ValueRef}, Row};
+use rust_decimal::Decimal;
+use uuid::Uuid;
+
+#[derive(Debug, thiserror::Error)]
+pub enum SqliteMappingError {
+    #[error("SQLite column {column} is missing")]
+    MissingColumn { column: String },
+    #[error("SQLite column {column} is NULL but {expected} is required")]
+    UnexpectedNull { column: String, expected: &'static str },
+    #[error("SQLite column {column} has storage class {actual:?}; expected {expected}")]
+    TypeMismatch { column: String, expected: &'static str, actual: Type },
+    #[error("SQLite column {column} contains an invalid {expected}")]
+    InvalidValue { column: String, expected: &'static str },
+    #[error("SQLite column {column} could not be read")]
+    ReadFailure { column: String },
+}
+
+/// A borrowed SQLite result row. Reads do not perform storage-class coercion.
+pub struct SqliteRow<'row, 'stmt> {
+    row: &'row Row<'stmt>,
+}
+
+impl<'row, 'stmt> SqliteRow<'row, 'stmt> {
+    pub fn new(row: &'row Row<'stmt>) -> Self {
+        Self { row }
+    }
+
+    pub fn get<T: FromSqliteValue>(&self, column: &str) -> Result<T, SqliteMappingError> {
+        let value = self.row.get_ref(column).map_err(|error| match error {
+            rusqlite::Error::InvalidColumnName(_) => SqliteMappingError::MissingColumn {
+                column: column.to_owned(),
+            },
+            _ => SqliteMappingError::ReadFailure { column: column.to_owned() },
+        })?;
+        T::from_sqlite_value(value, column)
+    }
+
+    /// Concatenate the prefix and column exactly; e.g. "t_" and "Id".
+    pub fn get_prefixed<T: FromSqliteValue>(
+        &self, prefix: &str, column: &str,
+    ) -> Result<T, SqliteMappingError> {
+        self.get(&format!("{prefix}{column}"))
+    }
+}
+
+/// Decode a SQLite storage value without implicit coercions.
+pub trait FromSqliteValue: Sized {
+    fn from_sqlite_value(value: ValueRef<'_>, column: &str) -> Result<Self, SqliteMappingError>;
+}
+
+fn mismatch(value: ValueRef<'_>, column: &str, expected: &'static str) -> SqliteMappingError {
+    if matches!(value, ValueRef::Null) {
+        SqliteMappingError::UnexpectedNull { column: column.to_owned(), expected }
+    } else {
+        SqliteMappingError::TypeMismatch {
+            column: column.to_owned(), expected, actual: value.data_type(),
+        }
+    }
+}
+
+fn invalid(column: &str, expected: &'static str) -> SqliteMappingError {
+    SqliteMappingError::InvalidValue { column: column.to_owned(), expected }
+}
+
+fn integer(value: ValueRef<'_>, column: &str, expected: &'static str) -> Result<i64, SqliteMappingError> {
+    match value {
+        ValueRef::Integer(number) => Ok(number),
+        _ => Err(mismatch(value, column, expected)),
+    }
+}
+
+fn text<'a>(value: ValueRef<'a>, column: &str, expected: &'static str) -> Result<&'a str, SqliteMappingError> {
+    match value {
+        ValueRef::Text(bytes) => std::str::from_utf8(bytes).map_err(|_| invalid(column, expected)),
+        _ => Err(mismatch(value, column, expected)),
+    }
+}
+
+impl FromSqliteValue for i32 {
+    fn from_sqlite_value(value: ValueRef<'_>, column: &str) -> Result<Self, SqliteMappingError> {
+        i32::try_from(integer(value, column, "i32")?).map_err(|_| invalid(column, "i32"))
+    }
+}
+
+impl FromSqliteValue for i64 {
+    fn from_sqlite_value(value: ValueRef<'_>, column: &str) -> Result<Self, SqliteMappingError> {
+        integer(value, column, "i64")
+    }
+}
+
+impl FromSqliteValue for bool {
+    fn from_sqlite_value(value: ValueRef<'_>, column: &str) -> Result<Self, SqliteMappingError> {
+        match integer(value, column, "bool")? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(invalid(column, "bool")),
+        }
+    }
+}
+
+impl FromSqliteValue for String {
+    fn from_sqlite_value(value: ValueRef<'_>, column: &str) -> Result<Self, SqliteMappingError> {
+        Ok(text(value, column, "String")?.to_owned())
+    }
+}
+
+impl FromSqliteValue for Uuid {
+    fn from_sqlite_value(value: ValueRef<'_>, column: &str) -> Result<Self, SqliteMappingError> {
+        Uuid::parse_str(text(value, column, "UUID")?).map_err(|_| invalid(column, "UUID"))
+    }
+}
+
+impl FromSqliteValue for Decimal {
+    fn from_sqlite_value(value: ValueRef<'_>, column: &str) -> Result<Self, SqliteMappingError> {
+        Decimal::from_str_exact(text(value, column, "Decimal")?).map_err(|_| invalid(column, "Decimal"))
+    }
+}
+
+impl FromSqliteValue for NaiveDateTime {
+    fn from_sqlite_value(value: ValueRef<'_>, column: &str) -> Result<Self, SqliteMappingError> {
+        let value = text(value, column, "NaiveDateTime")?;
+        NaiveDateTime::parse_from_str(value, "%Y-%m-%d %H:%M:%S%.f")
+            .or_else(|_| NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S%.f"))
+            .map_err(|_| invalid(column, "NaiveDateTime"))
+    }
+}
+
+impl FromSqliteValue for Vec<u8> {
+    fn from_sqlite_value(value: ValueRef<'_>, column: &str) -> Result<Self, SqliteMappingError> {
+        match value {
+            ValueRef::Blob(bytes) => Ok(bytes.to_vec()),
+            _ => Err(mismatch(value, column, "Vec<u8>")),
+        }
+    }
+}
+
+impl<T: FromSqliteValue> FromSqliteValue for Option<T> {
+    fn from_sqlite_value(value: ValueRef<'_>, column: &str) -> Result<Self, SqliteMappingError> {
+        match value {
+            ValueRef::Null => Ok(None),
+            _ => T::from_sqlite_value(value, column).map(Some),
+        }
+    }
+}

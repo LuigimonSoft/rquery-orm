@@ -16,6 +16,8 @@
 - Async SQLite connection lifecycle for files and isolated in-memory databases,
   with typed connection errors, foreign keys enabled by default and bounded
   lock contention, explicit asynchronous close and shared-handle invalidation.
+- Strict named and prefixed SQLite scalar row mapping, with exact Decimal,
+  nullable values and redacted typed conversion errors.
 - SQLite connection and dialect contracts on Linux, macOS and Windows.
 
 ### Limitations

@@ -78,6 +78,8 @@ jobs:
         run: cargo test --locked --test unit_sqlite_query
       - name: Run SQLite connection contracts
         run: cargo test --locked --test it_sqlite_connection
+      - name: Run SQLite row mapping contracts
+        run: cargo test --locked --test it_sqlite_mapping
 
   sonar:
     name: SonarQube Cloud
