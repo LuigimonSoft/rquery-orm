@@ -32,25 +32,42 @@ jobs:
       - name: Wait for MSSQL
         run: |
           for i in {1..30}; do
-            nc -z localhost 1433 && echo "MSSQL is up" && break
-            echo "Waiting for MSSQL..."
+            if docker exec mssql /opt/mssql-tools18/bin/sqlcmd -S localhost -C -U sa -P "YourStrong!Passw0rd" -Q "SELECT 1" -b; then
+              exit 0
+            fi
             sleep 10
           done
+          exit 1
       - name: Wait for PostgreSQL
         run: |
           for i in {1..30}; do
-            nc -z localhost 5432 && echo "PostgreSQL is up" && break
+            if pg_isready -h localhost -p 5432 -U postgres -d tempdb; then exit 0; fi
             echo "Waiting for PostgreSQL..."
             sleep 10
           done
+          exit 1
       - name: Setup MSSQL schema
         run: |
           docker cp tests/mssql_setup.sql mssql:/tmp/mssql_setup.sql
-          docker exec mssql /opt/mssql-tools18/bin/sqlcmd -S localhost -C -U sa -P "YourStrong!Passw0rd" -d tempdb -i /tmp/mssql_setup.sql
+          docker exec mssql /opt/mssql-tools18/bin/sqlcmd -S localhost -C -U sa -P "YourStrong!Passw0rd" -d tempdb -b -i /tmp/mssql_setup.sql
       - name: Setup PostgreSQL schema
         run: |
-          PGPASSWORD=YourStrong!Passw0rd psql -h localhost -U postgres -d tempdb -f tests/pg_setup.sql
+          PGPASSWORD=YourStrong!Passw0rd psql -h localhost -U postgres -d tempdb -v ON_ERROR_STOP=1 -f tests/pg_setup.sql
       - name: Run tests
-        run: cargo test
+        run: cargo test --locked --lib --test unit_entity --test unit_query --test unit_validation
       - name: Run ignored tests
-        run: cargo test -- --ignored
+        run: cargo test --locked --test it_mssql --test it_pg -- --ignored
+
+  sqlite:
+    name: SQLite (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run SQLite dialect and repository contracts
+        run: cargo test --locked --test unit_sqlite_query --test it_sqlite

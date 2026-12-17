@@ -20,7 +20,7 @@ struct Employee {
 async fn repo() -> anyhow::Result<GenericRepository<Employee>> {
     let db = connect_sqlite(":memory:").await?;
     match &db {
-        DatabaseRef::Sqlite(conn) => conn.execute_batch(include_str!("../sqlite_setup.sql")).await?,
+        DatabaseRef::Sqlite(conn) => conn.execute_batch(include_str!("sqlite_setup.sql")).await?,
         _ => anyhow::bail!("expected SQLite connection"),
     }
     Ok(GenericRepository::new(db))

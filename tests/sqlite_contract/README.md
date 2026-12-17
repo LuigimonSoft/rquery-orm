@@ -4,9 +4,9 @@ MSSQL is the reference for public CRUD and query behavior; SQLite-specific
 requirements in #6 take precedence where engine behavior differs.
 This is a test-first draft, not a working SQLite backend.
 
-The Rust contracts in this directory are deliberately not Cargo integration
-targets yet: their proposed connection/dialect APIs do not exist. Move them
-to tests/ when those APIs are introduced, without weakening assertions.
+The Rust contracts are regular Cargo integration targets under tests/.
+The SQLite CI matrix runs them on Linux, macOS and Windows. Until the
+proposed APIs are implemented, compilation is expected to fail (TDD RED).
 Do not approve or merge based on existing tests alone.
 
 ## Acceptance matrix
@@ -33,7 +33,7 @@ for real acceptance coverage.
 
 ## Merge gate
 
-- Enable the SQLite Rust contracts as regular Cargo integration targets.
+- Require the SQLite matrix jobs to compile and pass all enabled contracts.
 - Run cargo fmt --check, cargo clippy --all-targets, cargo test.
 - Run actual PostgreSQL and MSSQL integration tests against isolated databases.
 - Run SQLite on Linux, macOS and Windows.
