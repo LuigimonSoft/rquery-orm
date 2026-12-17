@@ -123,3 +123,12 @@ fn sqlite_parameters_span_join_and_where() -> anyhow::Result<()> {
     assert_eq!(params, vec![SqlParam::Text("Mexico".into()), SqlParam::Text("Mex".into())]);
     Ok(())
 }
+
+#[tokio::test]
+async fn sqlite_execution_reports_unsupported_without_database() {
+    let error = Query::<Employee>::with_dialect("Employees", SqlDialect::Sqlite)
+        .to_list_async()
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), "SQLite query execution is not implemented yet");
+}
