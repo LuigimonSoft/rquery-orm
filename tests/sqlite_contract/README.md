@@ -66,6 +66,22 @@ Derived entity mapping, optional joined entities, parameter binding and
 repository execution remain follow-up contracts; the staged repository tests
 are not counted as passing.
 
+## Entity mapping milestone
+
+The it_sqlite_entity target defines the next RED contracts using the existing
+Entity derive: named columns, aliases/prefixes, nullable values, typed errors,
+and optional joined entities determined by their key rather than by swallowing
+mapping errors. The proposed FromSqliteRow trait is separate from legacy
+FromRowNamed and FromRowWithPrefix. The prefix convention follows the existing
+dual-query API ("t" becomes "t_"). Macro source/version reconciliation and
+publication coordination are required before release; the registry dependency
+is unchanged in this test-first commit. Repository execution and CRUD remain
+outside this increment.
+
+SonarQube depends on the regression and all SQLite matrix jobs; it runs only
+when these pass, for internal PRs and master pushes. RED failures remain visible
+and do not trigger analysis. The Quality Gate remains required for GREEN.
+
 ## Acceptance matrix
 
 | Contract | Required executable coverage |
