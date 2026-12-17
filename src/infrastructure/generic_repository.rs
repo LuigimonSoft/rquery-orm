@@ -103,11 +103,12 @@ fn sqlite_entity_delete_key<T: Entity + FromRowNamed>(entity: &T) -> Result<SqlP
     if key.ignore_in_update {
         return Err(SqliteDeleteError::ExplicitKeyRequired.into());
     }
-    match entity.sqlite_dictionary_key() {
-        Some(DictionaryKey::Int(value)) => Ok(SqlParam::I32(value)),
-        Some(DictionaryKey::String(value)) => Ok(SqlParam::Text(value)),
-        Some(DictionaryKey::Guid(value)) => Ok(SqlParam::Uuid(value)),
-        None => Err(SqliteDeleteError::MissingKeyValue.into()),
+    use crate::DictionaryKeyKind;
+    match (T::sqlite_dictionary_key_kind(), entity.sqlite_dictionary_key()) {
+        (Some(DictionaryKeyKind::Int), Some(DictionaryKey::Int(value))) => Ok(SqlParam::I32(value)),
+        (Some(DictionaryKeyKind::String), Some(DictionaryKey::String(value))) => Ok(SqlParam::Text(value)),
+        (Some(DictionaryKeyKind::Guid), Some(DictionaryKey::Guid(value))) => Ok(SqlParam::Uuid(value)),
+        _ => Err(SqliteDeleteError::MissingKeyValue.into()),
     }
 }
 

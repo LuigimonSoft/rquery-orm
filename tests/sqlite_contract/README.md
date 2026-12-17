@@ -374,7 +374,15 @@ unsupported key type or manual default) returns MissingKeyValue. No
 instance validation, legacy builder or new public API is introduced.
 Additional rejection contracts preserve rows; the earlier excluded-key
 fixture now expects ExplicitKeyRequired instead of the historical stub.
-No generated/composite keys, transactions or migrations. Linux uses
+Review contracts require kind/variant coherence for manual extraction,
+including missing kind; mismatch returns redacted MissingKeyValue before
+execution. Manual valid extraction bypasses builders and validation.
+Separate flags, i32/UUID aliases, qualified String, Option Some rejection,
+FK/Prepare/closed/count and trigger parity, and noncanonical UUID TEXT
+equality are covered. Real server fixtures verify entity deletion with
+stale fields, missing/repeated keys, manual legacy implementations and
+both composite components; both placeholder styles are checked. No
+generated/composite SQLite keys, transactions or migrations. Linux uses
 existing LCOV; Sonar GREEN-only.
 
 ## Acceptance matrix

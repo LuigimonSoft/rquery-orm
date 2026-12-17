@@ -191,8 +191,15 @@ The existing `Crud::delete_by_entity_async(&entity)` supports SQLite
 opt-in entities with a single explicit non-identity i32, String or UUID
 key extractable through the existing FromRowNamed::sqlite_dictionary_key
 hook. No new hook or signature is introduced. Manual mappings need to
-provide this extraction; missing or unsupported extraction returns
-MissingKeyValue. A key excluded from the legacy entity DELETE predicate
+provide both the existing kind and extraction hooks, referring to the
+sole metadata key; the declared kind must match the extracted variant.
+Missing, unsupported or inconsistent extraction returns the existing
+redacted MissingKeyValue before execution. This checks kind coherence,
+not the truthfulness of a manually supplied key value. Option<K> even
+Some is unsupported. i32/UUID aliases and qualified String work subject
+to existing derive mapping limitations (arbitrary String aliases are
+not guaranteed). INSERT-only exclusion and non-key ignore_in_delete do
+not exclude the key. A key excluded from the legacy entity DELETE predicate
 (key ignore_in_update) is rejected with ExplicitKeyRequired, while
 delete_by_key_async remains available. Non-key fields and instance
 validation are not consulted, consistent with legacy entity deletion.
