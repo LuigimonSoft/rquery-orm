@@ -501,7 +501,7 @@ terminals retain composite rejection. Real PostgreSQL/MSSQL UPDATE
 fixtures verify legacy SQL, parameter order, Result<()>, missing/repeated
 updates and both siblings. No production or CI changes.
 
-## Explicit composite-key DELETE by entity milestone (RED)
+## Explicit composite-key DELETE by entity milestone
 
 RQ-RF-007 / DELETE portion of RQ-AC-004. The existing
 Crud::delete_by_entity_async(&T) -> Result<()> receives the complete entity.
@@ -514,8 +514,15 @@ One functional fixture with a physical two-part primary key and three rows
 checks that only the full-key target is deleted, despite stale non-key input.
 Each remaining row shares a different key part with the target. Repeated
 DELETE and missing full keys sharing either part remain successful no-ops.
-Read-back uses SELECT list. Expected RED: ExplicitKeyRequired on first
-delete_by_entity_async call. Obsolete blanket entity composite DELETE
+Read-back uses SELECT list. RED run 50135770695 confirmed ExplicitKeyRequired
+on first delete_by_entity_async call, with twelve passing tests per OS.
+GREEN uses a private composite-only helper, validates unique eligible
+metadata and exactly one non-NULL named value per key part, ignores all
+non-key entries, and binds an AND predicate in metadata order. Manual
+contracts cover reordered mixed-case names, missing/NULL/duplicate parts,
+absent hook, non-opt-in, identity/excluded/ambiguous metadata and unchanged
+rows on rejection. No validation or server builder is called. Existing
+simple-key extraction, scalar guards, error Display and worker unchanged. Obsolete blanket entity composite DELETE
 rejection assertions in INSERT, UPDATE and entity DELETE suites are removed;
 scalar DELETE and lookup guards remain. No production, API, server, worker,
 CI or count changes in RED. No scalar composite API or release.

@@ -120,6 +120,40 @@ fn sqlite_entity_delete_key<T: Entity + FromRowNamed>(entity: &T) -> Result<SqlP
     }
 }
 
+// Composite entity DELETE consumes only named key values, never a partial key.
+fn sqlite_composite_entity_delete_statement<T: Entity + FromRowNamed + Persistable>(entity: &T) -> Result<(String, Vec<SqlParam>)> {
+    use crate::SqliteDeleteError;
+    if !T::supports_sqlite() {
+        return Err(SqliteDeleteError::MappingNotEnabled.into());
+    }
+    let table = T::table();
+    if table.keys.len() < 2 || table.keys.iter().any(|key| key.is_identity || key.ignore_in_update) {
+        return Err(SqliteDeleteError::ExplicitKeyRequired.into());
+    }
+    let mut names = std::collections::HashSet::with_capacity(table.keys.len());
+    for key in table.keys {
+        if !names.insert(key.column.to_ascii_lowercase()) {
+            return Err(SqliteDeleteError::ExplicitKeyRequired.into());
+        }
+    }
+    let values = entity.sqlite_update_values().ok_or(SqliteDeleteError::MappingNotEnabled)?;
+    let mut keys = std::collections::HashMap::with_capacity(table.keys.len());
+    for (name, value) in values {
+        let name = name.to_ascii_lowercase();
+        if names.contains(&name) && (matches!(value, SqlParam::Null) || keys.insert(name, value).is_some()) {
+            return Err(SqliteDeleteError::MissingKeyValue.into());
+        }
+    }
+    let quote = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
+    let mut params = Vec::with_capacity(table.keys.len());
+    let mut predicates = Vec::with_capacity(table.keys.len());
+    for key in table.keys {
+        params.push(keys.remove(&key.column.to_ascii_lowercase()).ok_or(SqliteDeleteError::MissingKeyValue)?);
+        predicates.push(format!("{} = ?{}", quote(key.column), params.len()));
+    }
+    Ok((format!("DELETE FROM {} WHERE {}", quote(table.name), predicates.join(" AND ")), params))
+}
+
 // Validate every explicit key part before constructing the bound INSERT.
 fn sqlite_explicit_insert_statement<T: Entity + FromRowNamed + Persistable>(entity: &T) -> Result<(String, Vec<SqlParam>)> {
     use crate::SqliteInsertError;
@@ -310,7 +344,11 @@ where
     }
 
     async fn delete_by_entity_async(&self, entity: &T) -> Result<()> {
-        if matches!(self.db.as_ref(), DatabaseRef::Sqlite(_)) {
+        if let DatabaseRef::Sqlite(conn) = self.db.as_ref() {
+            if T::table().keys.len() > 1 {
+                let (sql, params) = sqlite_composite_entity_delete_statement(entity)?;
+                return conn.delete_row(sql, params).await;
+            }
             let key = sqlite_entity_delete_key(entity)?;
             return self.delete_by_key_async(key).await;
         }

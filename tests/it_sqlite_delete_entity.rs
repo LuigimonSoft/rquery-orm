@@ -410,3 +410,119 @@ async fn sqlite_delete_entity_composite_targets_only_full_key() -> anyhow::Resul
     }
     Ok(())
 }
+
+#[derive(Debug)]
+struct CompositeDeleteManual<const MODE: u8>;
+impl<const MODE: u8> Entity for CompositeDeleteManual<MODE> {
+    fn table() -> &'static rquery_orm::TableMeta { CompositeDeleteRecord::table() }
+}
+impl<const MODE: u8> FromRowNamed for CompositeDeleteManual<MODE> {
+    fn from_row_ms(_: &tiberius::Row) -> anyhow::Result<Self> { panic!("not used") }
+    fn from_row_pg(_: &tokio_postgres::Row) -> anyhow::Result<Self> { panic!("not used") }
+    fn supports_sqlite() -> bool { MODE != 7 }
+}
+impl<const MODE: u8> Validatable for CompositeDeleteManual<MODE> {
+    fn validate(&self) -> Result<(), Vec<String>> { panic!("DELETE must not validate") }
+}
+impl<const MODE: u8> Persistable for CompositeDeleteManual<MODE> {
+    fn sqlite_update_values(&self) -> Option<Vec<(&'static str, SqlParam)>> {
+        if MODE == 6 { return None; }
+        if MODE == 7 { panic!("not opted in"); }
+        let mut values = vec![("partb",SqlParam::Text("B".into())),("Label",SqlParam::Null),("PARTA",SqlParam::I32(7))];
+        match MODE {
+            1 => { values.remove(0); }
+            2 => { values.remove(2); }
+            3 => values[0].1 = SqlParam::Null,
+            4 => values[2].1 = SqlParam::Null,
+            5 => values.push(("PartB",SqlParam::Text("A".into()))),
+            _ => {}
+        }
+        Some(values)
+    }
+    fn build_insert(&self, _: PlaceholderStyle) -> (String, Vec<SqlParam>, bool) { panic!("not used") }
+    fn build_update(&self, _: PlaceholderStyle) -> (String, Vec<SqlParam>) { panic!("not used") }
+    fn build_delete(&self, _: PlaceholderStyle) -> (String, Vec<SqlParam>) { panic!("not used") }
+    fn build_delete_by_key(_: SqlParam, _: PlaceholderStyle) -> (String, Vec<SqlParam>) { panic!("not used") }
+}
+
+async fn composite_delete_db() -> anyhow::Result<DatabaseRef> {
+    let db = connect_sqlite(":memory:").await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    conn.execute_batch("CREATE TABLE CompositeEntityDeleteRecords(PartA INTEGER NOT NULL, PartB TEXT NOT NULL, Label TEXT NOT NULL, PRIMARY KEY(PartA,PartB)) WITHOUT ROWID;
+        INSERT INTO CompositeEntityDeleteRecords VALUES (7,'A','North'),(7,'B','South'),(17,'B','East');").await?;
+    Ok(db)
+}
+
+#[tokio::test]
+async fn sqlite_delete_entity_composite_manual_requires_every_key_part() -> anyhow::Result<()> {
+    let db = composite_delete_db().await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    let reader = GenericRepository::<CompositeDeleteRecord>::new(DatabaseRef::Sqlite(conn.clone()));
+    macro_rules! reject {
+        ($mode:literal,$variant:ident,$message:literal) => {{
+            let error = GenericRepository::<CompositeDeleteManual<$mode>>::new(DatabaseRef::Sqlite(conn.clone())).delete_by_entity_async(&CompositeDeleteManual::<$mode>).await.unwrap_err();
+            assert!(matches!(error.downcast_ref::<SqliteDeleteError>(),Some(SqliteDeleteError::$variant)));
+            assert_eq!(error.to_string(),$message);
+            assert_eq!(reader.Select().OrderBy("PartA, PartB").to_list_async().await?,vec![composite_row(7,"A","North"),composite_row(7,"B","South"),composite_row(17,"B","East")]);
+        }}
+    }
+    reject!(1,MissingKeyValue,"SQLite DELETE requires a non-NULL bound key");
+    reject!(2,MissingKeyValue,"SQLite DELETE requires a non-NULL bound key");
+    reject!(3,MissingKeyValue,"SQLite DELETE requires a non-NULL bound key");
+    reject!(4,MissingKeyValue,"SQLite DELETE requires a non-NULL bound key");
+    reject!(5,MissingKeyValue,"SQLite DELETE requires a non-NULL bound key");
+    reject!(6,MappingNotEnabled,"SQLite entity DELETE mapping is not enabled");
+    reject!(7,MappingNotEnabled,"SQLite entity DELETE mapping is not enabled");
+    GenericRepository::<CompositeDeleteManual<0>>::new(db).delete_by_entity_async(&CompositeDeleteManual::<0>).await?;
+    assert_eq!(reader.Select().OrderBy("PartA, PartB").to_list_async().await?,vec![composite_row(7,"A","North"),composite_row(17,"B","East")]);
+    Ok(())
+}
+
+#[derive(Debug)]
+struct CompositeDeleteMetadata<const MODE: u8>;
+impl<const MODE: u8> Entity for CompositeDeleteMetadata<MODE> {
+    fn table() -> &'static rquery_orm::TableMeta {
+        const fn key(column: &'static str, identity: bool, excluded: bool) -> rquery_orm::KeyMeta {
+            rquery_orm::KeyMeta { column,is_identity:identity,ignore_in_update:excluded,ignore_in_insert:false }
+        }
+        const fn table(keys: &'static [rquery_orm::KeyMeta]) -> rquery_orm::TableMeta {
+            rquery_orm::TableMeta {name:"CompositeEntityDeleteRecords",schema:None,columns:&[],relations:&[],keys}
+        }
+        static DUP: rquery_orm::TableMeta = table(&[key("PartA",false,false),key("parta",false,false)]);
+        static ID: rquery_orm::TableMeta = table(&[key("PartA",false,false),key("PartB",true,false)]);
+        static EX: rquery_orm::TableMeta = table(&[key("PartA",true,false),key("PartB",false,false)]);
+        static IGNORE: rquery_orm::TableMeta = table(&[key("PartA",false,true),key("PartB",false,false)]);
+        static IGNORE_LAST: rquery_orm::TableMeta = table(&[key("PartA",false,false),key("PartB",false,true)]);
+        match MODE {0=>&DUP,1=>&ID,2=>&EX,3=>&IGNORE,_=>&IGNORE_LAST}
+    }
+}
+impl<const MODE: u8> FromRowNamed for CompositeDeleteMetadata<MODE> {
+    fn from_row_ms(_: &tiberius::Row) -> anyhow::Result<Self> { panic!("not used") }
+    fn from_row_pg(_: &tokio_postgres::Row) -> anyhow::Result<Self> { panic!("not used") }
+    fn supports_sqlite() -> bool { true }
+}
+impl<const MODE: u8> Validatable for CompositeDeleteMetadata<MODE> {
+    fn validate(&self) -> Result<(), Vec<String>> { panic!("not used") }
+}
+impl<const MODE: u8> Persistable for CompositeDeleteMetadata<MODE> {
+    fn sqlite_update_values(&self) -> Option<Vec<(&'static str, SqlParam)>> { panic!("invalid metadata") }
+    fn build_insert(&self, _: PlaceholderStyle) -> (String, Vec<SqlParam>, bool) { panic!("not used") }
+    fn build_update(&self, _: PlaceholderStyle) -> (String, Vec<SqlParam>) { panic!("not used") }
+    fn build_delete(&self, _: PlaceholderStyle) -> (String, Vec<SqlParam>) { panic!("not used") }
+    fn build_delete_by_key(_: SqlParam, _: PlaceholderStyle) -> (String, Vec<SqlParam>) { panic!("not used") }
+}
+#[tokio::test]
+async fn sqlite_delete_entity_composite_rejects_ambiguous_or_ineligible_metadata() -> anyhow::Result<()> {
+    let db = composite_delete_db().await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    let reader = GenericRepository::<CompositeDeleteRecord>::new(DatabaseRef::Sqlite(conn.clone()));
+    macro_rules! reject {
+        ($mode:literal) => {{
+            let error = GenericRepository::<CompositeDeleteMetadata<$mode>>::new(DatabaseRef::Sqlite(conn.clone())).delete_by_entity_async(&CompositeDeleteMetadata::<$mode>).await.unwrap_err();
+            assert!(matches!(error.downcast_ref::<SqliteDeleteError>(),Some(SqliteDeleteError::ExplicitKeyRequired)));
+            assert_eq!(reader.Select().OrderBy("PartA, PartB").to_list_async().await?,vec![composite_row(7,"A","North"),composite_row(7,"B","South"),composite_row(17,"B","East")]);
+        }}
+    }
+    reject!(0);reject!(1);reject!(2);reject!(3);reject!(4);
+    Ok(())
+}
