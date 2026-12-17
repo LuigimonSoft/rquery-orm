@@ -76,6 +76,16 @@ decoded but need explicit text predicates or data normalization to match.
 See [SQLite contracts](tests/sqlite_contract/README.md#single-terminal-and-textual-equality)
 for details. SQLite currently supports only explicit-key INSERT among write operations.
 
+### SQLite simple-key lookup
+
+The existing `get_by_key_async(SqlParam)` requires exactly one key in the
+entity metadata for SQLite. Keyless and composite metadata are rejected
+before executing SQL, even if no rows would match. The terminal reuses the
+bound SELECT path and returns the mapped entity or None. SQLite affinity
+and collation determine equality; a physical PRIMARY KEY or UNIQUE
+constraint is needed to ensure a unique match. No composite-key API is
+introduced, and the existing server first-key behavior is unchanged.
+
 ### SQLite two-entity queries
 
 Both entities must opt in with the sqlite table attribute. The existing

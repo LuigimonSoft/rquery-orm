@@ -237,7 +237,7 @@ physical uniqueness, CHECK/NOT NULL/FK and RAISE(IGNORE), UUID/Decimal/BLOB,
 quoted names and physical defaults for excluded columns.
 Linux uses the existing instrumented test path and Sonar remains GREEN-only.
 
-## Simple-key lookup milestone (RED)
+## Simple-key lookup milestone
 
 The existing QueryExecutor::get_by_key_async(SqlParam) -> anyhow::Result<Option<T>>
 is the only operation under test. Normal, constant in-memory fixtures use
@@ -250,11 +250,15 @@ between two rows: this terminal must not treat the first component as a
 complete key or return an arbitrary matching row. The tests do not prescribe
 a new public error type or change SQLite affinity/collation semantics.
 
-Expected RED: the four existing-behavior contracts should pass; the two
-composite-metadata contracts should fail at runtime because the current
-implementation selects the first key component. Fixture DDL/DML is setup
-only; no ORM writes, new composite-key API, generated keys, transactions or
-migrations are included. No production changes or legacy behavior changes.
+RED run 50034782166 confirmed four passing contracts and two runtime
+failures in each of the three operating systems: the previous implementation
+selected the first key component. GREEN validates exactly one metadata key
+only for SQLite before building the query. The existing bound SELECT and
+row mapping path is unchanged; SQLite affinity and collation still apply.
+Physical uniqueness is a schema responsibility. The server first-key path
+and its keyless error are preserved. Fixture DDL/DML is setup only; no ORM
+writes, new composite-key API, generated keys, transactions or migrations
+are included.
 Linux uses existing LCOV instrumentation and Sonar remains GREEN-only.
 
 ## Acceptance matrix

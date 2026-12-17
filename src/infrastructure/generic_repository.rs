@@ -48,10 +48,15 @@ where
 
     async fn get_by_key_async(&self, key: SqlParam) -> Result<Option<T>> {
         let table = T::table();
-        let pk = table
-            .keys
-            .first()
-            .ok_or_else(|| anyhow!("no primary key metadata"))?;
+        let pk = if matches!(self.db.as_ref(), DatabaseRef::Sqlite(_)) {
+            let [key] = table.keys else {
+                return Err(anyhow!("SQLite key lookup requires exactly one primary key"));
+            };
+            key
+        } else {
+            // Preserve the existing server behavior, including first-key lookup.
+            table.keys.first().ok_or_else(|| anyhow!("no primary key metadata"))?
+        };
         let expr = Expr::Col(format!("{}.{}", table.name, pk.column)).eq(Expr::Param(key));
         self.Select().Where(expr).to_single_async().await
     }

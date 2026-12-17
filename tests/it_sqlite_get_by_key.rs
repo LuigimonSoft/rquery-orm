@@ -82,7 +82,7 @@ async fn sqlite_get_by_key_matches_text_exactly_with_bound_apostrophe() -> anyho
 async fn sqlite_get_by_key_rejects_keyless_metadata() -> anyhow::Result<()> {
     let repo = GenericRepository::<KeylessRecord>::new(fixture().await?);
     let error = repo.get_by_key_async(SqlParam::I32(7)).await.unwrap_err();
-    assert!(error.to_string().to_ascii_lowercase().contains("key"), "{error}");
+    assert_eq!(error.to_string(), "SQLite key lookup requires exactly one primary key");
     Ok(())
 }
 
@@ -90,7 +90,7 @@ async fn sqlite_get_by_key_rejects_keyless_metadata() -> anyhow::Result<()> {
 async fn sqlite_get_by_key_rejects_composite_metadata_even_for_matching_prefix() -> anyhow::Result<()> {
     let repo = GenericRepository::<CompositeRecord>::new(fixture().await?);
     let error = repo.get_by_key_async(SqlParam::I32(4)).await.unwrap_err();
-    assert!(error.to_string().to_ascii_lowercase().contains("key"), "{error}");
+    assert_eq!(error.to_string(), "SQLite key lookup requires exactly one primary key");
     Ok(())
 }
 
@@ -98,6 +98,6 @@ async fn sqlite_get_by_key_rejects_composite_metadata_even_for_matching_prefix()
 async fn sqlite_get_by_key_rejects_composite_metadata_even_for_missing_prefix() -> anyhow::Result<()> {
     let repo = GenericRepository::<CompositeRecord>::new(fixture().await?);
     let error = repo.get_by_key_async(SqlParam::I32(99)).await.unwrap_err();
-    assert!(error.to_string().to_ascii_lowercase().contains("key"), "{error}");
+    assert_eq!(error.to_string(), "SQLite key lookup requires exactly one primary key");
     Ok(())
 }

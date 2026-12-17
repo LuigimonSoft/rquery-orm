@@ -36,6 +36,10 @@
 - SQLite explicit-key INSERT via the existing Crud API, with bound values,
   single-row execution and typed redacted errors.
 
+- SQLite simple-key lookup through the existing get_by_key_async API,
+  rejecting keyless and composite metadata before execution while preserving
+  server behavior.
+
 ### Limitations
 
 - SQLite generated keys, UPDATE, DELETE and explicit transaction APIs
