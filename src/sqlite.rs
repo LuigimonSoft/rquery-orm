@@ -270,7 +270,7 @@ impl SqliteConnection {
     /// Insert and consume RETURNING on the same serialized connection.
     /// Require an ordinary rowid table whose sole primary key aliases rowid.
     /// RETURNING reports the direct insert, not subsequent AFTER trigger changes.
-    pub(crate) async fn insert_returning_id(&self, sql: String, params: Vec<SqlParam>, table: &'static str, key: &'static str) -> Result<i64> {
+    pub(crate) async fn insert_returning_id(&self, sql: String, params: Vec<SqlParam>, table: &'static str, key: &'static str, aliases: Vec<&'static str>) -> Result<i64> {
         let guard = self.inner.clone().lock_owned().await;
         let permit = BLOCKING_JOBS.acquire().await.map_err(|_| SqliteInsertError::WorkerUnavailable)?;
         tokio::task::spawn_blocking(move || -> Result<i64> {
@@ -289,6 +289,17 @@ impl SqliteConnection {
             ).map_err(|_| SqliteInsertError::GeneratedKeyRequired)?;
             if valid != 1 {
                 return Err(SqliteInsertError::GeneratedKeyRequired.into());
+            }
+            // A real column shadows its rowid alias. Otherwise even NULL
+            // supplies the identity; reject before preparing the INSERT.
+            for alias in aliases {
+                let physical: i64 = connection.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM pragma_table_xinfo(?1, ?2) WHERE name = ?3 COLLATE NOCASE)",
+                    rusqlite::params![table, schema, alias], |row| row.get(0)
+                ).map_err(|_| SqliteInsertError::GeneratedKeyRequired)?;
+                if physical != 1 {
+                    return Err(SqliteInsertError::GeneratedKeyRequired.into());
+                }
             }
             let mut statement = connection.prepare(&sql).map_err(|_| SqliteInsertError::Prepare)?;
             let values = params.into_iter().map(bind_value).collect::<Vec<_>>();

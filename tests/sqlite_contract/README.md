@@ -413,6 +413,13 @@ schema rejection and trigger IGNORE without stale ID. Entity validation
 and errors are redacted. AFTER trigger changes to the inserted key/row
 are outside the direct RETURNING guarantee; dispatched cancellation may
 complete. No composite keys, transactions, migrations or publication.
+Review RED 50088848052 confirmed four failures for supplied rowid aliases
+(including NULL) with eight passing contracts on each OS. GREEN rejects
+effective aliases using physical column metadata under the same worker
+before preparing INSERT; real shadowing columns remain writable.
+Review fixtures cover schema resolution, manual errors, concurrent clones,
+file reopen, AFTER triggers, FK and conflict policies and server rejection
+plus legacy explicit INSERT. Attached schemas are unsupported.
 Linux uses existing LCOV; Sonar GREEN-only.
 
 ## Acceptance matrix

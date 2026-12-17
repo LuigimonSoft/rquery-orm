@@ -290,3 +290,56 @@ async fn mssql_delete_by_entity_preserves_legacy_contract() -> anyhow::Result<()
     }
     Ok(())
 }
+
+#[derive(Entity, Debug)]
+#[table(name = "GeneratedLegacy")]
+struct GeneratedLegacy {
+    #[key(name = "Id")]
+    id: i32,
+    #[column(name = "Label")]
+    label: String,
+}
+#[derive(Debug)]
+struct ManualInsert(i32);
+impl rquery_orm::Entity for ManualInsert {
+    fn table() -> &'static rquery_orm::TableMeta { GeneratedLegacy::table() }
+}
+impl rquery_orm::FromRowNamed for ManualInsert {
+    fn from_row_ms(_: &tiberius::Row) -> anyhow::Result<Self> { anyhow::bail!("not used") }
+    fn from_row_pg(_: &tokio_postgres::Row) -> anyhow::Result<Self> { anyhow::bail!("not used") }
+}
+impl rquery_orm::Validatable for ManualInsert {
+    fn validate(&self) -> Result<(), Vec<String>> { assert_ne!(self.0, 99, "new terminal must not validate"); Ok(()) }
+}
+impl rquery_orm::Persistable for ManualInsert {
+    fn build_insert(&self, style: rquery_orm::PlaceholderStyle) -> (String, Vec<rquery_orm::SqlParam>, bool) {
+        assert_ne!(self.0, 99, "new terminal must not call builder");
+        use rquery_orm::Persistable;
+        GeneratedLegacy { id: self.0, label: "Manual".into() }.build_insert(style)
+    }
+    fn build_update(&self, _: rquery_orm::PlaceholderStyle) -> (String, Vec<rquery_orm::SqlParam>) { panic!("not used") }
+    fn build_delete(&self, _: rquery_orm::PlaceholderStyle) -> (String, Vec<rquery_orm::SqlParam>) { panic!("not used") }
+    fn build_delete_by_key(_: rquery_orm::SqlParam, _: rquery_orm::PlaceholderStyle) -> (String, Vec<rquery_orm::SqlParam>) { panic!("not used") }
+}
+#[tokio::test]
+#[ignore]
+async fn mssql_generated_terminal_rejects_server_and_preserves_insert() -> anyhow::Result<()> {
+    use rquery_orm::{Crud, Persistable, PlaceholderStyle, SqlParam, SqliteInsertError};
+    let db = connect_mssql("localhost", 1433, "tempdb", "sa", "YourStrong!Passw0rd").await?;
+    let repo = GenericRepository::<ManualInsert>::new(db);
+    let error = repo.insert_returning_id_async(&ManualInsert(99)).await.unwrap_err();
+    assert!(matches!(error.downcast_ref::<SqliteInsertError>(),Some(SqliteInsertError::BackendUnsupported)));
+    let db = connect_mssql("localhost", 1433, "tempdb", "sa", "YourStrong!Passw0rd").await?;
+    let reader = GenericRepository::<GeneratedLegacy>::new(db);
+    assert!(reader.Select().to_list_async().await?.is_empty());
+    let input = GeneratedLegacy { id: 7, label: "Normal".into() };
+    let (sql, params, identity) = input.build_insert(PlaceholderStyle::AtP);
+    assert_eq!(sql, "INSERT INTO GeneratedLegacy (Id, Label) VALUES (@P1, @P2)");
+    assert_eq!(params,vec![SqlParam::I32(7),SqlParam::Text("Normal".into())]);
+    assert!(!identity);
+    let _: () = reader.insert_async(&input).await?;
+    let _: () = repo.insert_async(&ManualInsert(17)).await?;
+    let rows = reader.Select().OrderBy("Id").to_list_async().await?;
+    assert_eq!(rows.iter().map(|r|(r.id,r.label.as_str())).collect::<Vec<_>>(),vec![(7,"Normal"),(17,"Manual")]);
+    Ok(())
+}

@@ -144,7 +144,10 @@ fn sqlite_generated_insert_statement<T: Entity + FromRowNamed + Persistable>(ent
         format!("INSERT OR ABORT INTO {} ({}) VALUES ({}) RETURNING {}",
             quote(table.name), columns.join(", "), placeholders.join(", "), quote(key.column))
     };
-    Ok((sql, values.into_iter().map(|(_, value)| value).collect(), table.name, key.column))
+    let aliases = values.iter().filter_map(|(name, _)| {
+        ["rowid", "_rowid_", "oid"].iter().any(|alias| name.eq_ignore_ascii_case(alias)).then_some(*name)
+    }).collect();
+    Ok((sql, values.into_iter().map(|(_, value)| value).collect(), table.name, key.column, aliases))
 }
 
 pub struct GenericRepository<T> {
@@ -172,8 +175,8 @@ where
             return Err(crate::SqliteInsertError::BackendUnsupported.into());
         };
         entity.validate().map_err(|_| crate::SqliteInsertError::Validation)?;
-        let (sql, params, table, key) = sqlite_generated_insert_statement(entity)?;
-        conn.insert_returning_id(sql, params, table, key).await
+        let (sql, params, table, key, aliases) = sqlite_generated_insert_statement(entity)?;
+        conn.insert_returning_id(sql, params, table, key, aliases).await
     }
 }
 
