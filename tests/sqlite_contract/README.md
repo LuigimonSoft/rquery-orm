@@ -206,7 +206,7 @@ RED run 50013230972 confirmed all nine tests failed at the unimplemented stub.
 CI runs this target on all three OS; Linux includes it in existing LCOV and
 Sonar remains GREEN-only.
 
-## Explicit-key INSERT milestone (RED)
+## Explicit-key INSERT milestone
 
 The existing Crud::insert_async(&entity) -> anyhow::Result<()> is the
 only operation under test here. SQLite opt-in Record has one explicit
@@ -218,9 +218,13 @@ without overwriting the original row. Trusted constant SQL creates only
 the fixture; all tested writes use the repository. Existing SELECT
 terminals verify results; no key lookup API is introduced. The tests verify
 value round trips, not the internal binding implementation by inspection.
-RED is expected at the existing SQLite CRUD unsupported guard, not fixture
-setup or compilation. No production code, dependencies, server behavior,
-generated keys, update/delete, transactions or migrations are changed.
+RED run 50023983984 confirmed all three failures at the SQLite CRUD guard.
+GREEN adds an opt-in Persistable values hook, quoted identifiers, numbered
+binding and INSERT OR ABORT on the existing serialized worker. Exactly one
+explicit non-identity key with a non-NULL value is required. Duplicate
+conflicts are errors even under a schema REPLACE policy. No dependencies,
+server behavior, generated keys, update/delete, transactions or migrations
+are changed. A dispatched write can finish after cancellation.
 Linux uses the existing instrumented test path and Sonar remains GREEN-only.
 
 ## Acceptance matrix

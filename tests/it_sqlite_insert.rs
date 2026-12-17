@@ -110,7 +110,90 @@ async fn sqlite_insert_explicit_key_rejects_duplicate_without_overwriting() -> a
     let original = record(12, "Original", 7, true, None);
     repo.insert_async(&original).await?;
     let duplicate = record(12, "Replacement", 99, false, Some("different"));
-    assert!(repo.insert_async(&duplicate).await.is_err());
+    let error = repo.insert_async(&duplicate).await.unwrap_err();
+    assert!(matches!(error.downcast_ref::<rquery_orm::SqliteInsertError>(), Some(rquery_orm::SqliteInsertError::Execute)));
     assert_eq!(repo.Select().to_list_async().await?, vec![original]);
+    Ok(())
+}
+
+#[derive(Entity, Debug)]
+#[table(name = "InsertRecords")]
+struct LegacyRecord {
+    #[key(name = "Id")]
+    id: i32,
+}
+
+#[derive(Entity, Debug)]
+#[table(name = "InsertRecords", sqlite)]
+struct IdentityRecord {
+    #[key(name = "Id", is_identity = true)]
+    id: i32,
+}
+
+#[derive(Entity, Debug)]
+#[table(name = "InsertRecords", sqlite)]
+struct KeylessRecord {
+    #[column(name = "Name")]
+    name: String,
+}
+
+#[derive(Entity, Debug)]
+#[table(name = "InsertRecords", sqlite)]
+struct OmittedKey {
+    #[key(name = "Id", ignore_in_insert)]
+    id: i32,
+}
+
+#[tokio::test]
+async fn sqlite_insert_rejects_unsupported_metadata_before_writing() -> anyhow::Result<()> {
+    use rquery_orm::SqliteInsertError;
+    let db = connect_sqlite(":memory:").await?;
+    setup(&db).await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    let legacy = GenericRepository::<LegacyRecord>::new(DatabaseRef::Sqlite(conn.clone()));
+    let error = legacy.insert_async(&LegacyRecord { id: 1 }).await.unwrap_err();
+    assert!(matches!(error.downcast_ref::<SqliteInsertError>(), Some(SqliteInsertError::MappingNotEnabled)));
+    let identity = GenericRepository::<IdentityRecord>::new(DatabaseRef::Sqlite(conn.clone()));
+    let error = identity.insert_async(&IdentityRecord { id: 1 }).await.unwrap_err();
+    assert!(matches!(error.downcast_ref::<SqliteInsertError>(), Some(SqliteInsertError::ExplicitKeyRequired)));
+    let keyless = GenericRepository::<KeylessRecord>::new(DatabaseRef::Sqlite(conn.clone()));
+    let error = keyless.insert_async(&KeylessRecord { name: "Ana".into() }).await.unwrap_err();
+    assert!(matches!(error.downcast_ref::<SqliteInsertError>(), Some(SqliteInsertError::ExplicitKeyRequired)));
+    let omitted = GenericRepository::<OmittedKey>::new(DatabaseRef::Sqlite(conn.clone()));
+    let error = omitted.insert_async(&OmittedKey { id: 1 }).await.unwrap_err();
+    assert!(matches!(error.downcast_ref::<SqliteInsertError>(), Some(SqliteInsertError::ExplicitKeyRequired)));
+    assert!(GenericRepository::<Record>::new(db).Select().to_list_async().await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_insert_overrides_schema_replace_policy() -> anyhow::Result<()> {
+    let db = connect_sqlite(":memory:").await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    conn.execute_batch("CREATE TABLE InsertRecords (Id INTEGER PRIMARY KEY ON CONFLICT REPLACE,
+        Name TEXT NOT NULL, Quantity INTEGER NOT NULL, Active INTEGER NOT NULL,
+        Stamp TEXT NOT NULL, Note TEXT);").await?;
+    let repo = GenericRepository::<Record>::new(db);
+    let original = record(4, "Original", 1, true, None);
+    repo.insert_async(&original).await?;
+    let error = repo.insert_async(&record(4, "Replacement", 2, false, None)).await.unwrap_err();
+    assert!(matches!(error.downcast_ref::<rquery_orm::SqliteInsertError>(), Some(rquery_orm::SqliteInsertError::Execute)));
+    assert_eq!(repo.Select().to_list_async().await?, vec![original]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_insert_prepare_and_closed_connection_errors_are_redacted() -> anyhow::Result<()> {
+    let db = connect_sqlite(":memory:").await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    let conn = conn.clone();
+    let repo = GenericRepository::<Record>::new(db);
+    let value = record(1, "private-value", 1, true, None);
+    let error = repo.insert_async(&value).await.unwrap_err();
+    assert!(matches!(error.downcast_ref::<rquery_orm::SqliteInsertError>(), Some(rquery_orm::SqliteInsertError::Prepare)));
+    assert!(!format!("{error:?}").contains("private-value"));
+    conn.close().await?;
+    let error = repo.insert_async(&value).await.unwrap_err();
+    assert!(matches!(error.downcast_ref::<rquery_orm::SqliteBatchError>(), Some(rquery_orm::SqliteBatchError::Unusable)));
     Ok(())
 }

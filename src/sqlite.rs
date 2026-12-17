@@ -54,6 +54,29 @@ pub enum SqliteQueryError {
     Worker,
 }
 
+/// Failures specific to the explicit-key SQLite INSERT milestone.
+/// SQL, bound values and raw driver diagnostics are not exposed.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum SqliteInsertError {
+    #[error("SQLite entity INSERT mapping is not enabled")]
+    MappingNotEnabled,
+    #[error("SQLite INSERT requires exactly one explicit non-identity key")]
+    ExplicitKeyRequired,
+    #[error("SQLite INSERT requires a non-NULL bound key")]
+    MissingKeyValue,
+    #[error("SQLite INSERT preparation failed")]
+    Prepare,
+    #[error("SQLite INSERT execution failed")]
+    Execute,
+    #[error("SQLite INSERT did not affect exactly one row")]
+    AffectedRows,
+    #[error("SQLite blocking worker unavailable")]
+    WorkerUnavailable,
+    #[error("SQLite blocking worker failed")]
+    Worker,
+}
+
 fn bind_value(param: SqlParam) -> Value {
     match param {
         SqlParam::I32(value) => Value::Integer(i64::from(value)),
@@ -166,6 +189,25 @@ impl SqliteConnection {
             }
             Ok(result)
         }).await.map_err(|_| SqliteQueryError::Worker)?
+    }
+
+    /// Execute a repository-generated single INSERT on the serialized worker.
+    /// Once dispatched, a write may complete even if its caller is cancelled.
+    pub(crate) async fn insert_row(&self, sql: String, params: Vec<SqlParam>) -> Result<()> {
+        let guard = self.inner.clone().lock_owned().await;
+        let permit = BLOCKING_JOBS.acquire().await.map_err(|_| SqliteInsertError::WorkerUnavailable)?;
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            let _permit = permit;
+            let connection = guard.0.as_ref().ok_or(SqliteBatchError::Unusable)?;
+            let mut statement = connection.prepare(&sql).map_err(|_| SqliteInsertError::Prepare)?;
+            let values = params.into_iter().map(bind_value).collect::<Vec<_>>();
+            let affected = statement.execute(params_from_iter(values.iter()))
+                .map_err(|_| SqliteInsertError::Execute)?;
+            if affected != 1 {
+                return Err(SqliteInsertError::AffectedRows.into());
+            }
+            Ok(())
+        }).await.map_err(|_| SqliteInsertError::Worker)?
     }
 
     /// Execute trusted SQL. A started batch may finish after caller cancellation.

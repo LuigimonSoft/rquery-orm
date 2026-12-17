@@ -47,6 +47,7 @@ pub fn entity(input: TokenStream) -> TokenStream {
     let mut from_sqlite_fields_with_prefix = Vec::new();
     let mut assoc_consts = Vec::new();
     let mut insert_stmts = Vec::new();
+    let mut sqlite_insert_stmts = Vec::new();
     let mut update_set_stmts = Vec::new();
     let mut update_where_stmts = Vec::new();
     let mut delete_where_stmts = Vec::new();
@@ -370,6 +371,9 @@ pub fn entity(input: TokenStream) -> TokenStream {
                 }
 
                 if !is_identity && !ignore && !ignore_in_insert && !key_ignore_in_insert {
+                    sqlite_insert_stmts.push(quote! {
+                        values.push((#col_name, self.#ident.clone().to_param()));
+                    });
                     insert_stmts.push(quote! {
                         cols.push(#col_name);
                         vals.push(match style {
@@ -568,6 +572,19 @@ pub fn entity(input: TokenStream) -> TokenStream {
         quote! {}
     };
 
+    let sqlite_insert_method = if sqlite_enabled {
+        quote! {
+            fn sqlite_insert_values(&self) -> Option<Vec<(&'static str, ::rquery_orm::SqlParam)>> {
+                use ::rquery_orm::query::ToParam;
+                let mut values = Vec::new();
+                #(#sqlite_insert_stmts)*
+                Some(values)
+            }
+        }
+    } else {
+        quote! {}
+    };
+
     let expanded = quote! {
         impl ::rquery_orm::mapping::Entity for #struct_name {
             fn table() -> &'static ::rquery_orm::mapping::TableMeta {
@@ -613,6 +630,7 @@ pub fn entity(input: TokenStream) -> TokenStream {
         }
 
         impl ::rquery_orm::mapping::Persistable for #struct_name {
+            #sqlite_insert_method
             fn build_insert(&self, style: ::rquery_orm::query::PlaceholderStyle) -> (String, Vec<::rquery_orm::query::SqlParam>, bool) {
                 use ::rquery_orm::query::ToParam;
                 let mut cols: Vec<&str> = Vec::new();

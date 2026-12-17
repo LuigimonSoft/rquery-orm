@@ -33,7 +33,10 @@
 - SQLite dictionary terminals for single i32, UUID and String keys, with
   typed validation and duplicate-key rejection.
 
+- SQLite explicit-key INSERT via the existing Crud API, with bound values,
+  single-row execution and typed redacted errors.
+
 ### Limitations
 
-- SQLite CRUD and explicit transaction APIs
+- SQLite generated keys, UPDATE, DELETE and explicit transaction APIs
   are not yet supported. This is an incremental development milestone.

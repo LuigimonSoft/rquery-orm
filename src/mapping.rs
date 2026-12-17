@@ -143,6 +143,12 @@ pub trait Validatable {
 }
 
 pub trait Persistable {
+    /// SQLite opt-in INSERT values in declaration order. Legacy implementations
+    /// need not implement this hook. Identifiers are quoted by the repository.
+    fn sqlite_insert_values(&self) -> Option<Vec<(&'static str, SqlParam)>> {
+        None
+    }
+
     fn build_insert(&self, style: PlaceholderStyle) -> (String, Vec<SqlParam>, bool);
     fn build_update(&self, style: PlaceholderStyle) -> (String, Vec<SqlParam>);
     fn build_delete(&self, style: PlaceholderStyle) -> (String, Vec<SqlParam>);
