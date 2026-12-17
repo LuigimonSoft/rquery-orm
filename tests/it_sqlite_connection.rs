@@ -1,6 +1,6 @@
 use rquery_orm::{connect_sqlite, DatabaseRef, DbKind};
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 struct TempDirectory(PathBuf);
 
@@ -64,8 +64,7 @@ async fn sqlite_file_persists_across_reopen() -> anyhow::Result<()> {
         let DatabaseRef::Sqlite(conn) = connect_sqlite(&path).await? else {
             anyhow::bail!("expected a SQLite connection");
         };
-        assert!(conn.execute_batch("INSERT INTO Probe VALUES (1);").await.is_err());
-        conn.execute_batch("INSERT INTO Probe VALUES (2);").await?;
+        conn.execute_batch("CREATE TEMP TABLE Saved (N INTEGER CHECK(N = 1)); INSERT INTO Saved SELECT COUNT(*) FROM Probe WHERE Id = 1; INSERT INTO Probe VALUES (2);").await?;
     }
     Ok(())
 }
@@ -79,12 +78,15 @@ async fn sqlite_open_invalid_parent_returns_error() -> anyhow::Result<()> {
 
 #[tokio::test]
 async fn sqlite_foreign_keys_enabled_by_default() -> anyhow::Result<()> {
-    let DatabaseRef::Sqlite(conn) = connect_sqlite(":memory:").await? else {
-        anyhow::bail!("expected a SQLite connection");
-    };
-    conn.execute_batch("CREATE TABLE Parent (Id INTEGER PRIMARY KEY); CREATE TABLE Child (ParentId INTEGER REFERENCES Parent(Id));").await?;
-    assert!(conn.execute_batch("INSERT INTO Child VALUES (1);").await.is_err());
-    conn.execute_batch("INSERT INTO Parent VALUES (1); INSERT INTO Child VALUES (1);").await?;
+    let directory = TempDirectory::new()?;
+    for path in [PathBuf::from(":memory:"), directory.0.join("foreign.sqlite")] {
+        let DatabaseRef::Sqlite(conn) = connect_sqlite(path).await? else {
+            anyhow::bail!("expected a SQLite connection");
+        };
+        conn.execute_batch("CREATE TABLE Parent (Id INTEGER PRIMARY KEY); CREATE TABLE Child (ParentId INTEGER REFERENCES Parent(Id));").await?;
+        assert!(conn.execute_batch("INSERT INTO Child VALUES (1);").await.is_err());
+        conn.execute_batch("INSERT INTO Parent VALUES (1); INSERT INTO Child VALUES (1);").await?;
+    }
     Ok(())
 }
 
@@ -92,19 +94,51 @@ async fn sqlite_foreign_keys_enabled_by_default() -> anyhow::Result<()> {
 async fn sqlite_busy_wait_is_bounded() -> anyhow::Result<()> {
     let directory = TempDirectory::new()?;
     let path = directory.0.join("busy.sqlite");
-    let DatabaseRef::Sqlite(first) = connect_sqlite(&path).await? else {
+    let DatabaseRef::Sqlite(conn) = connect_sqlite(&path).await? else {
         anyhow::bail!("expected a SQLite connection");
     };
-    let DatabaseRef::Sqlite(second) = connect_sqlite(&path).await? else {
+    conn.execute_batch("CREATE TABLE Probe (Id INTEGER PRIMARY KEY);").await?;
+    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let locker = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        let lock = rusqlite::Connection::open(path)?;
+        lock.execute_batch("BEGIN IMMEDIATE; INSERT INTO Probe VALUES (1);")?;
+        ready_tx.send(()).map_err(|_| anyhow::anyhow!("test cancelled"))?;
+        let _ = release_rx.recv_timeout(Duration::from_secs(15));
+        lock.execute_batch("ROLLBACK;")?;
+        Ok(())
+    });
+    ready_rx.await?;
+    let start = Instant::now();
+    let result = tokio::time::timeout(Duration::from_secs(10),
+        conn.execute_batch("INSERT INTO Probe VALUES (2);")).await;
+    let elapsed = start.elapsed();
+    let _ = release_tx.send(());
+    let error = result?.expect_err("contended write must fail");
+    assert!(elapsed >= Duration::from_millis(1500) && elapsed < Duration::from_secs(10), "unexpected busy wait: {elapsed:?}");
+    assert!(error.chain().any(|cause| matches!(
+        cause.downcast_ref::<rusqlite::Error>(),
+        Some(rusqlite::Error::SqliteFailure(code, _)) if code.code == rusqlite::ErrorCode::DatabaseBusy
+    )), "expected SQLITE_BUSY");
+    locker.await??;
+    conn.execute_batch("INSERT INTO Probe VALUES (2);").await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_rejects_empty_path() {
+    assert!(connect_sqlite("").await.is_err());
+}
+
+#[tokio::test]
+async fn sqlite_unfinished_batch_rolls_back() -> anyhow::Result<()> {
+    let DatabaseRef::Sqlite(conn) = connect_sqlite(":memory:").await? else {
         anyhow::bail!("expected a SQLite connection");
     };
-    first.execute_batch("CREATE TABLE Probe (Id INTEGER PRIMARY KEY); BEGIN IMMEDIATE; INSERT INTO Probe VALUES (1);").await?;
-    let result = tokio::time::timeout(
-        Duration::from_secs(10),
-        second.execute_batch("INSERT INTO Probe VALUES (2);"),
-    ).await;
-    first.execute_batch("ROLLBACK;").await?;
-    assert!(result?.is_err(), "a contended write must fail within the timeout");
-    second.execute_batch("INSERT INTO Probe VALUES (2);").await?;
+    conn.execute_batch("CREATE TABLE Probe (Id INTEGER PRIMARY KEY);").await?;
+    assert!(conn.execute_batch("BEGIN; INSERT INTO Probe VALUES (1);").await.is_err());
+    conn.execute_batch("INSERT INTO Probe VALUES (1);").await?;
+    assert!(conn.execute_batch("BEGIN; INSERT INTO Probe VALUES (2); INSERT INTO Probe VALUES (1);").await.is_err());
+    conn.execute_batch("INSERT INTO Probe VALUES (2);").await?;
     Ok(())
 }
