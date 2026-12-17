@@ -58,8 +58,23 @@ struct Employee {
 Use the `FromSqliteRow` trait with a borrowed `SqliteRow`. Server-only
 entities do not need the opt-in. SQLite ignored non-key fields and relation
 fields are initialized with `Default` instead of hydrated automatically;
-relations require explicit loading. SQLite repository execution and CRUD
-are not yet available.
+relations require explicit loading.
+
+### SQLite SELECT behavior
+
+Single-entity SELECT is available through GenericRepository for entities
+that opt in with the sqlite table attribute. For SQLite, to_single_async()
+returns None for Top(0), rejects negative limits and caps other limits at
+one. Existing SQL Server and PostgreSQL terminal behavior is unchanged.
+
+UUID, Decimal and NaiveDateTime parameters use TEXT serialization via
+Rust Display. With TEXT affinity and BINARY collation, typed equality
+requires the same stored representation: lowercase hyphenated UUID,
+scale-preserving Decimal, and space-separated datetime with matching
+fractional-second formatting. Alternate valid representations can be
+decoded but need explicit text predicates or data normalization to match.
+See [SQLite contracts](tests/sqlite_contract/README.md#single-terminal-and-textual-equality)
+for details. DualQuery and CRUD are not yet implemented for SQLite.
 
 ## Building queries
 All queries start from a `GenericRepository` tied to an entity. Chaining methods configures the SQL without executing it until an async terminal call:

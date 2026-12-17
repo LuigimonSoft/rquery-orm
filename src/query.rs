@@ -755,8 +755,14 @@ where
         }
     }
 
+    /// Return at most one row. SQLite preserves a zero limit and rejects
+    /// negative limits; server dialects retain the historical TOP(1) override.
     pub async fn to_single_async(self) -> Result<Option<T>> {
-        let mut list = self.Top(1).to_list_async().await?;
+        let limit = match (self.dialect, self.top) {
+            (SqlDialect::Sqlite, Some(limit)) => limit.min(1),
+            _ => 1,
+        };
+        let mut list = self.Top(limit).to_list_async().await?;
         Ok(list.pop())
     }
 

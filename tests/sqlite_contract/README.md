@@ -113,6 +113,33 @@ DualQuery, dictionary terminals, key lookup contracts, CRUD, transactions
 and migration remain separate increments. Linux coverage includes this
 target on GREEN; SonarQube is skipped if any matrix test fails.
 
+### Single terminal and textual equality
+
+For SQLite, to_single_async preserves Top(0) (returns None), rejects
+Top(n) for n < 0 with QueryBuildError::NegativeLimit, and caps positive
+or unspecified limits at one. SQL Server and PostgreSQL retain their
+historical override to Top(1), including previously supplied limits.
+
+Parameters retain SQLite storage classes. UUID, Decimal and NaiveDateTime
+are bound as TEXT, using their Rust Display (to_string) representation.
+For ordinary TEXT columns with BINARY collation, equality is textual, not
+semantic: UUID uses lowercase hyphenated form, Decimal preserves scale
+(e.g. 1.20 and 1.200 differ), and NaiveDateTime uses a space between date
+and time and its Display fractional-second formatting. Store the matching
+serialization when filtering with typed values. The decoder accepts
+additional valid representations (such as uppercase UUID and T-separated
+datetime), but decoding does not normalize stored data. Use an explicit
+SqlParam::Text to match a known alternate spelling, or normalize existing
+data before relying on typed equality. Column affinity and collation
+remain SQLite semantics; no implicit numeric/date coercion is added.
+TEXT affinity is required for exact Decimal storage.
+
+Review contracts verify separate ON/WHERE parameters, native versus copied
+row mapping (case-insensitive aliases and typed errors for missing columns,
+NULL, wrong storage class and invalid UTF-8), and canonical versus alternate
+text spellings. The initial review RED (run 49997950478) reproduced the
+single-terminal zero-limit failure; the other nine execution tests passed.
+
 ## Acceptance matrix
 
 | Contract | Required executable coverage |
