@@ -501,6 +501,25 @@ terminals retain composite rejection. Real PostgreSQL/MSSQL UPDATE
 fixtures verify legacy SQL, parameter order, Result<()>, missing/repeated
 updates and both siblings. No production or CI changes.
 
+## Explicit composite-key DELETE by entity milestone (RED)
+
+RQ-RF-007 / DELETE portion of RQ-AC-004. The existing
+Crud::delete_by_entity_async(&T) -> Result<()> receives the complete entity.
+The existing sqlite_update_values hook already supplies all eligible explicit
+key parts by name; a future SQLite-only composite branch can extract only
+those parts, without calling legacy SQL builders or introducing a public
+hook. Single-key DELETE continues to use its dictionary extraction contract.
+The current helper rejects multiple KeyMeta entries before extraction.
+One functional fixture with a physical two-part primary key and three rows
+checks that only the full-key target is deleted, despite stale non-key input.
+Each remaining row shares a different key part with the target. Repeated
+DELETE and missing full keys sharing either part remain successful no-ops.
+Read-back uses SELECT list. Expected RED: ExplicitKeyRequired on first
+delete_by_entity_async call. Obsolete blanket entity composite DELETE
+rejection assertions in INSERT, UPDATE and entity DELETE suites are removed;
+scalar DELETE and lookup guards remain. No production, API, server, worker,
+CI or count changes in RED. No scalar composite API or release.
+
 ## Acceptance matrix
 
 | Contract | Required executable coverage |

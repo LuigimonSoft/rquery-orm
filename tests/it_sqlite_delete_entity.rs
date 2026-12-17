@@ -184,7 +184,6 @@ async fn sqlite_delete_entity_rejects_unsupported_metadata_and_missing_extractio
     }
     reject!(LegacyRecord, LegacyRecord { id: 7 }, MappingNotEnabled);
     reject!(Keyless, Keyless { label: "First".into() }, ExplicitKeyRequired);
-    reject!(Composite, Composite { id: 7, quantity: 3 }, ExplicitKeyRequired);
     reject!(Identity, Identity { id: 7 }, ExplicitKeyRequired);
     reject!(WideKey, WideKey { id: 7 }, MissingKeyValue);
     reject!(Manual, Manual, MissingKeyValue);
@@ -373,4 +372,41 @@ fn legacy_entity_delete_builder_preserves_both_key_components() {
         assert_eq!(sql, format!("DELETE FROM EntityDeleteRecords WHERE Id = {a} AND Quantity = {b}"));
         assert_eq!(params, vec![SqlParam::I32(7), SqlParam::I64(3)]);
     }
+}
+
+#[derive(Entity, Debug, PartialEq)]
+#[table(name = "CompositeEntityDeleteRecords", sqlite)]
+struct CompositeDeleteRecord {
+    #[key(name = "PartA")]
+    a: i32,
+    #[key(name = "PartB")]
+    b: String,
+    #[column(name = "Label")]
+    label: String,
+}
+
+fn composite_row(a: i32, b: &str, label: &str) -> CompositeDeleteRecord {
+    CompositeDeleteRecord { a, b: b.into(), label: label.into() }
+}
+
+#[tokio::test]
+async fn sqlite_delete_entity_composite_targets_only_full_key() -> anyhow::Result<()> {
+    let db = connect_sqlite(":memory:").await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    conn.execute_batch("CREATE TABLE CompositeEntityDeleteRecords (
+        PartA INTEGER NOT NULL, PartB TEXT COLLATE BINARY NOT NULL, Label TEXT NOT NULL,
+        PRIMARY KEY (PartA, PartB)) WITHOUT ROWID;
+        INSERT INTO CompositeEntityDeleteRecords VALUES (7,'A','North'),(7,'O''Connor','Target'),(17,'O''Connor','East');").await?;
+    let repo = GenericRepository::<CompositeDeleteRecord>::new(db);
+    assert_eq!(repo.Select().OrderBy("PartA, PartB").to_list_async().await?,
+        vec![composite_row(7,"A","North"),composite_row(7,"O'Connor","Target"),composite_row(17,"O'Connor","East")]);
+    let target = composite_row(7,"O'Connor","Stale label");
+    let _: () = repo.delete_by_entity_async(&target).await?;
+    let expected = || vec![composite_row(7,"A","North"),composite_row(17,"O'Connor","East")];
+    assert_eq!(repo.Select().OrderBy("PartA, PartB").to_list_async().await?,expected());
+    for missing in [target,composite_row(7,"Missing","Stale"),composite_row(99,"O'Connor","Stale")] {
+        let _: () = repo.delete_by_entity_async(&missing).await?;
+        assert_eq!(repo.Select().OrderBy("PartA, PartB").to_list_async().await?,expected());
+    }
+    Ok(())
 }

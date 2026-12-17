@@ -744,9 +744,6 @@ async fn sqlite_update_composite_preserves_adjacent_terminal_boundaries() -> any
     let error = repo.delete_by_key_async(SqlParam::I32(7)).await.unwrap_err();
     assert!(matches!(error.downcast_ref::<rquery_orm::SqliteDeleteError>(),Some(rquery_orm::SqliteDeleteError::ExplicitKeyRequired)));
     assert_eq!(repo.Select().OrderBy("PartA, PartB").to_list_async().await?,expected());
-    let error = repo.delete_by_entity_async(&changed).await.unwrap_err();
-    assert!(matches!(error.downcast_ref::<rquery_orm::SqliteDeleteError>(),Some(rquery_orm::SqliteDeleteError::ExplicitKeyRequired)));
-    assert_eq!(repo.Select().OrderBy("PartA, PartB").to_list_async().await?,expected());
     let error = repo.insert_returning_id_async(&changed).await.unwrap_err();
     assert!(matches!(error.downcast_ref::<rquery_orm::SqliteInsertError>(),Some(rquery_orm::SqliteInsertError::GeneratedKeyRequired)));
     assert_eq!(repo.Select().OrderBy("PartA, PartB").to_list_async().await?,expected());
