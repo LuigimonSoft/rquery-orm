@@ -679,11 +679,11 @@ where
     }
 
     pub async fn to_list_async(self) -> Result<Vec<T>> {
-        let db = self.db.clone().ok_or_else(|| anyhow::anyhow!("database reference not set"))?;
         if self.dialect == SqlDialect::Sqlite {
             self.try_to_sql()?;
             return Err(anyhow::anyhow!("SQLite query execution is not implemented yet"));
         }
+        let db = self.db.clone().ok_or_else(|| anyhow::anyhow!("database reference not set"))?;
         let (sql, params) = self.to_sql();
         match db.as_ref() {
             DatabaseRef::Mssql(conn) => {

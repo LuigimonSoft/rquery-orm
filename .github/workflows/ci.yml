@@ -79,7 +79,10 @@ jobs:
 
   sonar:
     name: SonarQube Cloud
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    # The SonarCloud plan supports main-branch and PR analysis, not feature-branch pushes.
+    if: >-
+      ${{ (github.event_name == 'push' && github.ref == 'refs/heads/master') ||
+          (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
