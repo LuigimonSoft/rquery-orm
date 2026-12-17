@@ -422,7 +422,7 @@ file reopen, AFTER triggers, FK and conflict policies and server rejection
 plus legacy explicit INSERT. Attached schemas are unsupported.
 Linux uses existing LCOV; Sonar GREEN-only.
 
-## Explicit composite-key INSERT milestone (RED)
+## Explicit composite-key INSERT milestone
 
 RQ-RF-007 / INSERT portion of RQ-AC-004. Existing Crud::insert_async(&T)
 returns Result<()>; the SQLite INSERT hook already emits all non-excluded
@@ -436,8 +436,16 @@ The duplicate fixture is seeded by constant SQL to reach the duplicate
 operation in RED; the coexistence test uses repository writes exclusively.
 Existing blanket composite rejection assertion is superseded by the
 new positive contract; ignored-key rejection remains intact.
-Expected RED: two runtime failures at ExplicitKeyRequired (one direct
-error and one incorrect error variant). Existing simple-key INSERT
+RED run 50105250960 confirmed two runtime failures at ExplicitKeyRequired
+and fourteen passing tests per OS. GREEN validates nonempty explicit key
+metadata, rejects identity/excluded parts and duplicate key names, checks
+every part has a non-NULL bound value, and reuses the same quoted INSERT
+OR ABORT and worker. Manual hook tests cover missing/NULL first and second
+parts, duplicate names and case-insensitive valid binding. Metadata tests
+reject identity and excluded parts. The existing error variants remain;
+ExplicitKeyRequired display text now describes the expanded contract.
+Physical complete-key uniqueness remains the schema's responsibility.
+Existing simple-key INSERT
 contracts and generated-key tests remain unchanged apart from removing
 the obsolete rejection assertion. Existing CI target and coverage remain
 unchanged. Composite lookup/update/delete, generated composite keys,

@@ -112,6 +112,46 @@ fn sqlite_entity_delete_key<T: Entity + FromRowNamed>(entity: &T) -> Result<SqlP
     }
 }
 
+// Validate every explicit key part before constructing the bound INSERT.
+fn sqlite_explicit_insert_statement<T: Entity + FromRowNamed + Persistable>(entity: &T) -> Result<(String, Vec<SqlParam>)> {
+    use crate::SqliteInsertError;
+    if !T::supports_sqlite() {
+        return Err(SqliteInsertError::MappingNotEnabled.into());
+    }
+    let table = T::table();
+    if table.keys.is_empty() || table.keys.iter().any(|key| key.is_identity || key.ignore_in_insert) {
+        return Err(SqliteInsertError::ExplicitKeyRequired.into());
+    }
+    let values = entity.sqlite_insert_values().ok_or(SqliteInsertError::MappingNotEnabled)?;
+    let mut names = std::collections::HashSet::with_capacity(values.len());
+    for (name, _) in &values {
+        if !names.insert(name.to_ascii_lowercase()) {
+            return Err(SqliteInsertError::DuplicateColumn.into());
+        }
+    }
+    let mut key_names = std::collections::HashSet::with_capacity(table.keys.len());
+    for key in table.keys {
+        if !key_names.insert(key.column.to_ascii_lowercase()) {
+            return Err(SqliteInsertError::DuplicateColumn.into());
+        }
+        if !values.iter().any(|(column, value)| column.eq_ignore_ascii_case(key.column) && !matches!(value, SqlParam::Null)) {
+            return Err(SqliteInsertError::MissingKeyValue.into());
+        }
+    }
+    // SQLite identifiers are not parameters. Quote each metadata name
+    // separately; values always travel through numbered placeholders.
+    let quote = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
+    let columns = values.iter().map(|(name, _)| quote(name)).collect::<Vec<_>>();
+    let placeholders = (1..=values.len()).map(|index| format!("?{index}")).collect::<Vec<_>>();
+    // Override table-level REPLACE/IGNORE conflict policies: this
+    // terminal does not replace rows on constraint conflicts. Physical
+    // uniqueness and trigger effects are the schema's responsibility.
+    let sql = format!("INSERT OR ABORT INTO {} ({}) VALUES ({})",
+        quote(table.name), columns.join(", "), placeholders.join(", "));
+    let params = values.into_iter().map(|(_, value)| value).collect();
+    Ok((sql, params))
+}
+
 // The generated-key terminal never consumes a supplied key value.
 fn sqlite_generated_insert_statement<T: Entity + FromRowNamed + Persistable>(entity: &T) -> Result<(String, Vec<SqlParam>, &'static str, &'static str, Vec<&'static str>)> {
     use crate::SqliteInsertError;
@@ -234,38 +274,7 @@ where
     async fn insert_async(&self, entity: &T) -> Result<()> {
         entity.validate().map_err(|e| anyhow!(e.join(", ")))?;
         if let DatabaseRef::Sqlite(conn) = self.db.as_ref() {
-            use crate::SqliteInsertError;
-            if !T::supports_sqlite() {
-                return Err(SqliteInsertError::MappingNotEnabled.into());
-            }
-            let table = T::table();
-            let [key] = table.keys else {
-                return Err(SqliteInsertError::ExplicitKeyRequired.into());
-            };
-            if key.is_identity || key.ignore_in_insert {
-                return Err(SqliteInsertError::ExplicitKeyRequired.into());
-            }
-            let values = entity.sqlite_insert_values().ok_or(SqliteInsertError::MappingNotEnabled)?;
-            let mut names = std::collections::HashSet::with_capacity(values.len());
-            for (name, _) in &values {
-                if !names.insert(name.to_ascii_lowercase()) {
-                    return Err(SqliteInsertError::DuplicateColumn.into());
-                }
-            }
-            if !values.iter().any(|(column, value)| column.eq_ignore_ascii_case(key.column) && !matches!(value, SqlParam::Null)) {
-                return Err(SqliteInsertError::MissingKeyValue.into());
-            }
-            // SQLite identifiers are not parameters. Quote each metadata name
-            // separately; values always travel through numbered placeholders.
-            let quote = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
-            let columns = values.iter().map(|(name, _)| quote(name)).collect::<Vec<_>>();
-            let placeholders = (1..=values.len()).map(|index| format!("?{index}")).collect::<Vec<_>>();
-            // Override table-level REPLACE/IGNORE conflict policies: this
-            // terminal does not replace rows on constraint conflicts. Physical
-            // uniqueness and trigger effects are the schema's responsibility.
-            let sql = format!("INSERT OR ABORT INTO {} ({}) VALUES ({})",
-                quote(table.name), columns.join(", "), placeholders.join(", "));
-            let params = values.into_iter().map(|(_, value)| value).collect();
+            let (sql, params) = sqlite_explicit_insert_statement(entity)?;
             return conn.insert_row(sql, params).await;
         }
         let style = match self.db.as_ref().kind() {

@@ -124,15 +124,17 @@ std::string::String or manual mapping in that case.
 ### SQLite explicit-key INSERT
 
 The existing `Crud::insert_async(&entity)` supports SQLite opt-in entities
-with exactly one explicit, non-identity key included in the bound values.
+with one or more explicit, non-identity key parts, all included as non-NULL
+bound values. Key metadata and hook column names must each be unique
+(ASCII case-insensitive). Every key part must be writable on INSERT.
 The derive honors existing INSERT exclusion attributes; identifiers are
 quoted and values use numbered parameters. INSERT OR ABORT rejects conflicts
 even if the schema specifies REPLACE or IGNORE. Key uniqueness requires a
-physical PRIMARY KEY or UNIQUE constraint on the key; #[key] is metadata,
+physical PRIMARY KEY or UNIQUE constraint on the complete key; #[key] is metadata,
 not a constraint. Without physical uniqueness, repeated keys can be inserted.
 Triggers are outside the no-overwrite guarantee. The affected-row check
 measures direct SQLite changes only; a count error does not imply absence
-of trigger side effects. No generated keys, upsert,
+of trigger side effects. No generated composite keys, upsert,
 transaction APIs are introduced. As with the existing
 blocking worker, a dispatched write may finish after caller cancellation.
 Manual Persistable implementations can opt in through sqlite_insert_values;
