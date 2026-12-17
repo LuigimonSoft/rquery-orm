@@ -133,6 +133,14 @@ jobs:
           else
             cargo test --locked --test it_sqlite_entity
           fi
+      - name: Run SQLite query execution contracts
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            cargo llvm-cov --no-report --remap-path-prefix --locked --test it_sqlite_query_execution
+          else
+            cargo test --locked --test it_sqlite_query_execution
+          fi
       - name: Export SQLite coverage without rebuilding
         if: runner.os == 'Linux'
         run: cargo llvm-cov report --remap-path-prefix --lcov --output-path sqlite.lcov

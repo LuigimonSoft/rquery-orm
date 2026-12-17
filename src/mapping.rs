@@ -51,6 +51,16 @@ pub trait Entity {
 pub trait FromRowNamed: Sized {
     fn from_row_ms(row: &tiberius::Row) -> anyhow::Result<Self>;
     fn from_row_pg(row: &tokio_postgres::Row) -> anyhow::Result<Self>;
+
+    /// SQLite is opt-in. Existing server-only implementations need no changes.
+    fn from_row_sqlite(_row: &crate::SqliteRow<'_, '_>) -> anyhow::Result<Self> {
+        Err(crate::SqliteQueryError::MappingNotEnabled.into())
+    }
+
+    /// Whether this implementation provides SQLite row mapping.
+    fn supports_sqlite() -> bool {
+        false
+    }
 }
 
 // Like FromRowNamed, but expects column names to be prefixed with

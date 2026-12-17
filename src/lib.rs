@@ -15,7 +15,7 @@ pub use mapping::{
 };
 pub use query::{DualQuery, Expr, JoinType, PlaceholderStyle, Query, QueryBuildError, SqlDialect, SqlParam, ToParam};
 pub use sqlite_mapping::{FromSqliteRow, FromSqliteValue, SqliteMappingError, SqliteRow};
-pub use sqlite::{SqliteBatchError, SqliteConnection, SqliteConnectionError};
+pub use sqlite::{SqliteBatchError, SqliteConnection, SqliteConnectionError, SqliteQueryError};
 pub use repository::{Crud, QueryExecutor, Repository};
 
 pub use rquery_orm_macros::Entity; // derive macro

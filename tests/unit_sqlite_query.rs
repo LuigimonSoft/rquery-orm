@@ -125,10 +125,10 @@ fn sqlite_parameters_span_join_and_where() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
-async fn sqlite_execution_reports_unsupported_without_database() {
+async fn sqlite_execution_reports_missing_database() {
     let error = Query::<Employee>::with_dialect("Employees", SqlDialect::Sqlite)
         .to_list_async()
         .await
         .unwrap_err();
-    assert_eq!(error.to_string(), "SQLite query execution is not implemented yet");
+    assert_eq!(error.to_string(), "database reference not set");
 }

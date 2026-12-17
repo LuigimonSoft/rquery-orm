@@ -11,8 +11,7 @@ are implemented. They are not counted as passing tests.
 Use Query::with_dialect(table, SqlDialect::Sqlite).try_to_sql() for checked
 SELECT generation. Numbered parameters use ?1, ?2, etc. RIGHT/FULL JOIN
 are deliberately unsupported in this initial milestone; use INNER/LEFT JOIN.
-The legacy infallible to_sql API is unchecked. SQLite connection support is available; ORM query
-execution is not available yet. DualQuery and DML generation are future work.
+The legacy infallible to_sql API is unchecked. SQLite connection support is available; single-entity SQLite SELECT execution is available. DualQuery and DML generation are future work.
 
 The table name, column names and OrderBy strings are trusted SQL fragments;
 only values passed as parameters are bound.
@@ -88,11 +87,58 @@ The ORM pins the versioned local macro 1.1.0. Release tags must match the
 committed ORM version, and the exact macro dependency must match its manifest.
 The release workflow publishes the macro first without rewriting either
 version. Actual release versions must be committed before tagging.
-Repository execution and CRUD remain outside this increment.
+Single-entity SELECT execution is now implemented in the next milestone; CRUD remains outside this increment.
 
 SonarQube depends on the regression and all SQLite matrix jobs; it runs only
 when these pass, for internal PRs and master pushes. RED failures remain visible
 and do not trigger analysis. The Quality Gate remains required for GREEN.
+
+## Query execution milestone
+
+The executable it_sqlite_query_execution target activates SELECT-only
+functional contracts using GenericRepository and the existing query DSL:
+joins, filters, order, limit, single/empty results, numbered parameter
+binding for every SqlParam variant, SQL-looking text, and isolated handles.
+Fixtures use trusted constant SQL via execute_batch rather than unimplemented
+CRUD. The tests exercise real SQLite connections. Existing runtime API calls
+failed RED with the unimplemented SQLite execution error in run 49995605819.
+SELECT uses the existing serialized blocking worker and numbered bound values.
+Native rows are copied into owned storage values (including raw TEXT bytes)
+before mapping on the caller side, preserving legacy generic bounds. This
+materializes the result set in memory. Opt-in Entity derives override a new
+default FromRowNamed SQLite hook; server-only implementations remain valid.
+SQLite execution requires the matching dialect and an attached database.
+Only read-only statements are accepted; query driver errors are redacted.
+DualQuery, dictionary terminals, key lookup contracts, CRUD, transactions
+and migration remain separate increments. Linux coverage includes this
+target on GREEN; SonarQube is skipped if any matrix test fails.
+
+### Single terminal and textual equality
+
+For SQLite, to_single_async preserves Top(0) (returns None), rejects
+Top(n) for n < 0 with QueryBuildError::NegativeLimit, and caps positive
+or unspecified limits at one. SQL Server and PostgreSQL retain their
+historical override to Top(1), including previously supplied limits.
+
+Parameters retain SQLite storage classes. UUID, Decimal and NaiveDateTime
+are bound as TEXT, using their Rust Display (to_string) representation.
+For ordinary TEXT columns with BINARY collation, equality is textual, not
+semantic: UUID uses lowercase hyphenated form, Decimal preserves scale
+(e.g. 1.20 and 1.200 differ), and NaiveDateTime uses a space between date
+and time and its Display fractional-second formatting. Store the matching
+serialization when filtering with typed values. The decoder accepts
+additional valid representations (such as uppercase UUID and T-separated
+datetime), but decoding does not normalize stored data. Use an explicit
+SqlParam::Text to match a known alternate spelling, or normalize existing
+data before relying on typed equality. Column affinity and collation
+remain SQLite semantics; no implicit numeric/date coercion is added.
+TEXT affinity is required for exact Decimal storage.
+
+Review contracts verify separate ON/WHERE parameters, native versus copied
+row mapping (case-insensitive aliases and typed errors for missing columns,
+NULL, wrong storage class and invalid UTF-8), and canonical versus alternate
+text spellings. The initial review RED (run 49997950478) reproduced the
+single-terminal zero-limit failure; the other nine execution tests passed.
 
 ## Acceptance matrix
 
