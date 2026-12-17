@@ -49,13 +49,16 @@ Publishing and the actual version bump are reserved for the release milestone.
 ## Row mapping milestone
 
 The executable it_sqlite_mapping target exercises actual SQLite rows using
-the bundled driver, independently of ORM query execution. The proposed
+the bundled driver, independently of ORM query execution. The
 SqliteRow adapter exposes typed named and prefixed reads, preserving NULL
 and rejecting invalid storage classes, overflow and malformed values.
 Decimal, UUID and naive datetime use TEXT; integers and boolean use INTEGER
 (boolean strictly 0 or 1), and bytes use BLOB. Decimal REAL conversion is
 not accepted because it cannot preserve precision. Mapping errors must not
-include raw cell values.
+include raw cell values. Decimal parsing uses exact conversion (no rounding);
+naive datetime accepts a space or T separator with optional fractional seconds.
+Use a TEXT-affinity column for Decimal to avoid SQLite numeric coercion.
+The adapter borrows the native row and cannot outlive the statement.
 
 This first mapping step does not change the existing published Entity macro
 dependency or require new methods on existing MSSQL/PostgreSQL mapping traits.
