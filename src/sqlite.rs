@@ -379,3 +379,62 @@ impl SqliteConnection {
         }).await?
     }
 }
+
+// Draft RED scaffold: the callback and typed facade use the existing repository
+// execution path, which still autocommits each statement. This is deliberately
+// not a transaction implementation and must not ship or merge in this state.
+pub struct SqliteTransaction {
+    connection: Arc<SqliteConnection>,
+}
+
+pub struct SqliteTransactionRepository<'tx, T> {
+    tx: &'tx SqliteTransaction,
+    marker: std::marker::PhantomData<T>,
+}
+
+impl SqliteTransaction {
+    pub fn repository<T>(&self) -> SqliteTransactionRepository<'_, T> {
+        SqliteTransactionRepository {
+            tx: self,
+            marker: std::marker::PhantomData,
+        }
+    }
+}
+
+impl<T> SqliteTransactionRepository<'_, T>
+where
+    T: crate::mapping::Entity
+        + crate::mapping::FromRowNamed
+        + crate::mapping::Validatable
+        + crate::mapping::Persistable
+        + Send
+        + Sync,
+{
+    pub async fn insert_async(&self, entity: &T) -> Result<()> {
+        use crate::repository::Crud;
+        let repo = crate::GenericRepository::<T>::new(
+            crate::DatabaseRef::Sqlite(self.tx.connection.clone()),
+        );
+        repo.insert_async(entity).await
+    }
+}
+
+impl SqliteConnection {
+    /// Draft RED scaffold only: execute the callback through the current
+    /// repository path, without a native transaction or exclusive scope.
+    pub async fn transaction<R, F>(&self, operation: F) -> Result<R>
+    where
+        R: Send + 'static,
+        F: for<'tx> FnOnce(
+                &'tx SqliteTransaction,
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<R>> + Send + 'tx>>
+            + Send,
+    {
+        let tx = SqliteTransaction {
+            connection: Arc::new(Self {
+                inner: self.inner.clone(),
+            }),
+        };
+        operation(&tx).await
+    }
+}
