@@ -63,6 +63,11 @@ jobs:
       - name: Setup PostgreSQL schema
         run: |
           PGPASSWORD=YourStrong!Passw0rd psql -h localhost -U postgres -d tempdb -v ON_ERROR_STOP=1 -f tests/pg_setup.sql
+      - name: Setup independent key lookup fixtures
+        run: |
+          docker cp tests/mssql_lookup_setup.sql mssql:/tmp/mssql_lookup_setup.sql
+          docker exec mssql /opt/mssql-tools18/bin/sqlcmd -S localhost -C -U sa -P "YourStrong!Passw0rd" -d tempdb -b -i /tmp/mssql_lookup_setup.sql
+          PGPASSWORD=YourStrong!Passw0rd psql -h localhost -U postgres -d tempdb -v ON_ERROR_STOP=1 -f tests/pg_lookup_setup.sql
       - name: Run tests
         run: cargo llvm-cov --no-report --remap-path-prefix --locked --lib --test unit_entity --test unit_query --test unit_validation
       - name: Run ignored tests
@@ -174,6 +179,14 @@ jobs:
           else
             cargo test --locked --test it_sqlite_insert
           fi
+      - name: Run SQLite simple key lookup contracts
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            cargo llvm-cov --no-report --remap-path-prefix --locked --test it_sqlite_get_by_key
+          else
+            cargo test --locked --test it_sqlite_get_by_key
+          fi
       - name: Export SQLite coverage without rebuilding
         if: runner.os == 'Linux'
         run: cargo llvm-cov report --remap-path-prefix --lcov --output-path sqlite.lcov
@@ -219,6 +232,29 @@ jobs:
             grep -q '^SF:' "$report"
             grep -q '^DA:' "$report"
           done
+      - name: Report key lookup LCOV line counts
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          source = Path("src/infrastructure/generic_repository.rs")
+          lines = source.read_text().splitlines()
+          start = next(i for i, line in enumerate(lines, 1) if line.startswith("fn lookup_key("))
+          end = next(i for i in range(start + 1, len(lines) + 1) if lines[i-1] == "}")
+          for report in ("coverage/regression.lcov", "coverage/sqlite.lcov"):
+              counts = {}
+              active = False
+              for line in Path(report).read_text().splitlines():
+                  if line.startswith("SF:"):
+                      active = line[3:].endswith(str(source))
+                  elif line == "end_of_record":
+                      active = False
+                  elif active and line.startswith("DA:"):
+                      number, count, *_ = line[3:].split(",")
+                      counts[int(number)] = counts.get(int(number), 0) + int(count)
+              print(f"{report}: {source}")
+              for number in range(start, end + 1):
+                  print(f"{number}: {counts.get(number, 'no DA')} | {lines[number-1]}")
+          PY
       - name: Validate Sonar configuration
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}

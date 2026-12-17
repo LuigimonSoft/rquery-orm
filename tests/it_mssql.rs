@@ -131,3 +131,51 @@ async fn it_mssql_delete() -> anyhow::Result<()> {
     assert_eq!(none.len(), 0);
     Ok(())
 }
+
+#[derive(Entity, Debug)]
+#[table(name = "LookupLegacy")]
+struct LookupLegacy {
+    #[key(name = "Id")]
+    id: i32,
+    #[column(name = "Label")]
+    label: String,
+}
+
+#[derive(Entity, Debug)]
+#[table(name = "LookupLegacy")]
+struct LookupKeyless {
+    #[column(name = "Label")]
+    label: String,
+}
+
+#[derive(Entity, Debug)]
+#[table(name = "LookupLegacyPairs")]
+struct LookupComposite {
+    #[key(name = "PartA")]
+    a: i32,
+    #[key(name = "PartB")]
+    b: i32,
+    #[column(name = "Label")]
+    label: String,
+}
+
+#[tokio::test]
+#[ignore]
+async fn mssql_lookup_preserves_simple_key_keyless_and_composite_behavior() -> anyhow::Result<()> {
+
+    let db = connect_mssql("localhost", 1433, "tempdb", "sa", "YourStrong!Passw0rd").await?;
+    let repo = GenericRepository::<LookupLegacy>::new(db);
+    let row = repo.get_by_key_async(SqlParam::I32(7)).await?.expect("matching row");
+    assert_eq!((row.id, row.label.as_str()), (7, "First"));
+    assert!(repo.get_by_key_async(SqlParam::I32(99)).await?.is_none());
+    let db = connect_mssql("localhost", 1433, "tempdb", "sa", "YourStrong!Passw0rd").await?;
+    let repo = GenericRepository::<LookupKeyless>::new(db);
+    assert_eq!(repo.get_by_key_async(SqlParam::I32(7)).await.unwrap_err().to_string(), "no primary key metadata");
+    let db = connect_mssql("localhost", 1433, "tempdb", "sa", "YourStrong!Passw0rd").await?;
+    let repo = GenericRepository::<LookupComposite>::new(db);
+    let row = repo.get_by_key_async(SqlParam::I32(4)).await?.expect("matching prefix");
+    assert_eq!(row.a, 4);
+    assert!([(1, "North"), (2, "South")].contains(&(row.b, row.label.as_str())));
+    assert!(repo.get_by_key_async(SqlParam::I32(99)).await?.is_none());
+    Ok(())
+}

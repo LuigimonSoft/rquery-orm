@@ -237,6 +237,41 @@ physical uniqueness, CHECK/NOT NULL/FK and RAISE(IGNORE), UUID/Decimal/BLOB,
 quoted names and physical defaults for excluded columns.
 Linux uses the existing instrumented test path and Sonar remains GREEN-only.
 
+## Simple-key lookup milestone
+
+The existing QueryExecutor::get_by_key_async(SqlParam) -> anyhow::Result<Option<T>>
+is the only operation under test. Normal, constant in-memory fixtures use
+explicit single i32 and String keys with physical primary-key constraints,
+including apostrophe text and case-sensitive BINARY collation. A missing key
+returns None; a matching key returns the exact mapped entity. Keyless and
+composite metadata must be rejected, even if a supplied value matches no
+row. The composite fixture deliberately shares the first key component
+between two rows: this terminal must not treat the first component as a
+complete key or return an arbitrary matching row. The tests do not prescribe
+a new public error type or change SQLite affinity/collation semantics.
+
+RED run 50034782166 confirmed four passing contracts and two runtime
+failures in each of the three operating systems: the previous implementation
+selected the first key component. GREEN validates exactly one metadata key
+only for SQLite before building the query. The existing bound SELECT and
+row mapping path is unchanged; SQLite affinity and collation still apply.
+Physical uniqueness is a schema responsibility; without it LIMIT 1 returns
+one unspecified match. NULL equality returns None. Names requiring SQL
+quoting are outside the current SELECT/lookup scope (INSERT quoting is
+independent). Tests cover Prepare, mapping errors, closed handles and missing
+opt-in, absence despite malformed unrelated rows, UUID, affinity and NULL.
+Independent server fixtures verify present/missing simple keys, keyless error
+and composite first-component lookup on MSSQL and PostgreSQL.
+CI #161 (50035692451) produced both LCOV reports, but the async_trait body
+had no DA records for the new validation lines. A synchronous private helper
+called by the terminal makes validation directly instrumentable; CI reports
+its original LCOV line counts without editing reports or gate settings.
+The server first-key path
+and its keyless error are preserved. Fixture DDL/DML is setup only; no ORM
+writes, new composite-key API, generated keys, transactions or migrations
+are included.
+Linux uses existing LCOV instrumentation and Sonar remains GREEN-only.
+
 ## Acceptance matrix
 
 | Contract | Required executable coverage |

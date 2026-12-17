@@ -4,10 +4,24 @@ use std::sync::Arc;
 use async_trait::async_trait;
 
 use crate::db::{DatabaseRef, DbKind};
-use crate::mapping::{Entity, FromRowNamed, Persistable, Validatable};
+use crate::mapping::{Entity, FromRowNamed, KeyMeta, Persistable, TableMeta, Validatable};
 use crate::query::{DualQuery, Expr, PlaceholderStyle, Query, SqlDialect, SqlParam};
 use crate::repository::{Crud, QueryExecutor, Repository};
 use anyhow::{anyhow, Result};
+
+// Synchronous metadata validation is shared by the actual lookup terminal.
+// Keep it outside async_trait's generated future for direct line coverage.
+fn lookup_key(table: &TableMeta, kind: DbKind) -> Result<&KeyMeta> {
+    if matches!(kind, DbKind::Sqlite) {
+        let [key] = table.keys else {
+            return Err(anyhow!("SQLite key lookup requires exactly one primary key"));
+        };
+        Ok(key)
+    } else {
+        // Preserve server first-key selection and the historical keyless error.
+        table.keys.first().ok_or_else(|| anyhow!("no primary key metadata"))
+    }
+}
 
 pub struct GenericRepository<T> {
     db: Arc<DatabaseRef>,
@@ -48,10 +62,7 @@ where
 
     async fn get_by_key_async(&self, key: SqlParam) -> Result<Option<T>> {
         let table = T::table();
-        let pk = table
-            .keys
-            .first()
-            .ok_or_else(|| anyhow!("no primary key metadata"))?;
+        let pk = lookup_key(table, self.db.as_ref().kind())?;
         let expr = Expr::Col(format!("{}.{}", table.name, pk.column)).eq(Expr::Param(key));
         self.Select().Where(expr).to_single_async().await
     }
