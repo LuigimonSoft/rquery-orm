@@ -74,7 +74,7 @@ scale-preserving Decimal, and space-separated datetime with matching
 fractional-second formatting. Alternate valid representations can be
 decoded but need explicit text predicates or data normalization to match.
 See [SQLite contracts](tests/sqlite_contract/README.md#single-terminal-and-textual-equality)
-for details. SQLite currently supports explicit-key INSERT and UPDATE among write operations.
+for details. SQLite currently supports explicit-key INSERT, UPDATE and DELETE by key among write operations.
 
 ### SQLite simple-key lookup
 
@@ -133,7 +133,7 @@ not a constraint. Without physical uniqueness, repeated keys can be inserted.
 Triggers are outside the no-overwrite guarantee. The affected-row check
 measures direct SQLite changes only; a count error does not imply absence
 of trigger side effects. No generated keys, upsert,
-DELETE or transaction APIs are introduced. As with the existing
+transaction APIs are introduced. As with the existing
 blocking worker, a dispatched write may finish after caller cancellation.
 Manual Persistable implementations can opt in through sqlite_insert_values;
 the default remains unsupported. Hook column names must be unique using
@@ -158,8 +158,26 @@ All directly matching rows may already be changed and committed; unrelated
 rows are not selected by the predicate. A BEFORE UPDATE RAISE(IGNORE)
 can suppress the update and return zero direct changes, also success.
 Triggers may affect other rows; direct counts do not measure trigger effects. Dispatched writes may finish after cancellation.
-Server update paths are unchanged. DELETE, generated keys, composite-key
+Server update paths are unchanged. DELETE by entity, generated keys, composite-key
 writes, transactions and migrations remain outside this increment.
+
+### SQLite explicit-key DELETE by key
+
+The existing `Crud::delete_by_key_async(SqlParam)` supports SQLite opt-in
+entities with exactly one explicit non-identity key and a non-NULL bound
+value. It quotes table and key identifiers and uses a numbered parameter;
+no entity instance or new persistence hook is required. INSERT/UPDATE
+exclusion flags do not govern a key supplied directly to this terminal.
+SQLite affinity and collation determine equality. A missing key or repeat
+delete is a successful no-op. Physical PRIMARY KEY or UNIQUE is required
+to guarantee at most one direct match. Without that precondition,
+AffectedRows is returned after execution if multiple rows were deleted;
+those deletions may already be committed, not rolled back. Foreign key
+actions and triggers may affect other rows or suppress deletion; the
+direct affected-row count does not measure those effects. A dispatched
+write may finish after cancellation. Server behavior is unchanged.
+DELETE by entity, generated/composite keys, transactions and migrations
+remain outside this increment.
 
 ## Building queries
 All queries start from a `GenericRepository` tied to an entity. Chaining methods configures the SQL without executing it until an async terminal call:

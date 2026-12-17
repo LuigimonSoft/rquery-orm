@@ -43,7 +43,10 @@
 - SQLite explicit-key UPDATE through the existing Crud API, with bound
   non-key assignments, a successful missing-row no-op and redacted errors.
 
+- SQLite explicit-key DELETE by key through the existing Crud API, with
+  bound parameters, missing-row no-op and redacted errors.
+
 ### Limitations
 
-- SQLite generated keys, DELETE and explicit transaction APIs
+- SQLite generated keys, DELETE by entity and explicit transaction APIs
   are not yet supported. This is an incremental development milestone.

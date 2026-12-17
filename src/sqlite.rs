@@ -106,6 +106,28 @@ pub enum SqliteUpdateError {
 }
 
 
+/// Errors from the SQLite explicit-key DELETE terminal.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum SqliteDeleteError {
+    #[error("SQLite entity DELETE mapping is not enabled")]
+    MappingNotEnabled,
+    #[error("SQLite DELETE requires exactly one explicit non-identity key")]
+    ExplicitKeyRequired,
+    #[error("SQLite DELETE requires a non-NULL bound key")]
+    MissingKeyValue,
+    #[error("SQLite DELETE preparation failed")]
+    Prepare,
+    #[error("SQLite DELETE execution failed")]
+    Execute,
+    #[error("SQLite DELETE affected more than one row")]
+    AffectedRows,
+    #[error("SQLite blocking worker unavailable")]
+    WorkerUnavailable,
+    #[error("SQLite blocking worker failed")]
+    Worker,
+}
+
 fn bind_value(param: SqlParam) -> Value {
     match param {
         SqlParam::I32(value) => Value::Integer(i64::from(value)),
@@ -256,6 +278,26 @@ impl SqliteConnection {
             }
             Ok(())
         }).await.map_err(|_| SqliteUpdateError::Worker)?
+    }
+
+    /// Execute a repository-generated DELETE on the serialized worker.
+    /// A dispatched write may finish after cancellation. Physical key
+    /// uniqueness is required; the direct-row count is checked after execution.
+    pub(crate) async fn delete_row(&self, sql: String, params: Vec<SqlParam>) -> Result<()> {
+        let guard = self.inner.clone().lock_owned().await;
+        let permit = BLOCKING_JOBS.acquire().await.map_err(|_| SqliteDeleteError::WorkerUnavailable)?;
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            let _permit = permit;
+            let connection = guard.0.as_ref().ok_or(SqliteBatchError::Unusable)?;
+            let mut statement = connection.prepare(&sql).map_err(|_| SqliteDeleteError::Prepare)?;
+            let values = params.into_iter().map(bind_value).collect::<Vec<_>>();
+            let affected = statement.execute(params_from_iter(values.iter()))
+                .map_err(|_| SqliteDeleteError::Execute)?;
+            if affected > 1 {
+                return Err(SqliteDeleteError::AffectedRows.into());
+            }
+            Ok(())
+        }).await.map_err(|_| SqliteDeleteError::Worker)?
     }
 
     /// Execute trusted SQL. A started batch may finish after caller cancellation.
