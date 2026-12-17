@@ -126,6 +126,17 @@ impl<T> GenericRepository<T> {
     }
 }
 
+impl<T> GenericRepository<T>
+where
+    T: Entity + FromRowNamed + Validatable + Persistable + Send + Sync,
+{
+    /// Insert a SQLite entity with one database-generated integer key and
+    /// return the generated identifier. Other backends are not supported.
+    pub async fn insert_returning_id_async(&self, _entity: &T) -> Result<i64> {
+        Err(anyhow!("SQLite generated-key INSERT is not implemented yet"))
+    }
+}
+
 impl<T> Clone for GenericRepository<T> {
     fn clone(&self) -> Self {
         Self {

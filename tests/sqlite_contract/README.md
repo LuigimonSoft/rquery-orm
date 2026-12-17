@@ -385,6 +385,28 @@ both composite components; both placeholder styles are checked. No
 generated/composite SQLite keys, transactions or migrations. Linux uses
 existing LCOV; Sonar GREEN-only.
 
+## Generated integer key INSERT milestone (RED)
+
+The existing Crud::insert_async(&entity) returns Result<()> and takes
+an immutable entity reference; server paths discard the identity flag.
+The authorized additive inherent GenericRepository::insert_returning_id_async
+takes &T and returns Result<i64>, SQLite only. The RED stub performs no
+writes on any backend. Crud and all existing implementations stay intact.
+
+Scope: one generated integer key, normal SQLite ROWID table with INTEGER
+PRIMARY KEY, i64 entity key and i64 result. The input key is a placeholder
+and must not be inserted or mutated. Constant in-memory fixtures seed a
+row above i32 range; two successive generated IDs must identify their
+actual persisted rows, preserving the seed and bound non-key values.
+UNIQUE and CHECK failures must return the existing redacted Execute
+error, not an earlier ID, leave existing rows intact, and permit a
+subsequent valid insert. Existing explicit-key INSERT remains successful
+and the original terminal continues to reject identity metadata.
+Expected RED: two new functional tests fail at the stub (one direct
+error, one incorrect error variant); the explicit-key regression passes.
+No generated-key implementation, composite keys, transactions, migrations
+or publication. Linux uses existing LCOV; Sonar GREEN-only.
+
 ## Acceptance matrix
 
 | Contract | Required executable coverage |
