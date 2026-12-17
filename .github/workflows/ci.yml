@@ -26,6 +26,10 @@ jobs:
           - 5432:5432
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Compare published macro with legacy source
+        run: python3 tests/audit_macro_baseline.py
       - uses: dtolnay/rust-toolchain@stable
       - name: Install PostgreSQL client
         run: sudo apt-get update && sudo apt-get install -y postgresql-client
