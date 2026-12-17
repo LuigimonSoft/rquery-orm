@@ -179,3 +179,47 @@ async fn mssql_lookup_preserves_simple_key_keyless_and_composite_behavior() -> a
     assert!(repo.get_by_key_async(SqlParam::I32(99)).await?.is_none());
     Ok(())
 }
+
+#[derive(Entity, Debug)]
+#[table(name = "DeleteLegacy")]
+struct DeleteLegacy {
+    #[key(name = "Id")]
+    id: i32,
+    #[column(name = "Label")]
+    label: String,
+}
+
+#[derive(Entity, Debug)]
+#[table(name = "DeleteLegacyPairs")]
+struct DeleteLegacyPair {
+    #[key(name = "PartA")]
+    a: i32,
+    #[key(name = "PartB")]
+    b: i32,
+    #[column(name = "Label")]
+    label: String,
+}
+
+#[tokio::test]
+#[ignore]
+async fn mssql_delete_preserves_legacy_key_and_composite_prefix_behavior() -> anyhow::Result<()> {
+    use rquery_orm::{Crud, SqlParam};
+    let db = connect_mssql("localhost", 1433, "tempdb", "sa", "YourStrong!Passw0rd").await?;
+    let repo = GenericRepository::<DeleteLegacy>::new(db);
+    repo.delete_by_key_async(SqlParam::I32(99)).await?;
+    let rows = repo.Select().OrderBy("Id").to_list_async().await?;
+    assert_eq!(rows.iter().map(|r| (r.id, r.label.as_str())).collect::<Vec<_>>(), vec![(7, "First"), (17, "Second"), (71, "Third")]);
+    for _ in 0..2 {
+        repo.delete_by_key_async(SqlParam::I32(7)).await?;
+        let rows = repo.Select().OrderBy("Id").to_list_async().await?;
+        assert_eq!(rows.iter().map(|r| (r.id, r.label.as_str())).collect::<Vec<_>>(), vec![(17, "Second"), (71, "Third")]);
+    }
+    let db = connect_mssql("localhost", 1433, "tempdb", "sa", "YourStrong!Passw0rd").await?;
+    let repo = GenericRepository::<DeleteLegacyPair>::new(db);
+    // Historical server terminal uses only the first metadata key.
+    repo.delete_by_key_async(SqlParam::I32(4)).await?;
+    repo.delete_by_key_async(SqlParam::I32(4)).await?;
+    let rows = repo.Select().OrderBy("PartA").to_list_async().await?;
+    assert_eq!(rows.iter().map(|r| (r.a, r.b, r.label.as_str())).collect::<Vec<_>>(), vec![(5, 1, "East")]);
+    Ok(())
+}

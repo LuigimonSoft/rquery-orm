@@ -65,6 +65,27 @@ fn sqlite_update_statement<T: Entity + FromRowNamed + Persistable>(entity: &T) -
     Ok((sql, params))
 }
 
+// SQLite-only validation and rendering; never reduce composite metadata.
+fn sqlite_delete_statement<T: Entity + FromRowNamed>(value: SqlParam) -> Result<(String, Vec<SqlParam>)> {
+    use crate::SqliteDeleteError;
+    if !T::supports_sqlite() {
+        return Err(SqliteDeleteError::MappingNotEnabled.into());
+    }
+    let table = T::table();
+    let [key] = table.keys else {
+        return Err(SqliteDeleteError::ExplicitKeyRequired.into());
+    };
+    if key.is_identity {
+        return Err(SqliteDeleteError::ExplicitKeyRequired.into());
+    }
+    if matches!(value, SqlParam::Null) {
+        return Err(SqliteDeleteError::MissingKeyValue.into());
+    }
+    let quote = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
+    let sql = format!("DELETE FROM {} WHERE {} = ?1", quote(table.name), quote(key.column));
+    Ok((sql, vec![value]))
+}
+
 pub struct GenericRepository<T> {
     db: Arc<DatabaseRef>,
     _t: PhantomData<T>,
@@ -202,6 +223,10 @@ where
     }
 
     async fn delete_by_key_async(&self, key: SqlParam) -> Result<()> {
+        if let DatabaseRef::Sqlite(conn) = self.db.as_ref() {
+            let (sql, params) = sqlite_delete_statement::<T>(key)?;
+            return conn.delete_row(sql, params).await;
+        }
         let style = match self.db.as_ref().kind() {
             DbKind::Mssql => PlaceholderStyle::AtP,
             DbKind::Postgres => PlaceholderStyle::Dollar,

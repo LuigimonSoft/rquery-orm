@@ -310,6 +310,43 @@ unsupported metadata, empty SET, exclusions, prepare/constraint errors and
 closed handles. No legacy builders, dependencies or CI gates change.
 Linux uses existing LCOV instrumentation and Sonar remains GREEN-only.
 
+## Explicit-key DELETE by key milestone
+
+The existing Crud::delete_by_key_async(SqlParam) -> anyhow::Result<()> is
+the only write operation under test. SQLite opt-in entities use one explicit
+i32 or String key with a physical PRIMARY KEY. Normal constant in-memory
+fixtures verify removal of only the selected row, complete preservation of
+sibling rows, successful missing-key and repeated-delete no-ops, and exact
+BINARY text equality with an apostrophe. Constant DDL/DML is setup only;
+all tested deletions use the repository. The no-op contract follows the
+existing server path which discards affected-row counts. No changes to
+public signatures or MSSQL/PostgreSQL paths are made.
+
+RED run 50056041019 confirmed all four runtime failures at the SQLite
+CRUD guard on all three OSes. GREEN validates opt-in, single explicit
+non-identity metadata and non-NULL parameter before building a quoted
+DELETE with numbered binding on the existing serialized worker.
+Additional contracts cover invalid metadata, NULL, Prepare, FK Execute,
+closed handles and multiple direct matches without physical uniqueness.
+Zero direct changes is success. More than one direct deletion returns
+AffectedRows after execution; matching rows may already be deleted and
+committed (no rollback guarantee). The nonunique fixture checks both
+matching rows are gone and siblings remain intact. FK cascades and trigger
+effects are outside direct-row counts. Review fixtures check two cascaded
+children removed with unrelated parents/children intact, repeat deletion,
+and RAISE(IGNORE) success with target retained. UUID canonical binding,
+INTEGER affinity, quoted table/key with embedded quote use normal data;
+physical constant SELECT checks the quoted fixture without extending SELECT.
+Manual opt-in needs no persistence hooks or instance validation; exclusion
+flags do not govern this terminal and delete-by-entity stays unsupported.
+Real server fixtures independently verify simple present/missing/repeated
+DELETE and historical first-component composite deletion, plus both legacy
+placeholder builders. This is not composite SQLite support.
+No new persistence hook, legacy
+builder changes, delete-by-entity, composite/generated keys, transactions
+or migrations. Linux uses existing LCOV instrumentation and Sonar remains
+GREEN-only.
+
 ## Acceptance matrix
 
 | Contract | Required executable coverage |
