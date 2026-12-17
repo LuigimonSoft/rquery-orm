@@ -73,10 +73,16 @@ jobs:
           python-version: '3.12'
       - name: Verify SQLite fixture (not ORM integration)
         run: python tests/sqlite_fixture_smoke.py
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run SQLite dialect contracts
+        run: cargo test --locked --test unit_sqlite_query
 
   sonar:
     name: SonarQube Cloud
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    # The SonarCloud plan supports main-branch and PR analysis, not feature-branch pushes.
+    if: >-
+      ${{ (github.event_name == 'push' && github.ref == 'refs/heads/master') ||
+          (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
