@@ -16,8 +16,8 @@
 - Async SQLite connection lifecycle for files and isolated in-memory databases,
   with typed connection errors, foreign keys enabled by default and bounded
   lock contention, explicit asynchronous close and shared-handle invalidation.
-- Entity derive generates SQLite named and prefixed mapping, including optional
-  joined entities. Entity metadata is scoped per type to avoid name collisions.
+- Entity derive opts into SQLite named and prefixed mapping with the table
+  attribute sqlite, including optional joined entities. Entity metadata is scoped per type to avoid name collisions.
 - Macro 1.1.0 is built from the checked-in source; publish it before the ORM
   release. Generated SQLite mapping requires the matching ORM API.
 - Strict named and prefixed SQLite scalar row mapping, with exact Decimal,
@@ -26,5 +26,5 @@
 
 ### Limitations
 
-- SQLite ORM mapping, query execution, CRUD and explicit transaction APIs
+- SQLite repository query execution, CRUD and explicit transaction APIs
   are not yet supported. This is an incremental development milestone.

@@ -10,6 +10,7 @@ pub fn entity(input: TokenStream) -> TokenStream {
     // table attributes
     let mut table_name = struct_name.to_string();
     let mut table_schema: Option<String> = None;
+    let mut sqlite_enabled = false;
     for attr in &input.attrs {
         if attr.path.is_ident("table") {
             if let Ok(Meta::List(list)) = attr.parse_meta() {
@@ -19,6 +20,9 @@ pub fn entity(input: TokenStream) -> TokenStream {
                             if let Lit::Str(s) = &nv.lit {
                                 table_name = s.value();
                             }
+                        }
+                        NestedMeta::Meta(Meta::Path(p)) if p.is_ident("sqlite") => {
+                            sqlite_enabled = true;
                         }
                         NestedMeta::Meta(Meta::NameValue(nv)) if nv.path.is_ident("schema") => {
                             if let Lit::Str(s) = &nv.lit {
@@ -135,6 +139,14 @@ pub fn entity(input: TokenStream) -> TokenStream {
                             ignore_in_insert: #rel_ignore_in_insert,
                         }
                     });
+                    // Relations are metadata only; loading related entities is explicit.
+                    let default = quote! { #ident: ::std::default::Default::default() };
+                    from_ms_fields.push(default.clone());
+                    from_pg_fields.push(default.clone());
+                    from_ms_fields_with_prefix.push(default.clone());
+                    from_pg_fields_with_prefix.push(default.clone());
+                    from_sqlite_fields.push(default.clone());
+                    from_sqlite_fields_with_prefix.push(default);
                     continue;
                 }
 
@@ -311,10 +323,15 @@ pub fn entity(input: TokenStream) -> TokenStream {
                 // push associated const for this column
                 assoc_consts.push(quote! { pub const #ident: &'static str = #col_name_lit_inner; });
 
-                from_sqlite_fields.push(quote! { #ident: row.get::<#ty>(#col_name_lit_inner)? });
-                from_sqlite_fields_with_prefix.push(quote! {
-                    #ident: row.get_prefixed::<#ty>(&column_prefix, #col_name_lit_inner)?
-                });
+                if ignore && !is_key {
+                    from_sqlite_fields.push(quote! { #ident: ::std::default::Default::default() });
+                    from_sqlite_fields_with_prefix.push(quote! { #ident: ::std::default::Default::default() });
+                } else {
+                    from_sqlite_fields.push(quote! { #ident: row.get::<#ty>(#col_name_lit_inner)? });
+                    from_sqlite_fields_with_prefix.push(quote! {
+                        #ident: row.get_prefixed::<#ty>(&column_prefix, #col_name_lit_inner)?
+                    });
+                }
 
                 if is_option {
                     if is_string {
@@ -489,6 +506,24 @@ pub fn entity(input: TokenStream) -> TokenStream {
     };
     let first_key_col_literal = first_key_col.clone();
 
+    let sqlite_impl = if sqlite_enabled {
+        quote! {
+        impl ::rquery_orm::FromSqliteRow for #struct_name {
+            fn from_sqlite_row(row: &::rquery_orm::SqliteRow<'_, '_>) -> ::std::result::Result<Self, ::rquery_orm::SqliteMappingError> {
+                Ok(Self { #(#from_sqlite_fields),* })
+            }
+
+            fn from_sqlite_row_with_prefix(row: &::rquery_orm::SqliteRow<'_, '_>, prefix: &str) -> ::std::result::Result<Self, ::rquery_orm::SqliteMappingError> {
+                let column_prefix = format!("{}_", prefix);
+                Ok(Self { #(#from_sqlite_fields_with_prefix),* })
+            }
+        }
+
+        }
+    } else {
+        quote! {}
+    };
+
     let expanded = quote! {
         impl ::rquery_orm::mapping::Entity for #struct_name {
             fn table() -> &'static ::rquery_orm::mapping::TableMeta {
@@ -503,16 +538,7 @@ pub fn entity(input: TokenStream) -> TokenStream {
             }
         }
 
-        impl ::rquery_orm::FromSqliteRow for #struct_name {
-            fn from_sqlite_row(row: &::rquery_orm::SqliteRow<'_, '_>) -> ::std::result::Result<Self, ::rquery_orm::SqliteMappingError> {
-                Ok(Self { #(#from_sqlite_fields),* })
-            }
-
-            fn from_sqlite_row_with_prefix(row: &::rquery_orm::SqliteRow<'_, '_>, prefix: &str) -> ::std::result::Result<Self, ::rquery_orm::SqliteMappingError> {
-                let column_prefix = format!("{}_", prefix);
-                Ok(Self { #(#from_sqlite_fields_with_prefix),* })
-            }
-        }
+        #sqlite_impl
 
         impl ::rquery_orm::mapping::FromRowNamed for #struct_name {
             fn from_row_ms(row: &tiberius::Row) -> anyhow::Result<Self> {
@@ -543,8 +569,8 @@ pub fn entity(input: TokenStream) -> TokenStream {
         impl ::rquery_orm::mapping::Persistable for #struct_name {
             fn build_insert(&self, style: ::rquery_orm::query::PlaceholderStyle) -> (String, Vec<::rquery_orm::query::SqlParam>, bool) {
                 use ::rquery_orm::query::ToParam;
-                let mut cols = Vec::new();
-                let mut vals = Vec::new();
+                let mut cols: Vec<&str> = Vec::new();
+                let mut vals: Vec<String> = Vec::new();
                 let mut params = Vec::new();
                 let mut idx = 1;
                 #(#insert_stmts)*
@@ -554,8 +580,8 @@ pub fn entity(input: TokenStream) -> TokenStream {
 
             fn build_update(&self, style: ::rquery_orm::query::PlaceholderStyle) -> (String, Vec<::rquery_orm::query::SqlParam>) {
                 use ::rquery_orm::query::ToParam;
-                let mut sets = Vec::new();
-                let mut wheres = Vec::new();
+                let mut sets: Vec<String> = Vec::new();
+                let mut wheres: Vec<String> = Vec::new();
                 let mut params = Vec::new();
                 let mut idx = 1;
                 #(#update_set_stmts)*
@@ -566,7 +592,7 @@ pub fn entity(input: TokenStream) -> TokenStream {
 
             fn build_delete(&self, style: ::rquery_orm::query::PlaceholderStyle) -> (String, Vec<::rquery_orm::query::SqlParam>) {
                 use ::rquery_orm::query::ToParam;
-                let mut wheres = Vec::new();
+                let mut wheres: Vec<String> = Vec::new();
                 let mut params = Vec::new();
                 let mut idx = 1;
                 #(#delete_where_stmts)*

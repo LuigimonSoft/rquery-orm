@@ -27,4 +27,7 @@ diff = "".join(difflib.unified_diff(
     published.splitlines(keepends=True), baseline.splitlines(keepends=True),
     fromfile="crates.io 1.0.0", tofile="checked-in baseline"
 ))
-print(diff if diff else "Published macro source and checked-in baseline are identical.")
+if diff:
+    print(diff)
+    raise RuntimeError("Published macro source differs from the reviewed baseline")
+print("Published macro source and checked-in baseline are identical.")
