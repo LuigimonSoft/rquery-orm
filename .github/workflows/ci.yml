@@ -114,6 +114,14 @@ jobs:
           else
             cargo test --locked --test unit_sqlite_query
           fi
+      - name: Run private SQLite transaction boundary contracts
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            cargo llvm-cov --no-report --remap-path-prefix --locked --lib sqlite::transaction::test_support
+          else
+            cargo test --locked --lib sqlite::transaction::test_support
+          fi
       - name: Run SQLite connection contracts
         shell: bash
         run: |

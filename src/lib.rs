@@ -1,3 +1,6 @@
+#[cfg(test)]
+extern crate self as rquery_orm;
+
 pub mod db;
 pub mod infrastructure;
 pub mod mapping;

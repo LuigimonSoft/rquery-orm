@@ -166,6 +166,8 @@ impl Drop for NativeConnection {
 
 pub struct SqliteConnection {
     inner: Arc<Mutex<NativeConnection>>,
+    #[cfg(test)]
+    transaction_hooks: Arc<transaction::test_support::Hooks>,
 }
 
 impl SqliteConnection {
@@ -193,7 +195,11 @@ impl SqliteConnection {
                 .map_err(SqliteConnectionError::Setup)?;
             Ok::<_, SqliteConnectionError>(NativeConnection(Some(connection)))
         }).await.map_err(SqliteConnectionError::Worker)??;
-        Ok(Self { inner: Arc::new(Mutex::new(connection)) })
+        Ok(Self {
+            inner: Arc::new(Mutex::new(connection)),
+            #[cfg(test)]
+            transaction_hooks: Arc::new(transaction::test_support::Hooks::new()),
+        })
     }
 
     /// Close the native connection on a blocking worker.

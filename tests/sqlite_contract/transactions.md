@@ -1,6 +1,6 @@
 # SQLite transaction-scoped repository operations (#6)
 
-Status: owner-approved callback API; functional RED verified on CI #235 at 6203d6072d2a1fbd67588d53f68308c9f5572548. Implementation and expanded regression tests awaiting CI and independent review.
+Status: owner-approved callback API; functional RED verified on CI #235 at 6203d6072d2a1fbd67588d53f68308c9f5572548. Atomicity GREEN verified on CI #237 at b8744a8588948b75f919f1041879618f95cf3708. Private boundary coverage added for the three remaining review threads; awaiting CI and independent review.
 
 Baseline: 7383a77cef079be6c0af931639412ecbff769989 (PR #24, CI #230).
 
@@ -32,4 +32,11 @@ First establish a compilable functional RED demonstrating missing atomicity usin
 
 The original RED assertions are unchanged. Added file-backed tests for caught FK/ABORT versus implicit rollback, a caller-defined error and direct reentry/nesting, queued same-handle read/write isolation, cancellation after a confirmed insert and panic/unwind, deferred FK COMMIT failure, and BEGIN IMMEDIATE contention with an independent handle. Existing batch and server paths remain regression targets.
 
-The following are explicitly **not yet demonstrated** by these tests and remain open for independent review before merge: fault-injected rollback failure paired with callback and COMMIT failures (including queued clone discard); synchronized pause during cleanup and ordinary batch/close waiters; cancellation during admission/BEGIN, in-flight scoped INSERT with a surviving callback, waiting for the COMMIT permit and after actual COMMIT handoff. The implementation retains ownership through these boundaries, but that is not equivalent to executable evidence. AC-006 has partial coverage until those boundary tests are added; no merge or release is requested.
+Private boundary tests invoke the actual callback API using isolated file-backed fixtures and typed repositories. Per-connection, test-only worker gates signal at the dispatched worker entry or before native rollback; no sleeps establish ordering. A per-connection test semaphore permits deterministic exhaustion at COMMIT admission without starving unrelated tests. The native ROLLBACK boundary can inject a redacted driver-shaped failure while leaving a real transaction active, exercising the existing physical discard path (not a real environmental rollback failure). No test hook or public API is present in release builds.
+
+- Dual failures: immediate FK plus rollback failure, custom callback error plus rollback failure, deferred FK COMMIT plus rollback failure. Inspect the primary error and cleanup code, verify no private driver diagnostic, queue typed write/SELECT/batch/close while cleanup is paused, then require Unusable for all operations except idempotent close. Reopen to assert exact surviving rows.
+- Cancellation: admission before dispatch, dispatched BEGIN, dispatched INSERT, COMMIT permit blocked before handoff, and dispatched COMMIT. Explicit worker gates and polled queued futures distinguish boundaries. Reopen and assert persisted controls and safe reuse.
+- Dropped scoped INSERT: a surviving callback either issues another INSERT or returns Ok directly; the dispatched operation must drain before the following operation or COMMIT. Reopen to verify completed writes.
+- Reservation during cleanup: poll write, SELECT, batch and close before releasing a paused INSERT and again during paused rollback. On success, queued operations execute only after rollback; on failure they see the discarded state. Existing public integration tests still cover callback unwind and normal atomicity.
+
+These private tests run in the general lib job and explicitly in all SQLite matrix jobs. Runtime shutdown and process abort are not exercised; shutdown may discard rather than roll back, and process abort remains outside the contract. Full acceptance still requires current-head CI and independent review; no merge or release is requested.

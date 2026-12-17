@@ -1,9 +1,16 @@
 //! SQLite-only callback transactions.
-use super::{execute_insert, NativeConnection, SqliteBatchError, SqliteConnection, BLOCKING_JOBS};
+use super::{execute_insert, NativeConnection, SqliteBatchError, SqliteConnection};
+#[cfg(not(test))]
+use super::BLOCKING_JOBS;
 use anyhow::Result;
 use rusqlite::{Connection, ErrorCode};
 use std::{future::Future, marker::PhantomData, pin::Pin, sync::Arc};
 use tokio::sync::{Mutex, OwnedMutexGuard};
+
+#[cfg(test)]
+pub(super) mod test_support;
+#[cfg(test)]
+use test_support::{Hooks, Phase};
 
 tokio::task_local! {
     static CALLBACK_CONNECTION: usize;
@@ -39,7 +46,7 @@ fn code(error: &rusqlite::Error) -> Option<ErrorCode> {
 
 // A reservation is never released accidentally with a live native transaction.
 // If a queued cleanup task is dropped (e.g. runtime shutdown), discard instead.
-struct Reservation(Option<OwnedMutexGuard<NativeConnection>>);
+struct Reservation(Option<OwnedMutexGuard<NativeConnection>>, #[cfg(test)] Arc<Hooks>);
 
 impl Reservation {
     fn connection(&self) -> Result<&Connection> {
@@ -54,7 +61,13 @@ impl Reservation {
     fn rollback(&mut self) -> std::result::Result<(), Option<ErrorCode>> {
         if let Some(connection) = self.0.as_ref().and_then(|guard| guard.0.as_ref()) {
             if !connection.is_autocommit() {
-                if let Err(error) = connection.execute_batch("ROLLBACK") {
+                #[cfg(test)]
+                self.1.pause(Phase::Rollback);
+                #[cfg(test)]
+                let result = self.1.rollback(connection);
+                #[cfg(not(test))]
+                let result = connection.execute_batch("ROLLBACK");
+                if let Err(error) = result {
                     let code = code(&error);
                     // Drop on the current blocking worker before releasing the reservation.
                     if let Some(guard) = &mut self.0 {
@@ -124,7 +137,11 @@ impl Drop for State {
             // their owned state guards. Keep the original mutex while cleaning up.
             if let Ok(runtime) = tokio::runtime::Handle::try_current() {
                 runtime.spawn(async move {
-                    if let Ok(permit) = BLOCKING_JOBS.acquire().await {
+                    #[cfg(test)]
+                    let permit = reservation.1.permits.clone().acquire_owned().await;
+                    #[cfg(not(test))]
+                    let permit = BLOCKING_JOBS.acquire().await;
+                    if let Ok(permit) = permit {
                         let _ = tokio::task::spawn_blocking(move || {
                             let _permit = permit;
                             let _ = reservation.rollback();
@@ -155,14 +172,26 @@ impl SqliteTransaction {
 
     async fn worker<R: Send + 'static>(
         &self,
+        #[cfg(test)] phase: Phase,
         operation: impl FnOnce(&mut State) -> Result<R> + Send + 'static,
     ) -> Result<R> {
         // A cancelled caller cannot release this guard after handoff: the
         // blocking job owns it until completion. Later work must drain it.
         let mut state = self.state.clone().lock_owned().await;
-        let permit = BLOCKING_JOBS.acquire().await.map_err(|_| SqliteTransactionError::Worker)?;
+        #[cfg(test)]
+        let hooks = state.reservation()?.1.clone();
+        #[cfg(test)]
+        let permit = {
+            hooks.requested(phase);
+            hooks.permits.clone().acquire_owned().await
+        };
+        #[cfg(not(test))]
+        let permit = BLOCKING_JOBS.acquire().await;
+        let permit = permit.map_err(|_| SqliteTransactionError::Worker)?;
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
+            #[cfg(test)]
+            hooks.pause(phase);
             operation(&mut state)
         }).await.map_err(|_| SqliteTransactionError::Worker)?
     }
@@ -181,7 +210,7 @@ where
         entity.validate().map_err(|e| anyhow::anyhow!(e.join(", ")))?;
         let (sql, params) =
             crate::infrastructure::generic_repository::sqlite_explicit_insert_statement(entity)?;
-        self.tx.worker(move |state| {
+        self.tx.worker(#[cfg(test)] Phase::Insert, move |state| {
             // SQLite can implicitly roll back on a statement error. Never
             // execute a subsequent statement in autocommit mode.
             execute_insert(state.active()?, sql, params)
@@ -226,10 +255,10 @@ impl SqliteConnection {
         let guard = self.inner.clone().lock_owned().await;
         let tx = SqliteTransaction {
             state: Arc::new(Mutex::new(State {
-                reservation: Some(Reservation(Some(guard))),
+                reservation: Some(Reservation(Some(guard), #[cfg(test)] self.transaction_hooks.clone())),
             })),
         };
-        tx.worker(|state| {
+        tx.worker(#[cfg(test)] Phase::Begin, |state| {
             let result = state.reservation()?.connection()?.execute_batch("BEGIN IMMEDIATE")
                 .map_err(|error| SqliteTransactionError::Begin(code(&error)).into());
             if result.is_err() {
@@ -241,7 +270,7 @@ impl SqliteConnection {
         let result = CALLBACK_CONNECTION.scope(identity, async { operation(&tx).await }).await;
         match result {
             Ok(value) => {
-                tx.worker(|state| {
+                tx.worker(#[cfg(test)] Phase::Commit, |state| {
                     let outcome = state.active().and_then(|connection| {
                         connection.execute_batch("COMMIT")
                             .map_err(|error| SqliteTransactionError::Commit(code(&error)).into())
@@ -251,7 +280,7 @@ impl SqliteConnection {
                 Ok(value)
             }
             Err(primary) => {
-                tx.worker(move |state| state.finish(Err(primary))).await?;
+                tx.worker(#[cfg(test)] Phase::FinishError, move |state| state.finish(Err(primary))).await?;
                 unreachable!("rollback must return the callback error")
             }
         }
