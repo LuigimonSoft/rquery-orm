@@ -255,7 +255,18 @@ failures in each of the three operating systems: the previous implementation
 selected the first key component. GREEN validates exactly one metadata key
 only for SQLite before building the query. The existing bound SELECT and
 row mapping path is unchanged; SQLite affinity and collation still apply.
-Physical uniqueness is a schema responsibility. The server first-key path
+Physical uniqueness is a schema responsibility; without it LIMIT 1 returns
+one unspecified match. NULL equality returns None. Names requiring SQL
+quoting are outside the current SELECT/lookup scope (INSERT quoting is
+independent). Tests cover Prepare, mapping errors, closed handles and missing
+opt-in, absence despite malformed unrelated rows, UUID, affinity and NULL.
+Independent server fixtures verify present/missing simple keys, keyless error
+and composite first-component lookup on MSSQL and PostgreSQL.
+CI #161 (50035692451) produced both LCOV reports, but the async_trait body
+had no DA records for the new validation lines. A synchronous private helper
+called by the terminal makes validation directly instrumentable; CI reports
+its original LCOV line counts without editing reports or gate settings.
+The server first-key path
 and its keyless error are preserved. Fixture DDL/DML is setup only; no ORM
 writes, new composite-key API, generated keys, transactions or migrations
 are included.
