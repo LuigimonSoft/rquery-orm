@@ -58,7 +58,13 @@ impl SqliteConnection {
         if path.as_os_str().is_empty() {
             return Err(SqliteConnectionError::EmptyPath);
         }
-        let path = path.to_path_buf();
+        // SQLite can enable URI parsing globally, independently of OpenFlags.
+        // Prefix relative file: names with ./ so SQLite sees a literal path.
+        let path = if path.is_relative() && path.as_os_str().to_string_lossy().starts_with("file:") {
+            Path::new(".").join(path)
+        } else {
+            path.to_path_buf()
+        };
         let permit = BLOCKING_JOBS.acquire().await
             .map_err(|_| SqliteConnectionError::WorkerUnavailable)?;
         let connection = tokio::task::spawn_blocking(move || {
