@@ -31,6 +31,12 @@ jobs:
       - name: Compare published macro with legacy source
         run: python3 tests/audit_macro_baseline.py
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - name: Install coverage tool
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov@0.9.4
       - name: Install PostgreSQL client
         run: sudo apt-get update && sudo apt-get install -y postgresql-client
       - name: Wait for MSSQL
@@ -58,9 +64,18 @@ jobs:
         run: |
           PGPASSWORD=YourStrong!Passw0rd psql -h localhost -U postgres -d tempdb -v ON_ERROR_STOP=1 -f tests/pg_setup.sql
       - name: Run tests
-        run: cargo test --locked --lib --test unit_entity --test unit_query --test unit_validation
+        run: cargo llvm-cov --no-report --remap-path-prefix --locked --lib --test unit_entity --test unit_query --test unit_validation
       - name: Run ignored tests
-        run: cargo test --locked --test it_mssql --test it_pg -- --ignored
+        run: cargo llvm-cov --no-report --remap-path-prefix --locked --test it_mssql --test it_pg -- --ignored
+      - name: Export regression coverage without rebuilding
+        run: cargo llvm-cov report --remap-path-prefix --lcov --output-path regression.lcov
+      - name: Upload regression coverage
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-coverage-regression
+          path: regression.lcov
+          if-no-files-found: error
+          retention-days: 7
 
   sqlite:
     name: SQLite fixture (${{ matrix.os }})
@@ -78,14 +93,57 @@ jobs:
       - name: Verify SQLite fixture (not ORM integration)
         run: python tests/sqlite_fixture_smoke.py
       - uses: dtolnay/rust-toolchain@stable
+      - name: Install LLVM coverage tools (Linux only)
+        if: runner.os == 'Linux'
+        run: rustup component add llvm-tools-preview
+      - name: Install coverage tool (Linux only)
+        if: runner.os == 'Linux'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov@0.9.4
       - name: Run SQLite dialect contracts
-        run: cargo test --locked --test unit_sqlite_query
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            cargo llvm-cov --no-report --remap-path-prefix --locked --test unit_sqlite_query
+          else
+            cargo test --locked --test unit_sqlite_query
+          fi
       - name: Run SQLite connection contracts
-        run: cargo test --locked --test it_sqlite_connection
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            cargo llvm-cov --no-report --remap-path-prefix --locked --test it_sqlite_connection
+          else
+            cargo test --locked --test it_sqlite_connection
+          fi
       - name: Run SQLite row mapping contracts
-        run: cargo test --locked --test it_sqlite_mapping
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            cargo llvm-cov --no-report --remap-path-prefix --locked --test it_sqlite_mapping
+          else
+            cargo test --locked --test it_sqlite_mapping
+          fi
       - name: Run SQLite entity mapping contracts
-        run: cargo test --locked --test it_sqlite_entity
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            cargo llvm-cov --no-report --remap-path-prefix --locked --test it_sqlite_entity
+          else
+            cargo test --locked --test it_sqlite_entity
+          fi
+      - name: Export SQLite coverage without rebuilding
+        if: runner.os == 'Linux'
+        run: cargo llvm-cov report --remap-path-prefix --lcov --output-path sqlite.lcov
+      - name: Upload SQLite coverage
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-coverage-sqlite
+          path: sqlite.lcov
+          if-no-files-found: error
+          retention-days: 7
 
   sonar:
     name: SonarQube Cloud
@@ -103,6 +161,23 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - name: Download regression coverage
+        uses: actions/download-artifact@v4
+        with:
+          name: rust-coverage-regression
+          path: coverage
+      - name: Download SQLite coverage
+        uses: actions/download-artifact@v4
+        with:
+          name: rust-coverage-sqlite
+          path: coverage
+      - name: Validate coverage reports
+        run: |
+          for report in coverage/regression.lcov coverage/sqlite.lcov; do
+            test -s "$report"
+            grep -q '^SF:' "$report"
+            grep -q '^DA:' "$report"
+          done
       - name: Validate Sonar configuration
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
@@ -127,5 +202,6 @@ jobs:
             -Dsonar.sources=src,rquery-orm-macros/src
             -Dsonar.tests=tests
             -Dsonar.sourceEncoding=UTF-8
+            -Dsonar.rust.lcov.reportPaths=coverage/regression.lcov,coverage/sqlite.lcov
             -Dsonar.qualitygate.wait=true
             -Dsonar.qualitygate.timeout=300
