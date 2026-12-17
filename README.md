@@ -140,7 +140,12 @@ blocking worker, a dispatched write may finish after caller cancellation.
 Manual Persistable implementations can opt in through sqlite_insert_values;
 the default remains unsupported. Hook column names must be unique using
 ASCII case-insensitive comparison; duplicates return DuplicateColumn before
-SQL is constructed.
+SQL is constructed. The same rejection applies to duplicate KeyMeta names.
+The hook order need not match metadata order; each name travels with its
+bound value. Composite INSERT does not enable composite key lookup, UPDATE,
+DELETE by key/entity or generated-key INSERT. ExplicitKeyRequired retains
+its enum variant but its Display text changed to `SQLite INSERT requires
+explicit non-identity keys` (formerly required exactly one).
 
 ### SQLite generated integer-key INSERT
 

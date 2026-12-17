@@ -426,7 +426,7 @@ Linux uses existing LCOV; Sonar GREEN-only.
 
 RQ-RF-007 / INSERT portion of RQ-AC-004. Existing Crud::insert_async(&T)
 returns Result<()>; the SQLite INSERT hook already emits all non-excluded
-explicit key values. Current repository rejects multiple KeyMeta entries.
+explicit key values. Before this milestone the repository rejected multiple KeyMeta entries.
 No public signature or server path needs changing for this increment.
 Two synthetic contracts use a physical PRIMARY KEY (PartA, PartB),
 both NOT NULL, WITHOUT ROWID: rows sharing PartA but distinct PartB must
@@ -450,6 +450,16 @@ contracts and generated-key tests remain unchanged apart from removing
 the obsolete rejection assertion. Existing CI target and coverage remain
 unchanged. Composite lookup/update/delete, generated composite keys,
 transactions, migrations and releases are out of scope.
+Review coverage (no reproduced regression, no artificial RED): duplicate
+KeyMeta names exact/ASCII case variants, identity/exclusion in either
+position, absent hook/no opt-in and preserved validation semantics; full
+PK/UNIQUE conflicts under REPLACE/IGNORE, and repeated keys without a
+physical unique constraint. Three-part manual fixture uses quoted names,
+canonical UUID TEXT and reordered binding with an interleaved non-key
+column; missing/NULL third part and full duplicate are rejected. Same
+fixture family confirms adjacent key terminals still reject composite
+metadata. Actual server tests assert both complete key parameters and
+legacy Result<()> with sibling rows preserved. No production changes.
 
 ## Acceptance matrix
 
