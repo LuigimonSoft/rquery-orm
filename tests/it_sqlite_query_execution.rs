@@ -152,3 +152,116 @@ async fn sqlite_select_preserves_connection_isolation() -> anyhow::Result<()> {
     assert!(second.Select().Where(condition!(Employee::id == 10)).to_list_async().await?.is_empty());
     Ok(())
 }
+
+
+#[tokio::test]
+async fn sqlite_single_respects_zero_and_rejects_negative_limit() -> anyhow::Result<()> {
+    let repo = GenericRepository::<Employee>::new(fixture().await?);
+    assert!(repo.Select().Top(0).to_single_async().await?.is_none());
+    let error = repo.Select().Top(-1).to_single_async().await.unwrap_err();
+    assert!(matches!(error.downcast_ref::<rquery_orm::QueryBuildError>(),
+        Some(rquery_orm::QueryBuildError::NegativeLimit)));
+    let row = repo.Select().OrderBy("Employees.EmployeeId DESC")
+        .Top(2).to_single_async().await?.expect("row");
+    assert_eq!(row.id, 3);
+    Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_select_associates_join_and_where_parameters() -> anyhow::Result<()> {
+    let repo = GenericRepository::<Employee>::new(fixture().await?);
+    let rows = repo.Select()
+        .Join(JoinType::Inner, "Countries C",
+            col!("Employees.CountryId").eq(col!("C.CountryId"))
+                .and(col!("C.Name").eq(Expr::Param(SqlParam::Text("Mexico".into())))))
+        .Where(condition!(Employee::name == "Ana"))
+        .to_list_async().await?;
+    assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), vec![2]);
+    Ok(())
+}
+
+#[derive(Entity, Debug, PartialEq)]
+#[table(name = "MappingProbe", sqlite)]
+struct MappingProbe {
+    #[key(name = "Id")]
+    id: i32,
+    #[column(name = "Label")]
+    label: String,
+}
+
+#[tokio::test]
+async fn sqlite_owned_mapping_matches_native_for_alias_and_typed_errors() -> anyhow::Result<()> {
+    use rquery_orm::{FromSqliteRow, SqliteMappingError, SqliteRow};
+    use rusqlite::types::Type;
+    fn signature(error: &SqliteMappingError) -> (&'static str, &str, Option<Type>) {
+        match error {
+            SqliteMappingError::MissingColumn { column } => ("missing", column, None),
+            SqliteMappingError::UnexpectedNull { column, .. } => ("null", column, None),
+            SqliteMappingError::TypeMismatch { column, actual, .. } => ("type", column, Some(*actual)),
+            SqliteMappingError::InvalidValue { column, .. } => ("invalid", column, None),
+            other => panic!("unexpected mapping error: {other}"),
+        }
+    }
+    let cases = [
+        ("SELECT 7 AS iD, 'ok' AS lAbEl", None),
+        ("SELECT 7 AS Id, NULL AS Label", Some(("null", "Label", None))),
+        ("SELECT 7 AS Id, 'ok' AS Other", Some(("missing", "Label", None))),
+        ("SELECT 7 AS Id, 42 AS Label", Some(("type", "Label", Some(Type::Integer)))),
+        ("SELECT 7 AS Id, CAST(X'FF' AS TEXT) AS Label", Some(("invalid", "Label", None))),
+    ];
+    let native = rusqlite::Connection::open_in_memory()?;
+    for (select, expected_error) in cases {
+        let mut stmt = native.prepare(select)?;
+        let mut rows = stmt.query([])?;
+        let native_result = MappingProbe::from_sqlite_row(&SqliteRow::new(rows.next()?.expect("native row")));
+        let db = connect_sqlite(":memory:").await?;
+        let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+        conn.execute_batch(&format!("CREATE VIEW MappingProbe AS {select}")).await?;
+        let repo = GenericRepository::<MappingProbe>::new(db);
+        let owned_result = repo.Select().to_single_async().await;
+        if let Some(expected) = expected_error {
+            let native_error = native_result.unwrap_err();
+            let owned_error = owned_result.unwrap_err();
+            let typed = owned_error.downcast_ref::<SqliteMappingError>().expect("typed mapping error");
+            assert_eq!(signature(&native_error), expected, "{select}");
+            assert_eq!(signature(typed), expected, "{select}");
+        } else {
+            let expected = MappingProbe { id: 7, label: "ok".into() };
+            assert_eq!(native_result?, expected);
+            assert_eq!(owned_result?, Some(expected));
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_typed_text_equality_requires_canonical_storage() -> anyhow::Result<()> {
+    let db = connect_sqlite(":memory:").await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    conn.execute_batch("CREATE TABLE Probe (Id INTEGER, Large INTEGER, Flag INTEGER, Name TEXT, Guid TEXT, Amount TEXT, Stamp TEXT, Optional TEXT); INSERT INTO Probe VALUES (1, 1, 1, 'canonical', '12345678-1234-5678-9abc-def012345678', '1.20', '2025-01-02 03:04:05', NULL), (2, 1, 1, 'alternate', '12345678-1234-5678-9ABC-DEF012345678', '1.200', '2025-01-02T03:04:05', NULL);").await?;
+    let repo = GenericRepository::<Probe>::new(db);
+    let rows = repo.Select().OrderBy("Probe.Id").to_list_async().await?;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].guid, rows[1].guid);
+    assert_eq!(rows[0].stamp, rows[1].stamp);
+    let amount = rust_decimal::Decimal::from_str_exact(&rows[0].amount)?;
+    assert_eq!(amount, rust_decimal::Decimal::from_str_exact(&rows[1].amount)?);
+    for (column, value) in [
+        ("Probe.Guid", SqlParam::Uuid(rows[1].guid)),
+        ("Probe.Stamp", SqlParam::DateTime(rows[1].stamp)),
+        ("Probe.Amount", SqlParam::Decimal(amount)),
+    ] {
+        let matched = repo.Select().Where(col!(column).eq(Expr::Param(value))).to_list_async().await?;
+        assert_eq!(matched.iter().map(|r| r.id).collect::<Vec<_>>(), vec![1], "{column}");
+    }
+    // Explicit text predicates can still address noncanonical stored values.
+    for (column, value) in [
+        ("Probe.Guid", "12345678-1234-5678-9ABC-DEF012345678"),
+        ("Probe.Stamp", "2025-01-02T03:04:05"),
+        ("Probe.Amount", "1.200"),
+    ] {
+        let matched = repo.Select().Where(col!(column).eq(Expr::Param(SqlParam::Text(value.into())))).to_list_async().await?;
+        assert_eq!(matched.iter().map(|r| r.id).collect::<Vec<_>>(), vec![2], "{column}");
+    }
+    Ok(())
+}
