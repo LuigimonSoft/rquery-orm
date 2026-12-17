@@ -287,7 +287,7 @@ async fn sqlite_dictionary_propagates_invalid_key_mapping() -> anyhow::Result<()
     let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
     conn.execute_batch("INSERT INTO Numbers VALUES (NULL, 'null-key'), (2147483648, 'overflow-key'), ('secret-wrong-type', 'wrong-type');
         INSERT INTO Guids VALUES ('secret-invalid-uuid', 'invalid-uuid');").await?;
-    let repo = GenericRepository::<Number>::new(db.clone());
+    let repo = GenericRepository::<Number>::new(DatabaseRef::Sqlite(conn.clone()));
     for label in ["null-key", "overflow-key", "wrong-type"] {
         let error = repo.Select().Where(condition!(Number::label == label)).ToDictionaryKeyIntAsync().await.unwrap_err();
         let mapping = error.downcast_ref::<SqliteMappingError>().expect("typed key mapping error");
@@ -311,7 +311,7 @@ async fn sqlite_dictionary_text_equality_and_limit_before_duplicate_detection() 
     let db = fixture().await?;
     let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
     conn.execute_batch("INSERT INTO Texts VALUES ('ALPHA', 'upper');").await?;
-    let texts = GenericRepository::<TextKey>::new(db.clone());
+    let texts = GenericRepository::<TextKey>::new(DatabaseRef::Sqlite(conn.clone()));
     let rows = texts.Select().ToDictionaryKeyStringAsync().await?;
     assert_eq!(rows.len(), 3);
     assert_eq!(rows["alpha"].label, "first");
