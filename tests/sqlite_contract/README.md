@@ -541,6 +541,19 @@ directions now verify unchanged rows before deletion. Integrated SQLite
 INSERT/UPDATE/entity DELETE preserves scalar lookup/DELETE/generated-ID
 rejections before and after. No production behavior or CI changes.
 
+## Composite-key lookup through the existing SQLite query builder
+
+RQ-RF-007 / lookup portion of RQ-AC-004. Owner decision: use the existing
+SELECT DSL, not a new composite-key terminal. A synthetic physical
+composite primary key fixture with i32/text parts, bound apostrophe and
+two different partial-key siblings checks exact SQL and parameter order,
+all three exact matches (list cardinality and single result), missing
+full keys sharing either part and binary case mismatch. Scalar lookup
+still rejects composite metadata and all fixture rows remain intact.
+The caller must supply all key parts joined by AND; physical uniqueness
+is the schema's responsibility. No new API, production or server changes;
+coverage of existing behavior, not an artificial RED.
+
 ## Acceptance matrix
 
 | Contract | Required executable coverage |
