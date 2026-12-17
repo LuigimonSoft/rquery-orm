@@ -189,3 +189,144 @@ async fn sqlite_delete_by_key_nonunique_schema_reports_count_after_deletion() ->
     assert_eq!(repo.Select().OrderBy("Id").to_list_async().await?, siblings());
     Ok(())
 }
+
+#[derive(Entity, Debug, PartialEq)]
+#[table(name = "Children", sqlite)]
+struct Child {
+    #[key(name = "Id")]
+    id: i32,
+    #[column(name = "ParentId")]
+    parent_id: i32,
+    #[column(name = "Label")]
+    label: String,
+}
+
+#[tokio::test]
+async fn sqlite_delete_cascade_counts_only_direct_parent_and_preserves_unrelated_rows() -> anyhow::Result<()> {
+    let db = connect_sqlite(":memory:").await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    conn.execute_batch("CREATE TABLE DeleteRecords (Id INTEGER PRIMARY KEY, Label TEXT NOT NULL, Quantity INTEGER NOT NULL);
+        INSERT INTO DeleteRecords VALUES (7, 'First', 3), (17, 'Second', 9), (71, 'Third', 12);
+        CREATE TABLE Children (Id INTEGER PRIMARY KEY, ParentId INTEGER NOT NULL REFERENCES DeleteRecords(Id) ON DELETE CASCADE, Label TEXT NOT NULL);
+        INSERT INTO Children VALUES (1, 7, 'North'), (2, 7, 'South'), (3, 17, 'East'), (4, 71, 'West');").await?;
+    let children = GenericRepository::<Child>::new(DatabaseRef::Sqlite(conn.clone()));
+    let repo = GenericRepository::<Record>::new(db);
+    for _ in 0..2 {
+        repo.delete_by_key_async(SqlParam::I32(7)).await?;
+        assert_eq!(repo.Select().OrderBy("Id").to_list_async().await?, siblings());
+        assert_eq!(children.Select().OrderBy("Id").to_list_async().await?, vec![
+            Child { id: 3, parent_id: 17, label: "East".into() },
+            Child { id: 4, parent_id: 71, label: "West".into() },
+        ]);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_delete_trigger_ignore_returns_success_without_removing_target() -> anyhow::Result<()> {
+    let db = connect_sqlite(":memory:").await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    conn.execute_batch("CREATE TABLE DeleteRecords (Id INTEGER PRIMARY KEY, Label TEXT NOT NULL, Quantity INTEGER NOT NULL);
+        INSERT INTO DeleteRecords VALUES (7, 'First', 3), (17, 'Second', 9), (71, 'Third', 12);
+        CREATE TRIGGER skip_delete BEFORE DELETE ON DeleteRecords WHEN OLD.Id = 7 BEGIN SELECT RAISE(IGNORE); END;").await?;
+    let repo = GenericRepository::<Record>::new(db);
+    for _ in 0..2 {
+        repo.delete_by_key_async(SqlParam::I32(7)).await?;
+        assert_eq!(repo.Select().OrderBy("Id").to_list_async().await?, all_rows());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_delete_uses_sqlite_integer_affinity() -> anyhow::Result<()> {
+    let repo = fixture().await?;
+    repo.delete_by_key_async(SqlParam::Text("7".into())).await?;
+    assert_eq!(repo.Select().OrderBy("Id").to_list_async().await?, siblings());
+    Ok(())
+}
+
+// Manual metadata supplies an embedded quote in the key identifier while
+// keeping the legacy derive's identifier-dependent builders out of scope.
+#[derive(Debug)]
+struct QuotedManual;
+use rquery_orm::{FromRowNamed, Persistable, PlaceholderStyle, TableMeta, KeyMeta, Validatable};
+impl Entity for QuotedManual {
+    fn table() -> &'static TableMeta {
+        static TABLE: TableMeta = TableMeta {
+            name: "Quoted Records",
+            schema: None,
+            columns: &[],
+            keys: &[KeyMeta { column: "Record\" Id", is_identity: false, ignore_in_update: false, ignore_in_insert: false }],
+            relations: &[],
+        };
+        &TABLE
+    }
+}
+impl FromRowNamed for QuotedManual {
+    fn from_row_ms(_: &tiberius::Row) -> anyhow::Result<Self> { anyhow::bail!("not used") }
+    fn from_row_pg(_: &tokio_postgres::Row) -> anyhow::Result<Self> { anyhow::bail!("not used") }
+    fn supports_sqlite() -> bool { true }
+}
+impl Validatable for QuotedManual {
+    fn validate(&self) -> Result<(), Vec<String>> { Err(vec!["not an entity operation".into()]) }
+}
+impl Persistable for QuotedManual {
+    fn build_insert(&self, _: PlaceholderStyle) -> (String, Vec<SqlParam>, bool) { panic!("not used") }
+    fn build_update(&self, _: PlaceholderStyle) -> (String, Vec<SqlParam>) { panic!("not used") }
+    fn build_delete(&self, _: PlaceholderStyle) -> (String, Vec<SqlParam>) { panic!("not used") }
+    fn build_delete_by_key(_: SqlParam, _: PlaceholderStyle) -> (String, Vec<SqlParam>) { panic!("not used") }
+}
+
+#[tokio::test]
+async fn sqlite_delete_uuid_and_quoted_identifiers_without_persistence_hooks() -> anyhow::Result<()> {
+    let db = connect_sqlite(":memory:").await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    conn.execute_batch(r#"CREATE TABLE "Quoted Records" ("Record"" Id" TEXT PRIMARY KEY, Label TEXT NOT NULL) WITHOUT ROWID;
+        INSERT INTO "Quoted Records" VALUES ('12345678-1234-5678-9abc-def012345678', 'Target'),
+        ('00000000-0000-0000-0000-000000000002', 'Sibling');"#).await?;
+    let conn = conn.clone();
+    let repo = GenericRepository::<QuotedManual>::new(db);
+    repo.delete_by_key_async(SqlParam::Uuid(uuid::Uuid::parse_str("12345678-1234-5678-9abc-def012345678")?)).await?;
+    conn.execute_batch(r#"CREATE TEMP TABLE Verified (N INTEGER CHECK (N = 1));
+        INSERT INTO Verified SELECT COUNT(*) FROM "Quoted Records";
+        INSERT INTO Verified SELECT COUNT(*) FROM "Quoted Records"
+        WHERE "Record"" Id" = '00000000-0000-0000-0000-000000000002' AND Label = 'Sibling' AND typeof("Record"" Id") = 'text';"#).await?;
+    Ok(())
+}
+
+#[derive(Entity, Debug)]
+#[table(name = "DeleteRecords", sqlite)]
+struct ExcludedRecord {
+    #[key(name = "Id", ignore_in_insert, ignore_in_update)]
+    id: i32,
+    #[column(name = "Label", ignore_in_delete)]
+    label: String,
+}
+
+#[tokio::test]
+async fn sqlite_delete_by_key_uses_metadata_not_entity_builder_or_exclusions() -> anyhow::Result<()> {
+    let db = connect_sqlite(":memory:").await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    conn.execute_batch("CREATE TABLE DeleteRecords (Id INTEGER PRIMARY KEY, Label TEXT NOT NULL, Quantity INTEGER NOT NULL);
+        INSERT INTO DeleteRecords VALUES (7, 'First', 3), (17, 'Second', 9), (71, 'Third', 12);").await?;
+    let reader = GenericRepository::<Record>::new(DatabaseRef::Sqlite(conn.clone()));
+    let repo = GenericRepository::<ExcludedRecord>::new(db);
+    let error = repo.delete_by_entity_async(&ExcludedRecord { id: 7, label: "First".into() }).await.unwrap_err();
+    assert_eq!(error.to_string(), "SQLite CRUD is not implemented yet");
+    assert_eq!(reader.Select().OrderBy("Id").to_list_async().await?, all_rows());
+    repo.delete_by_key_async(SqlParam::I32(7)).await?;
+    assert_eq!(reader.Select().OrderBy("Id").to_list_async().await?, siblings());
+    Ok(())
+}
+
+#[test]
+fn legacy_delete_by_key_builder_preserves_first_key_and_parameter_style() {
+    for (style, placeholder) in [(PlaceholderStyle::AtP, "@P1"), (PlaceholderStyle::Dollar, "$1")] {
+        let (sql, params) = Record::build_delete_by_key(SqlParam::I32(7), style);
+        assert_eq!(sql, format!("DELETE FROM DeleteRecords WHERE Id = {placeholder}"));
+        assert_eq!(params, vec![SqlParam::I32(7)]);
+        let (sql, params) = CompositeRecord::build_delete_by_key(SqlParam::I32(7), style);
+        assert_eq!(sql, format!("DELETE FROM DeleteRecords WHERE Id = {placeholder}"));
+        assert_eq!(params, vec![SqlParam::I32(7)]);
+    }
+}

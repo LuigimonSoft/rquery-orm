@@ -332,7 +332,17 @@ Zero direct changes is success. More than one direct deletion returns
 AffectedRows after execution; matching rows may already be deleted and
 committed (no rollback guarantee). The nonunique fixture checks both
 matching rows are gone and siblings remain intact. FK cascades and trigger
-effects are outside direct-row counts. No new persistence hook, legacy
+effects are outside direct-row counts. Review fixtures check two cascaded
+children removed with unrelated parents/children intact, repeat deletion,
+and RAISE(IGNORE) success with target retained. UUID canonical binding,
+INTEGER affinity, quoted table/key with embedded quote use normal data;
+physical constant SELECT checks the quoted fixture without extending SELECT.
+Manual opt-in needs no persistence hooks or instance validation; exclusion
+flags do not govern this terminal and delete-by-entity stays unsupported.
+Real server fixtures independently verify simple present/missing/repeated
+DELETE and historical first-component composite deletion, plus both legacy
+placeholder builders. This is not composite SQLite support.
+No new persistence hook, legacy
 builder changes, delete-by-entity, composite/generated keys, transactions
 or migrations. Linux uses existing LCOV instrumentation and Sonar remains
 GREEN-only.

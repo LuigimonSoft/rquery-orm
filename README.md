@@ -168,13 +168,19 @@ entities with exactly one explicit non-identity key and a non-NULL bound
 value. It quotes table and key identifiers and uses a numbered parameter;
 no entity instance or new persistence hook is required. INSERT/UPDATE
 exclusion flags do not govern a key supplied directly to this terminal.
+The column ignore_in_delete flag and legacy entity DELETE builder are not
+consulted. Manual opt-in metadata suffices; no instance validation or
+persistence hook is invoked.
 SQLite affinity and collation determine equality. A missing key or repeat
 delete is a successful no-op. Physical PRIMARY KEY or UNIQUE is required
 to guarantee at most one direct match. Without that precondition,
 AffectedRows is returned after execution if multiple rows were deleted;
 those deletions may already be committed, not rolled back. Foreign key
 actions and triggers may affect other rows or suppress deletion; the
-direct affected-row count does not measure those effects. A dispatched
+direct affected-row count does not measure those effects. ON DELETE CASCADE
+can remove dependent rows, and BEFORE DELETE RAISE(IGNORE) can return
+success with the target still present. Zero direct changes is not proof
+that the key was absent. A dispatched
 write may finish after cancellation. Server behavior is unchanged.
 DELETE by entity, generated/composite keys, transactions and migrations
 remain outside this increment.
