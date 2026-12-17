@@ -203,6 +203,7 @@ impl SqliteConnection {
     /// If SQLite reports a close error, retain the handle so close can be retried.
     /// Once dispatched, closing may finish even if the awaiting task is cancelled.
     pub async fn close(&self) -> Result<()> {
+        self.reject_reentry()?;
         let mut guard = self.inner.clone().lock_owned().await;
         if guard.0.is_none() {
             return Ok(());
@@ -225,6 +226,7 @@ impl SqliteConnection {
     pub(crate) async fn query_rows(
         &self, sql: String, params: Vec<SqlParam>,
     ) -> Result<Vec<OwnedSqliteRow>> {
+        self.reject_reentry()?;
         let guard = self.inner.clone().lock_owned().await;
         let permit = BLOCKING_JOBS.acquire().await.map_err(|_| SqliteQueryError::WorkerUnavailable)?;
         tokio::task::spawn_blocking(move || -> Result<Vec<OwnedSqliteRow>> {
@@ -251,19 +253,13 @@ impl SqliteConnection {
     /// Execute a repository-generated single INSERT on the serialized worker.
     /// Once dispatched, a write may complete even if its caller is cancelled.
     pub(crate) async fn insert_row(&self, sql: String, params: Vec<SqlParam>) -> Result<()> {
+        self.reject_reentry()?;
         let guard = self.inner.clone().lock_owned().await;
         let permit = BLOCKING_JOBS.acquire().await.map_err(|_| SqliteInsertError::WorkerUnavailable)?;
         tokio::task::spawn_blocking(move || -> Result<()> {
             let _permit = permit;
             let connection = guard.0.as_ref().ok_or(SqliteBatchError::Unusable)?;
-            let mut statement = connection.prepare(&sql).map_err(|_| SqliteInsertError::Prepare)?;
-            let values = params.into_iter().map(bind_value).collect::<Vec<_>>();
-            let affected = statement.execute(params_from_iter(values.iter()))
-                .map_err(|_| SqliteInsertError::Execute)?;
-            if affected != 1 {
-                return Err(SqliteInsertError::AffectedRows.into());
-            }
-            Ok(())
+            execute_insert(connection, sql, params)
         }).await.map_err(|_| SqliteInsertError::Worker)?
     }
 
@@ -271,6 +267,7 @@ impl SqliteConnection {
     /// Require an ordinary rowid table whose sole primary key aliases rowid.
     /// RETURNING reports the direct insert, not subsequent AFTER trigger changes.
     pub(crate) async fn insert_returning_id(&self, sql: String, params: Vec<SqlParam>, table: &'static str, key: &'static str, aliases: Vec<&'static str>) -> Result<i64> {
+        self.reject_reentry()?;
         let guard = self.inner.clone().lock_owned().await;
         let permit = BLOCKING_JOBS.acquire().await.map_err(|_| SqliteInsertError::WorkerUnavailable)?;
         tokio::task::spawn_blocking(move || -> Result<i64> {
@@ -318,6 +315,7 @@ impl SqliteConnection {
     /// Execute a repository-generated UPDATE. A dispatched write may finish
     /// after cancellation. The schema must enforce physical key uniqueness.
     pub(crate) async fn update_row(&self, sql: String, params: Vec<SqlParam>) -> Result<()> {
+        self.reject_reentry()?;
         let guard = self.inner.clone().lock_owned().await;
         let permit = BLOCKING_JOBS.acquire().await.map_err(|_| SqliteUpdateError::WorkerUnavailable)?;
         tokio::task::spawn_blocking(move || -> Result<()> {
@@ -338,6 +336,7 @@ impl SqliteConnection {
     /// A dispatched write may finish after cancellation. Physical key
     /// uniqueness is required; the direct-row count is checked after execution.
     pub(crate) async fn delete_row(&self, sql: String, params: Vec<SqlParam>) -> Result<()> {
+        self.reject_reentry()?;
         let guard = self.inner.clone().lock_owned().await;
         let permit = BLOCKING_JOBS.acquire().await.map_err(|_| SqliteDeleteError::WorkerUnavailable)?;
         tokio::task::spawn_blocking(move || -> Result<()> {
@@ -359,6 +358,7 @@ impl SqliteConnection {
     /// this connection. Statements committed before an error are not undone.
     pub async fn execute_batch(&self, sql: &str) -> Result<()> {
         let sql = sql.to_owned();
+        self.reject_reentry()?;
         let mut guard = self.inner.clone().lock_owned().await;
         let permit = BLOCKING_JOBS.acquire().await?;
         tokio::task::spawn_blocking(move || -> Result<()> {
@@ -380,61 +380,16 @@ impl SqliteConnection {
     }
 }
 
-// Draft RED scaffold: the callback and typed facade use the existing repository
-// execution path, which still autocommits each statement. This is deliberately
-// not a transaction implementation and must not ship or merge in this state.
-pub struct SqliteTransaction {
-    connection: Arc<SqliteConnection>,
-}
-
-pub struct SqliteTransactionRepository<'tx, T> {
-    tx: &'tx SqliteTransaction,
-    marker: std::marker::PhantomData<T>,
-}
-
-impl SqliteTransaction {
-    pub fn repository<T>(&self) -> SqliteTransactionRepository<'_, T> {
-        SqliteTransactionRepository {
-            tx: self,
-            marker: std::marker::PhantomData,
-        }
+fn execute_insert(connection: &Connection, sql: String, params: Vec<SqlParam>) -> Result<()> {
+    let mut statement = connection.prepare(&sql).map_err(|_| SqliteInsertError::Prepare)?;
+    let values = params.into_iter().map(bind_value).collect::<Vec<_>>();
+    let affected = statement.execute(params_from_iter(values.iter()))
+        .map_err(|_| SqliteInsertError::Execute)?;
+    if affected != 1 {
+        return Err(SqliteInsertError::AffectedRows.into());
     }
+    Ok(())
 }
 
-impl<T> SqliteTransactionRepository<'_, T>
-where
-    T: crate::mapping::Entity
-        + crate::mapping::FromRowNamed
-        + crate::mapping::Validatable
-        + crate::mapping::Persistable
-        + Send
-        + Sync,
-{
-    pub async fn insert_async(&self, entity: &T) -> Result<()> {
-        use crate::repository::Crud;
-        let repo = crate::GenericRepository::<T>::new(
-            crate::DatabaseRef::Sqlite(self.tx.connection.clone()),
-        );
-        repo.insert_async(entity).await
-    }
-}
-
-impl SqliteConnection {
-    /// Draft RED scaffold only: execute the callback through the current
-    /// repository path, without a native transaction or exclusive scope.
-    pub async fn transaction<R, F>(&self, operation: F) -> Result<R>
-    where
-        R: Send + 'static,
-        F: for<'tx> FnOnce(
-                &'tx SqliteTransaction,
-            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<R>> + Send + 'tx>>
-            + Send,
-    {
-        let tx = SqliteTransaction {
-            connection: Arc::new(Self {
-                inner: self.inner.clone(),
-            }),
-        };
-        operation(&tx).await
-    }
-}
+mod transaction;
+pub use transaction::{SqliteTransaction, SqliteTransactionError, SqliteTransactionRepository};
