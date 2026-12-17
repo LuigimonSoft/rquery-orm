@@ -26,3 +26,7 @@ CREATE TABLE GeneratedLegacy (Id INT PRIMARY KEY, Label TEXT NOT NULL);
 DROP TABLE IF EXISTS CompositeInsertLegacy;
 CREATE TABLE CompositeInsertLegacy (PartA INT NOT NULL, PartB INT NOT NULL, Label TEXT NOT NULL, PRIMARY KEY (PartA,PartB));
 INSERT INTO CompositeInsertLegacy VALUES (17,1,'Seed');
+
+DROP TABLE IF EXISTS CompositeUpdateLegacy;
+CREATE TABLE CompositeUpdateLegacy(PartA INT NOT NULL,PartB INT NOT NULL,Label TEXT NOT NULL,PRIMARY KEY(PartA,PartB));
+INSERT INTO CompositeUpdateLegacy VALUES (7,1,'North'),(7,2,'South'),(17,2,'East');

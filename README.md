@@ -182,7 +182,9 @@ Metadata key names must be ASCII case-insensitively unique.
 ExplicitKeyRequired retains its variant but its Display text now reads
 `SQLite UPDATE requires explicit non-identity keys`. Manual mappings may implement sqlite_update_values; the default
 is unsupported. Column names must be ASCII case-insensitively unique.
-Identifiers are quoted and values bound through numbered parameters.
+Hook order need not match metadata: writable non-key values are bound
+first, then all key parts in metadata order. Identifiers are quoted and
+values bound through numbered parameters.
 UPDATE OR ABORT overrides schema conflict policies. Zero direct changes
 is a successful no-op; identical values also succeed. No upsert is implied.
 A physical PRIMARY KEY or UNIQUE constraint on the complete key is required for

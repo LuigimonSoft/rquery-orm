@@ -489,6 +489,18 @@ and INSERT suites are superseded only for UPDATE; other terminal guards
 remain tested. No production, worker, server, API, CI or count semantics
 changes in RED. No lookup/DELETE, transaction, migration or release.
 
+Review coverage (no observed regression, no artificial RED): three-part
+manual UPDATE with two SET values, quoted names, reordered hook, all
+three single-component-different siblings, guarded keys, missing/NULL
+third part and missing full key. Nonunique full-key matches demonstrate
+AffectedRows after both writes, while partial-key siblings remain intact.
+REPLACE/IGNORE and trigger suppression preserve direct count semantics;
+recovery is tested. Metadata/hook rejection and derive exclusions are
+expanded. INSERT and UPDATE coexist while lookup/DELETE/generated-key
+terminals retain composite rejection. Real PostgreSQL/MSSQL UPDATE
+fixtures verify legacy SQL, parameter order, Result<()>, missing/repeated
+updates and both siblings. No production or CI changes.
+
 ## Acceptance matrix
 
 | Contract | Required executable coverage |
