@@ -54,6 +54,7 @@ pub fn entity(input: TokenStream) -> TokenStream {
     let mut first_key_col = String::new();
     let mut has_identity = false;
     let mut key_trait_impls = Vec::new();
+    let mut dictionary_key_methods = quote! {};
 
     if let Data::Struct(ds) = input.data {
         if let Fields::Named(fields_named) = ds.fields {
@@ -305,12 +306,36 @@ pub fn entity(input: TokenStream) -> TokenStream {
                         if let syn::Type::Path(tp) = &ty {
                             if tp.qself.is_none() {
                                 if tp.path.is_ident("i32") {
+                                    dictionary_key_methods = quote! {
+                                        fn sqlite_dictionary_key_kind() -> Option<::rquery_orm::DictionaryKeyKind> {
+                                            Some(::rquery_orm::DictionaryKeyKind::Int)
+                                        }
+                                        fn sqlite_dictionary_key(&self) -> Option<::rquery_orm::DictionaryKey> {
+                                            Some(::rquery_orm::DictionaryKey::Int(self.#ident))
+                                        }
+                                    };
                                     key_trait_impls.push(quote! { impl ::rquery_orm::mapping::KeyAsInt for #struct_name { fn key(&self) -> i32 { self.#ident } } });
                                 } else if tp.path.is_ident("String") {
+                                    dictionary_key_methods = quote! {
+                                        fn sqlite_dictionary_key_kind() -> Option<::rquery_orm::DictionaryKeyKind> {
+                                            Some(::rquery_orm::DictionaryKeyKind::String)
+                                        }
+                                        fn sqlite_dictionary_key(&self) -> Option<::rquery_orm::DictionaryKey> {
+                                            Some(::rquery_orm::DictionaryKey::String(self.#ident.clone()))
+                                        }
+                                    };
                                     key_trait_impls.push(quote! { impl ::rquery_orm::mapping::KeyAsString for #struct_name { fn key(&self) -> String { self.#ident.clone() } } });
                                 } else {
                                     let last = tp.path.segments.last().unwrap().ident.to_string();
                                     if last == "Uuid" {
+                                        dictionary_key_methods = quote! {
+                                            fn sqlite_dictionary_key_kind() -> Option<::rquery_orm::DictionaryKeyKind> {
+                                                Some(::rquery_orm::DictionaryKeyKind::Guid)
+                                            }
+                                            fn sqlite_dictionary_key(&self) -> Option<::rquery_orm::DictionaryKey> {
+                                                Some(::rquery_orm::DictionaryKey::Guid(self.#ident))
+                                            }
+                                        };
                                         key_trait_impls.push(quote! { impl ::rquery_orm::mapping::KeyAsGuid for #struct_name { fn key(&self) -> uuid::Uuid { self.#ident } } });
                                     }
                                 }
@@ -533,6 +558,8 @@ pub fn entity(input: TokenStream) -> TokenStream {
             fn supports_sqlite() -> bool {
                 true
             }
+
+            #dictionary_key_methods
         }
     } else {
         quote! {}

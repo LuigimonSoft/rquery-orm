@@ -109,7 +109,7 @@ materializes the result set in memory. Opt-in Entity derives override a new
 default FromRowNamed SQLite hook; server-only implementations remain valid.
 SQLite execution requires the matching dialect and an attached database.
 Only read-only statements are accepted; query driver errors are redacted.
-Dictionary terminals, key lookup contracts, CRUD, transactions
+Key lookup contracts, CRUD, transactions
 and migration remain separate increments. Linux coverage includes this
 target on GREEN; SonarQube is skipped if any matrix test fails.
 
@@ -171,27 +171,28 @@ PartialEntityKey; the standalone key-only mapper retains its previous contract.
 DualQueryError carries new validation variants; QueryBuildError and
 SqliteQueryError retain their pre-PR variants. All validations apply with Top(0).
 Self joins with table aliases are not introduced in this increment.
-Dictionary terminals, CRUD and key operations remain out of scope.
+CRUD and key operations remain out of scope.
 
-## Dictionary terminals milestone (RED)
+## Dictionary terminals milestone
 
 The existing Query<T> terminals ToDictionaryKeyIntAsync,
-ToDictionaryKeyGuidAsync and ToDictionaryKeyStringAsync currently panic
-with an unimplemented execution stub on all engines. This increment
-proposes implementing SQLite only, preserving existing signatures and
-server behavior; no new trait bounds on those methods are proposed.
+ToDictionaryKeyGuidAsync and ToDictionaryKeyStringAsync now execute on SQLite only, preserving existing signatures and the
+unimplemented server behavior; no new trait bounds are imposed.
 The functional target it_sqlite_dictionary uses actual in-memory SQLite
 and trusted fixture DDL/DML. It checks typed keys, filtered/limited results,
 bound text, empty results, duplicate keys (including duplicate decoded UUIDs),
-mapping failures, and negative limits. Proposed semantics: reject duplicate
+mapping failures, and negative limits. Semantics: reject duplicate
 keys instead of overwriting, without exposing key values in errors; require
 exactly one key of the terminal's requested Rust type, even for Top(0).
 Reject composite keys rather than silently using their first component.
-New dictionary-specific errors should not extend existing public enums.
-The existing key traits are not changed by this contract; any additive
-mapping mechanism must preserve existing callers. Dictionary key extraction
+DictionaryError is additive; existing public enums are unchanged.
+The derive emits default-compatible FromRowNamed hooks for key kind and
+extraction from mapped entities, using the existing first-key type recognition.
+Manual implementations may opt in to these hooks. Key count is checked before
+extraction, so composite metadata is never reduced to its first component.
+HashMap iteration order is unspecified. Dictionary key extraction
 is not CRUD or key lookup. Those, transactions and releases remain separate.
-All nine tests are expected to reach the existing unimplemented panic in RED.
+RED run 50013230972 confirmed all nine tests failed at the unimplemented stub.
 CI runs this target on all three OS; Linux includes it in existing LCOV and
 Sonar remains GREEN-only.
 

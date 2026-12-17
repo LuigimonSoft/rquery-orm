@@ -1,5 +1,5 @@
 use rquery_orm::{col, condition, connect_sqlite, DatabaseRef, Entity, GenericRepository,
-    JoinType, QueryExecutor, QueryBuildError, SqliteMappingError, SqlParam, Expr};
+    JoinType, QueryExecutor, DictionaryError, QueryBuildError, SqliteMappingError, SqlParam, Expr};
 
 #[derive(Entity, Debug, PartialEq)]
 #[table(name = "Numbers", sqlite)]
@@ -116,7 +116,7 @@ async fn sqlite_dictionary_rejects_duplicate_keys_from_join() -> anyhow::Result<
     let error = repo.Select().Join(JoinType::Inner, "Copies C", col!("Numbers.Id").eq(col!("C.NumberId")))
         .ToDictionaryKeyIntAsync().await.unwrap_err();
     // Proposed contract: never silently overwrite a row or expose its key.
-    assert!(error.to_string().to_lowercase().contains("duplicate"), "{error}");
+    assert!(matches!(error.downcast_ref::<DictionaryError>(), Some(DictionaryError::DuplicateKey)), "{error}");
     Ok(())
 }
 
@@ -127,7 +127,7 @@ async fn sqlite_dictionary_rejects_duplicate_decoded_uuid_keys() -> anyhow::Resu
     conn.execute_batch("INSERT INTO Guids VALUES ('12345678-1234-5678-9ABC-DEF012345678', 'alternate');").await?;
     let repo = GenericRepository::<GuidKey>::new(db);
     let error = repo.Select().ToDictionaryKeyGuidAsync().await.unwrap_err();
-    assert!(error.to_string().to_lowercase().contains("duplicate"), "{error}");
+    assert!(matches!(error.downcast_ref::<DictionaryError>(), Some(DictionaryError::DuplicateKey)), "{error}");
     assert!(!error.to_string().to_lowercase().contains("12345678"), "{error}");
     Ok(())
 }
@@ -136,7 +136,7 @@ async fn sqlite_dictionary_rejects_duplicate_decoded_uuid_keys() -> anyhow::Resu
 async fn sqlite_dictionary_rejects_wrong_key_type_even_when_empty() -> anyhow::Result<()> {
     let repo = GenericRepository::<TextKey>::new(fixture().await?);
     let error = repo.Select().Top(0).ToDictionaryKeyIntAsync().await.unwrap_err();
-    assert!(error.to_string().to_lowercase().contains("key"), "{error}");
+    assert!(matches!(error.downcast_ref::<DictionaryError>(), Some(DictionaryError::KeyType)), "{error}");
     Ok(())
 }
 
@@ -144,10 +144,10 @@ async fn sqlite_dictionary_rejects_wrong_key_type_even_when_empty() -> anyhow::R
 async fn sqlite_dictionary_rejects_keyless_and_composite_even_when_empty() -> anyhow::Result<()> {
     let repo = GenericRepository::<Keyless>::new(fixture().await?);
     let error = repo.Select().Top(0).ToDictionaryKeyStringAsync().await.unwrap_err();
-    assert!(error.to_string().to_lowercase().contains("key"), "{error}");
+    assert!(matches!(error.downcast_ref::<DictionaryError>(), Some(DictionaryError::KeyCount)), "{error}");
     let repo = GenericRepository::<Pair>::new(fixture().await?);
     let error = repo.Select().Top(0).ToDictionaryKeyIntAsync().await.unwrap_err();
-    assert!(error.to_string().to_lowercase().contains("key"), "{error}");
+    assert!(matches!(error.downcast_ref::<DictionaryError>(), Some(DictionaryError::KeyCount)), "{error}");
     Ok(())
 }
 

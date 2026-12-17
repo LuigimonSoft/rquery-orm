@@ -88,6 +88,18 @@ The optional terminal requires right-side key metadata. Negative limits,
 RIGHT/FULL JOIN and missing joins are rejected for SQLite. Existing server
 SQL and required-pair signatures are unchanged.
 
+### SQLite dictionary terminals
+
+For SQLite opt-in entities with exactly one supported key, use
+`ToDictionaryKeyIntAsync()`, `ToDictionaryKeyGuidAsync()` or
+`ToDictionaryKeyStringAsync()` to return a HashMap keyed by the decoded
+entity's i32, UUID or String key. Filters and limits apply before collection.
+HashMap iteration order is unspecified. Duplicate decoded keys return a
+redacted DictionaryError instead of overwriting; composite, keyless and
+incompatible key kinds are rejected even with Top(0). Existing server
+dictionary terminals remain unimplemented. Manual SQLite entity mappings
+can opt in by implementing the default dictionary hooks on FromRowNamed.
+
 ## Building queries
 All queries start from a `GenericRepository` tied to an entity. Chaining methods configures the SQL without executing it until an async terminal call:
 ```rust

@@ -48,6 +48,23 @@ pub trait Entity {
     fn table() -> &'static TableMeta;
 }
 
+/// Supported dictionary key kinds for SQLite named entities.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DictionaryKeyKind {
+    Int,
+    Guid,
+    String,
+}
+
+/// A decoded key from an entity, not an SQL parameter.
+#[non_exhaustive]
+pub enum DictionaryKey {
+    Int(i32),
+    Guid(uuid::Uuid),
+    String(String),
+}
+
 pub trait FromRowNamed: Sized {
     fn from_row_ms(row: &tiberius::Row) -> anyhow::Result<Self>;
     fn from_row_pg(row: &tokio_postgres::Row) -> anyhow::Result<Self>;
@@ -60,6 +77,17 @@ pub trait FromRowNamed: Sized {
     /// Whether this implementation provides SQLite row mapping.
     fn supports_sqlite() -> bool {
         false
+    }
+
+    /// Opt-in metadata for the dictionary terminal. Unsupported key types
+    /// and existing manual implementations return None by default.
+    fn sqlite_dictionary_key_kind() -> Option<DictionaryKeyKind> {
+        None
+    }
+
+    /// Extract the key from the mapped entity.
+    fn sqlite_dictionary_key(&self) -> Option<DictionaryKey> {
+        None
     }
 }
 

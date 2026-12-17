@@ -30,7 +30,10 @@
 - SQLite DualQuery with prefixed mapping and an additive optional-right LEFT
   JOIN terminal, preserving required-pair and legacy SQL APIs.
 
+- SQLite dictionary terminals for single i32, UUID and String keys, with
+  typed validation and duplicate-key rejection.
+
 ### Limitations
 
-- SQLite dictionary terminals, CRUD and explicit transaction APIs
+- SQLite CRUD and explicit transaction APIs
   are not yet supported. This is an incremental development milestone.
