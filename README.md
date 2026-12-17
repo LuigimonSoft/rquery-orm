@@ -142,8 +142,9 @@ the default remains unsupported. Hook column names must be unique using
 ASCII case-insensitive comparison; duplicates return DuplicateColumn before
 SQL is constructed. The same rejection applies to duplicate KeyMeta names.
 The hook order need not match metadata order; each name travels with its
-bound value. Composite INSERT does not enable composite key lookup, UPDATE,
-DELETE by key/entity or generated-key INSERT. ExplicitKeyRequired retains
+bound value. Composite lookup, scalar DELETE by key and generated-key
+INSERT remain unsupported; composite UPDATE and DELETE by entity have
+separate contracts below. ExplicitKeyRequired retains
 its enum variant but its Display text changed to `SQLite INSERT requires
 explicit non-identity keys` (formerly required exactly one).
 
@@ -194,7 +195,7 @@ All directly matching rows may already be changed and committed; unrelated
 rows are not selected by the predicate. A BEFORE UPDATE RAISE(IGNORE)
 can suppress the update and return zero direct changes, also success.
 Triggers may affect other rows; direct counts do not measure trigger effects. Dispatched writes may finish after cancellation.
-Server update paths are unchanged. Composite lookup and DELETE, generated-key
+Server update paths are unchanged. Composite lookup and scalar DELETE by key, generated-key
 UPDATE, transactions and migrations remain outside this increment.
 
 ### SQLite explicit-key DELETE by key
@@ -241,8 +242,30 @@ delete_by_key_async remains available. Non-key fields and instance
 validation are not consulted, consistent with legacy entity deletion.
 The terminal delegates to DELETE by key and inherits its equality,
 missing-row, physical uniqueness, trigger, FK, cancellation and
-affected-row semantics. Other entity key types, generated/composite
-keys, transactions and migrations remain out of scope.
+affected-row semantics. The simple-key contract is unchanged.
+
+For explicit composite keys, the same entity terminal reads all named
+key parts from the existing sqlite_update_values hook (no new hook).
+All metadata key names must be unique ASCII case-insensitively, with no
+identity or ignore_in_update keys; each part needs exactly one non-NULL
+bound value. Hook order is immaterial. The complete hook is invoked and may
+read/convert non-key fields, but the predicate ignores non-key entries,
+even NULL or duplicate non-key names (unlike UPDATE). A key-only hook is
+sufficient for DELETE. No instance validation or legacy SQL builder is
+called. INSERT-only key exclusion is allowed; a key omitted by the hook
+(e.g. derive ignore) is rejected. Composite key values may use any non-NULL
+SqlParam supported by SQLite binding, unlike the single-key extraction
+limited to i32/String/UUID. Manual mappings must associate truthful key
+values with metadata; the repository cannot verify their semantic identity.
+Missing hook returns MappingNotEnabled; missing, NULL or duplicate key
+values return MissingKeyValue; ambiguous or ineligible metadata returns
+ExplicitKeyRequired. Its historical Display text is retained for scalar
+DELETE compatibility. The composite predicate joins every quoted key
+column with AND; the same DELETE worker provides zero-match success and
+AffectedRows after multiple direct matches (not rollback). Physical
+complete-key uniqueness is a schema precondition. Composite lookup and
+scalar DELETE by key remain unsupported. Generated keys, transactions
+and migrations remain outside this increment.
 
 ## Building queries
 All queries start from a `GenericRepository` tied to an entity. Chaining methods configures the SQL without executing it until an async terminal call:

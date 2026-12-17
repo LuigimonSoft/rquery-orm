@@ -153,9 +153,14 @@ pub trait Persistable {
     }
 
     /// SQLite opt-in UPDATE values: all explicit non-NULL key parts and
-    /// writable non-key columns only. Names must be ASCII case-insensitively
-    /// unique. The repository separates every key part from SET; the schema
-    /// must enforce physical complete-key uniqueness. Legacy implementations need no hook.
+    /// writable non-key columns only. For UPDATE, names must be ASCII
+    /// case-insensitively unique. The repository separates every key part from SET; the schema
+    /// must enforce physical complete-key uniqueness. Composite SQLite entity DELETE
+    /// also invokes this complete hook, which may read/convert non-key fields.
+    /// DELETE ignores non-key entries (including duplicate names), accepts
+    /// a key-only result, and requires exactly one non-NULL bound value per
+    /// metadata key part. Manual mappings must supply the corresponding values.
+    /// Single-key DELETE and legacy implementations need no hook.
     fn sqlite_update_values(&self) -> Option<Vec<(&'static str, SqlParam)>> {
         None
     }

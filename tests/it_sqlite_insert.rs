@@ -801,7 +801,7 @@ async fn sqlite_insert_three_parts_preserves_manual_hook_association() -> anyhow
 }
 
 #[tokio::test]
-async fn sqlite_insert_composite_does_not_enable_lookup_delete_or_generated_key() -> anyhow::Result<()> {
+async fn sqlite_insert_composite_does_not_enable_scalar_lookup_delete_or_generated_key() -> anyhow::Result<()> {
     let repo = GenericRepository::<CompositeRecord>::new(composite_fixture().await?);
     repo.insert_async(&composite(7,"A","North")).await?;
     repo.insert_async(&composite(7,"B","South")).await?;
@@ -810,9 +810,6 @@ async fn sqlite_insert_composite_does_not_enable_lookup_delete_or_generated_key(
     assert_eq!(error.to_string(),"SQLite key lookup requires exactly one primary key");
     assert_eq!(repo.Select().OrderBy("PartA, PartB").to_list_async().await?,vec![composite(7,"A","North"),composite(7,"B","South")]);
     let error = repo.delete_by_key_async(SqlParam::I32(7)).await.unwrap_err();
-    assert!(matches!(error.downcast_ref::<rquery_orm::SqliteDeleteError>(),Some(rquery_orm::SqliteDeleteError::ExplicitKeyRequired)));
-    assert_eq!(repo.Select().OrderBy("PartA, PartB").to_list_async().await?,vec![composite(7,"A","North"),composite(7,"B","South")]);
-    let error = repo.delete_by_entity_async(&changed).await.unwrap_err();
     assert!(matches!(error.downcast_ref::<rquery_orm::SqliteDeleteError>(),Some(rquery_orm::SqliteDeleteError::ExplicitKeyRequired)));
     assert_eq!(repo.Select().OrderBy("PartA, PartB").to_list_async().await?,vec![composite(7,"A","North"),composite(7,"B","South")]);
     let error = repo.insert_returning_id_async(&changed).await.unwrap_err();
