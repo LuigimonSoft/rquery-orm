@@ -206,6 +206,37 @@ RED run 50013230972 confirmed all nine tests failed at the unimplemented stub.
 CI runs this target on all three OS; Linux includes it in existing LCOV and
 Sonar remains GREEN-only.
 
+## Explicit-key INSERT milestone
+
+The existing Crud::insert_async(&entity) -> anyhow::Result<()> is the
+only operation under test here. SQLite opt-in Record has one explicit
+i32 key and ordinary text, i64, bool, datetime and nullable text fields.
+The WITHOUT ROWID fixture requires the provided key, not an auto-generated
+identity. Tests cover round-trip values (including apostrophe and Unicode),
+file persistence after explicit close/reopen, and duplicate-key rejection
+without overwriting the original row. Trusted constant SQL creates only
+the fixture; all tested writes use the repository. Existing SELECT
+terminals verify results; no key lookup API is introduced. The tests verify
+value round trips, not the internal binding implementation by inspection.
+RED run 50023983984 confirmed all three failures at the SQLite CRUD guard.
+GREEN adds an opt-in Persistable values hook, quoted identifiers, numbered
+binding and INSERT OR ABORT on the existing serialized worker. Exactly one
+explicit non-identity key with a non-NULL value is required. Duplicate
+conflicts are errors even under schema REPLACE or IGNORE policies, provided
+physical PRIMARY KEY/UNIQUE enforces key uniqueness. Metadata alone does not
+prevent duplicates. Triggers are outside the no-overwrite guarantee; direct
+affected-row count excludes trigger side effects, so a count error does not
+assert their absence. No dependencies,
+server behavior, generated keys, update/delete, transactions or migrations
+are changed. A dispatched write can finish after cancellation.
+Review RED 50027363658 confirmed duplicate hook columns were accepted.
+GREEN rejects ASCII case-insensitive duplicate names before SQL construction,
+including repeated non-key names. Review contracts also cover manual missing/
+NULL keys, validation, composite/ignored keys, default hooks, legacy SQL,
+physical uniqueness, CHECK/NOT NULL/FK and RAISE(IGNORE), UUID/Decimal/BLOB,
+quoted names and physical defaults for excluded columns.
+Linux uses the existing instrumented test path and Sonar remains GREEN-only.
+
 ## Acceptance matrix
 
 | Contract | Required executable coverage |

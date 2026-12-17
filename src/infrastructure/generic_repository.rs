@@ -79,6 +79,41 @@ where
 {
     async fn insert_async(&self, entity: &T) -> Result<()> {
         entity.validate().map_err(|e| anyhow!(e.join(", ")))?;
+        if let DatabaseRef::Sqlite(conn) = self.db.as_ref() {
+            use crate::SqliteInsertError;
+            if !T::supports_sqlite() {
+                return Err(SqliteInsertError::MappingNotEnabled.into());
+            }
+            let table = T::table();
+            let [key] = table.keys else {
+                return Err(SqliteInsertError::ExplicitKeyRequired.into());
+            };
+            if key.is_identity || key.ignore_in_insert {
+                return Err(SqliteInsertError::ExplicitKeyRequired.into());
+            }
+            let values = entity.sqlite_insert_values().ok_or(SqliteInsertError::MappingNotEnabled)?;
+            let mut names = std::collections::HashSet::with_capacity(values.len());
+            for (name, _) in &values {
+                if !names.insert(name.to_ascii_lowercase()) {
+                    return Err(SqliteInsertError::DuplicateColumn.into());
+                }
+            }
+            if !values.iter().any(|(column, value)| column.eq_ignore_ascii_case(key.column) && !matches!(value, SqlParam::Null)) {
+                return Err(SqliteInsertError::MissingKeyValue.into());
+            }
+            // SQLite identifiers are not parameters. Quote each metadata name
+            // separately; values always travel through numbered placeholders.
+            let quote = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
+            let columns = values.iter().map(|(name, _)| quote(name)).collect::<Vec<_>>();
+            let placeholders = (1..=values.len()).map(|index| format!("?{index}")).collect::<Vec<_>>();
+            // Override table-level REPLACE/IGNORE conflict policies: this
+            // terminal does not replace rows on constraint conflicts. Physical
+            // uniqueness and trigger effects are the schema's responsibility.
+            let sql = format!("INSERT OR ABORT INTO {} ({}) VALUES ({})",
+                quote(table.name), columns.join(", "), placeholders.join(", "));
+            let params = values.into_iter().map(|(_, value)| value).collect();
+            return conn.insert_row(sql, params).await;
+        }
         let style = match self.db.as_ref().kind() {
             DbKind::Mssql => PlaceholderStyle::AtP,
             DbKind::Postgres => PlaceholderStyle::Dollar,
