@@ -248,8 +248,15 @@ For explicit composite keys, the same entity terminal reads all named
 key parts from the existing sqlite_update_values hook (no new hook).
 All metadata key names must be unique ASCII case-insensitively, with no
 identity or ignore_in_update keys; each part needs exactly one non-NULL
-bound value. Hook order is immaterial; non-key values are ignored, even
-NULL, and no instance validation or legacy SQL builder is called.
+bound value. Hook order is immaterial. The complete hook is invoked and may
+read/convert non-key fields, but the predicate ignores non-key entries,
+even NULL or duplicate non-key names (unlike UPDATE). A key-only hook is
+sufficient for DELETE. No instance validation or legacy SQL builder is
+called. INSERT-only key exclusion is allowed; a key omitted by the hook
+(e.g. derive ignore) is rejected. Composite key values may use any non-NULL
+SqlParam supported by SQLite binding, unlike the single-key extraction
+limited to i32/String/UUID. Manual mappings must associate truthful key
+values with metadata; the repository cannot verify their semantic identity.
 Missing hook returns MappingNotEnabled; missing, NULL or duplicate key
 values return MissingKeyValue; ambiguous or ineligible metadata returns
 ExplicitKeyRequired. Its historical Display text is retained for scalar

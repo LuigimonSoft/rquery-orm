@@ -506,10 +506,10 @@ updates and both siblings. No production or CI changes.
 RQ-RF-007 / DELETE portion of RQ-AC-004. The existing
 Crud::delete_by_entity_async(&T) -> Result<()> receives the complete entity.
 The existing sqlite_update_values hook already supplies all eligible explicit
-key parts by name; a future SQLite-only composite branch can extract only
+key parts by name; the SQLite-only composite branch extracts only
 those parts, without calling legacy SQL builders or introducing a public
 hook. Single-key DELETE continues to use its dictionary extraction contract.
-The current helper rejects multiple KeyMeta entries before extraction.
+The historical helper rejected multiple KeyMeta entries before extraction.
 One functional fixture with a physical two-part primary key and three rows
 checks that only the full-key target is deleted, despite stale non-key input.
 Each remaining row shares a different key part with the target. Repeated
@@ -526,6 +526,20 @@ simple-key extraction, scalar guards, error Display and worker unchanged. Obsole
 rejection assertions in INSERT, UPDATE and entity DELETE suites are removed;
 scalar DELETE and lookup guards remain. No production, API, server, worker,
 CI or count changes in RED. No scalar composite API or release.
+
+Review coverage: three-part manual i32/UUID/i64 predicate with quoted
+identifiers (including embedded quotes), reordered key-only hook and all
+three partial-key siblings, missing/NULL/duplicate third part and no-op.
+Nonunique full-key matches return AffectedRows after both deletions;
+restrictive FK, trigger IGNORE, Prepare and Unusable retain worker
+semantics. Duplicate non-key entries are ignored by DELETE, unlike UPDATE.
+The full hook can read non-key fields; no claim is made that extraction
+never accesses them. Manual value truthfulness is not verified. Exact
+duplicate metadata and derive key/non-key exclusions are covered. Existing
+real server fixture already had both partial-key siblings; both missing
+directions now verify unchanged rows before deletion. Integrated SQLite
+INSERT/UPDATE/entity DELETE preserves scalar lookup/DELETE/generated-ID
+rejections before and after. No production behavior or CI changes.
 
 ## Acceptance matrix
 

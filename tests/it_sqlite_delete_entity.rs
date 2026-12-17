@@ -435,6 +435,8 @@ impl<const MODE: u8> Persistable for CompositeDeleteManual<MODE> {
             3 => values[0].1 = SqlParam::Null,
             4 => values[2].1 = SqlParam::Null,
             5 => values.push(("PartB",SqlParam::Text("A".into()))),
+            8 => values.push(("LABEL",SqlParam::Text("ignored duplicate".into()))),
+            9 => { values.remove(1); },
             _ => {}
         }
         Some(values)
@@ -489,11 +491,12 @@ impl<const MODE: u8> Entity for CompositeDeleteMetadata<MODE> {
             rquery_orm::TableMeta {name:"CompositeEntityDeleteRecords",schema:None,columns:&[],relations:&[],keys}
         }
         static DUP: rquery_orm::TableMeta = table(&[key("PartA",false,false),key("parta",false,false)]);
+        static EXACT: rquery_orm::TableMeta = table(&[key("PartA",false,false),key("PartA",false,false)]);
         static ID: rquery_orm::TableMeta = table(&[key("PartA",false,false),key("PartB",true,false)]);
         static EX: rquery_orm::TableMeta = table(&[key("PartA",true,false),key("PartB",false,false)]);
         static IGNORE: rquery_orm::TableMeta = table(&[key("PartA",false,true),key("PartB",false,false)]);
         static IGNORE_LAST: rquery_orm::TableMeta = table(&[key("PartA",false,false),key("PartB",false,true)]);
-        match MODE {0=>&DUP,1=>&ID,2=>&EX,3=>&IGNORE,_=>&IGNORE_LAST}
+        match MODE {0=>&DUP,1=>&ID,2=>&EX,3=>&IGNORE,4=>&IGNORE_LAST,_=>&EXACT}
     }
 }
 impl<const MODE: u8> FromRowNamed for CompositeDeleteMetadata<MODE> {
@@ -520,9 +523,208 @@ async fn sqlite_delete_entity_composite_rejects_ambiguous_or_ineligible_metadata
         ($mode:literal) => {{
             let error = GenericRepository::<CompositeDeleteMetadata<$mode>>::new(DatabaseRef::Sqlite(conn.clone())).delete_by_entity_async(&CompositeDeleteMetadata::<$mode>).await.unwrap_err();
             assert!(matches!(error.downcast_ref::<SqliteDeleteError>(),Some(SqliteDeleteError::ExplicitKeyRequired)));
+            assert_eq!(error.to_string(),"SQLite DELETE requires exactly one explicit non-identity key");
             assert_eq!(reader.Select().OrderBy("PartA, PartB").to_list_async().await?,vec![composite_row(7,"A","North"),composite_row(7,"B","South"),composite_row(17,"B","East")]);
         }}
     }
-    reject!(0);reject!(1);reject!(2);reject!(3);reject!(4);
+    reject!(0);reject!(1);reject!(2);reject!(3);reject!(4);reject!(5);
+    Ok(())
+}
+
+#[derive(Debug)]
+struct TripleDelete { mode: u8, last: SqlParam }
+impl Entity for TripleDelete {
+    fn table() -> &'static rquery_orm::TableMeta {
+        static META: rquery_orm::TableMeta = rquery_orm::TableMeta {
+            name:"Triple Deletes",schema:None,columns:&[],relations:&[],
+            keys:&[
+                rquery_orm::KeyMeta {column:"Part A",is_identity:false,ignore_in_update:false,ignore_in_insert:false},
+                rquery_orm::KeyMeta {column:"Part B",is_identity:false,ignore_in_update:false,ignore_in_insert:false},
+                rquery_orm::KeyMeta {column:"Part \"C\"",is_identity:false,ignore_in_update:false,ignore_in_insert:false},
+            ],
+        };
+        &META
+    }
+}
+impl FromRowNamed for TripleDelete {
+    fn from_row_ms(_: &tiberius::Row) -> anyhow::Result<Self> { panic!("not used") }
+    fn from_row_pg(_: &tokio_postgres::Row) -> anyhow::Result<Self> { panic!("not used") }
+    fn supports_sqlite() -> bool { true }
+}
+impl Validatable for TripleDelete {
+    fn validate(&self) -> Result<(), Vec<String>> { panic!("not used") }
+}
+impl Persistable for TripleDelete {
+    fn sqlite_update_values(&self) -> Option<Vec<(&'static str, SqlParam)>> {
+        let mut values = vec![("Part B",SqlParam::Uuid(uuid::Uuid::parse_str("12345678-1234-5678-9abc-def012345678").unwrap())),("Part A",SqlParam::I32(7))];
+        if self.mode != 1 { values.insert(0,("Part \"C\"",self.last.clone())); }
+        if self.mode == 2 { values.push(("PART \"C\"",SqlParam::I64(9000000002))); }
+        Some(values)
+    }
+    fn build_insert(&self, _: PlaceholderStyle) -> (String, Vec<SqlParam>, bool) { panic!("not used") }
+    fn build_update(&self, _: PlaceholderStyle) -> (String, Vec<SqlParam>) { panic!("not used") }
+    fn build_delete(&self, _: PlaceholderStyle) -> (String, Vec<SqlParam>) { panic!("not used") }
+    fn build_delete_by_key(_: SqlParam, _: PlaceholderStyle) -> (String, Vec<SqlParam>) { panic!("not used") }
+}
+#[tokio::test]
+async fn sqlite_delete_entity_three_parts_preserve_physical_siblings() -> anyhow::Result<()> {
+    let db = connect_sqlite(":memory:").await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    conn.execute_batch(r#"CREATE TABLE "Triple Deletes" ("Part A" INTEGER NOT NULL,"Part B" TEXT NOT NULL,"Part ""C""" INTEGER NOT NULL,Label TEXT NOT NULL,PRIMARY KEY("Part A","Part B","Part ""C""")) WITHOUT ROWID;
+        INSERT INTO "Triple Deletes" VALUES (7,'12345678-1234-5678-9abc-def012345678',9000000001,'Target'),(17,'12345678-1234-5678-9abc-def012345678',9000000001,'A sibling'),(7,'00000000-0000-0000-0000-000000000002',9000000001,'B sibling'),(7,'12345678-1234-5678-9abc-def012345678',9000000002,'C sibling');
+        CREATE TEMP TABLE Verified(N INTEGER CHECK(N=1));"#).await?;
+    let conn = conn.clone();
+    let repo = GenericRepository::<TripleDelete>::new(db);
+    let siblings = r#"INSERT INTO Verified SELECT COUNT(*) FROM "Triple Deletes" WHERE "Part A"=17 AND "Part B"='12345678-1234-5678-9abc-def012345678' AND "Part ""C"""=9000000001 AND Label='A sibling';
+        INSERT INTO Verified SELECT COUNT(*) FROM "Triple Deletes" WHERE "Part A"=7 AND "Part B"='00000000-0000-0000-0000-000000000002' AND "Part ""C"""=9000000001 AND Label='B sibling';
+        INSERT INTO Verified SELECT COUNT(*) FROM "Triple Deletes" WHERE "Part A"=7 AND "Part B"='12345678-1234-5678-9abc-def012345678' AND "Part ""C"""=9000000002 AND Label='C sibling';"#;
+    let before = r#"INSERT INTO Verified SELECT COUNT(*) FROM "Triple Deletes" WHERE "Part A"=7 AND "Part B"='12345678-1234-5678-9abc-def012345678' AND "Part ""C"""=9000000001 AND Label='Target' AND typeof("Part A")='integer' AND typeof("Part B")='text' AND typeof("Part ""C""")='integer';
+        INSERT INTO Verified SELECT COUNT(*) FROM (SELECT COUNT(*) AS N FROM "Triple Deletes" HAVING N=4);"#;
+    for input in [TripleDelete{mode:1,last:SqlParam::I64(9000000001)},TripleDelete{mode:0,last:SqlParam::Null},TripleDelete{mode:2,last:SqlParam::I64(9000000001)}] {
+        let error = repo.delete_by_entity_async(&input).await.unwrap_err();
+        assert!(matches!(error.downcast_ref::<SqliteDeleteError>(),Some(SqliteDeleteError::MissingKeyValue)));
+        assert_eq!(error.to_string(),"SQLite DELETE requires a non-NULL bound key");
+        conn.execute_batch(siblings).await?;
+        conn.execute_batch(before).await?;
+    }
+    repo.delete_by_entity_async(&TripleDelete{mode:0,last:SqlParam::I64(9000000099)}).await?;
+    conn.execute_batch(siblings).await?;
+    conn.execute_batch(before).await?;
+    for _ in 0..2 {
+        repo.delete_by_entity_async(&TripleDelete{mode:0,last:SqlParam::I64(9000000001)}).await?;
+        conn.execute_batch(siblings).await?;
+        conn.execute_batch(r#"INSERT INTO Verified SELECT COUNT(*) FROM (SELECT COUNT(*) AS N FROM "Triple Deletes" HAVING N=3);"#).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_delete_entity_composite_nonunique_count_after_delete() -> anyhow::Result<()> {
+    let db = connect_sqlite(":memory:").await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    conn.execute_batch("CREATE TABLE CompositeEntityDeleteRecords(PartA INTEGER,PartB TEXT,Label TEXT); INSERT INTO CompositeEntityDeleteRecords VALUES (7,'A','North'),(7,'B','South'),(7,'B','Duplicate'),(17,'B','East');").await?;
+    let repo = GenericRepository::<CompositeDeleteRecord>::new(db);
+    let error = repo.delete_by_entity_async(&composite_row(7,"B","stale")).await.unwrap_err();
+    assert!(matches!(error.downcast_ref::<SqliteDeleteError>(),Some(SqliteDeleteError::AffectedRows)));
+    assert_eq!(error.to_string(),"SQLite DELETE affected more than one row");
+    assert_eq!(repo.Select().OrderBy("PartA, PartB").to_list_async().await?,vec![composite_row(7,"A","North"),composite_row(17,"B","East")]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_delete_entity_composite_fk_trigger_prepare_and_closed() -> anyhow::Result<()> {
+    let db = connect_sqlite(":memory:").await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    let conn = conn.clone();
+    let repo = GenericRepository::<CompositeDeleteRecord>::new(db);
+    let target = composite_row(7,"B","stale");
+    let error = repo.delete_by_entity_async(&target).await.unwrap_err();
+    assert!(matches!(error.downcast_ref::<SqliteDeleteError>(),Some(SqliteDeleteError::Prepare)));
+    assert_eq!(error.to_string(),"SQLite DELETE preparation failed");
+    conn.execute_batch("CREATE TABLE CompositeEntityDeleteRecords(PartA INTEGER NOT NULL,PartB TEXT NOT NULL,Label TEXT NOT NULL,PRIMARY KEY(PartA,PartB));
+        INSERT INTO CompositeEntityDeleteRecords VALUES (7,'A','North'),(7,'B','South'),(17,'B','East');
+        CREATE TABLE Children(Id INTEGER PRIMARY KEY,A INTEGER NOT NULL,B TEXT NOT NULL,FOREIGN KEY(A,B) REFERENCES CompositeEntityDeleteRecords(PartA,PartB));
+        INSERT INTO Children VALUES (1,7,'B'),(2,17,'B');
+        CREATE TRIGGER skip_delete BEFORE DELETE ON CompositeEntityDeleteRecords WHEN OLD.PartA=7 AND OLD.PartB='A' BEGIN SELECT RAISE(IGNORE); END;
+        CREATE TEMP TABLE Verified(N INTEGER CHECK(N=1));").await?;
+    let all = || vec![composite_row(7,"A","North"),composite_row(7,"B","South"),composite_row(17,"B","East")];
+    let error = repo.delete_by_entity_async(&target).await.unwrap_err();
+    assert!(matches!(error.downcast_ref::<SqliteDeleteError>(),Some(SqliteDeleteError::Execute)));
+    assert_eq!(error.to_string(),"SQLite DELETE execution failed");
+    assert_eq!(repo.Select().OrderBy("PartA, PartB").to_list_async().await?,all());
+    conn.execute_batch("INSERT INTO Verified SELECT COUNT(*) FROM Children WHERE Id=1 AND A=7 AND B='B'; INSERT INTO Verified SELECT COUNT(*) FROM Children WHERE Id=2 AND A=17 AND B='B'; INSERT INTO Verified SELECT COUNT(*) FROM (SELECT COUNT(*) AS N FROM Children HAVING N=2);").await?;
+    for _ in 0..2 {
+        repo.delete_by_entity_async(&composite_row(7,"A","stale")).await?;
+        assert_eq!(repo.Select().OrderBy("PartA, PartB").to_list_async().await?,all());
+    }
+    conn.execute_batch("DELETE FROM Children WHERE Id=1;").await?;
+    repo.delete_by_entity_async(&target).await?;
+    assert_eq!(repo.Select().OrderBy("PartA, PartB").to_list_async().await?,vec![composite_row(7,"A","North"),composite_row(17,"B","East")]);
+    conn.execute_batch("INSERT INTO Verified SELECT COUNT(*) FROM Children WHERE Id=2 AND A=17 AND B='B'; INSERT INTO Verified SELECT COUNT(*) FROM Children;").await?;
+    conn.close().await?;
+    let error = repo.delete_by_entity_async(&target).await.unwrap_err();
+    assert!(matches!(error.downcast_ref::<SqliteBatchError>(),Some(SqliteBatchError::Unusable)));
+    Ok(())
+}
+
+#[derive(Entity, Debug)]
+#[table(name="CompositeEntityDeleteRecords",sqlite)]
+struct CompositeDeleteInsertExcluded {
+    #[key(name="PartA",ignore_in_insert)]
+    a:i32,
+    #[key(name="PartB")]
+    b:String,
+    #[column(name="Label",ignore_in_update,ignore_in_delete)]
+    label:String,
+}
+#[derive(Entity, Debug)]
+#[table(name="CompositeEntityDeleteRecords",sqlite)]
+struct CompositeDeleteIgnored {
+    #[key(name="PartA")]
+    #[column(ignore)]
+    a:i32,
+    #[key(name="PartB")]
+    b:String,
+}
+#[derive(Entity, Debug)]
+#[table(name="CompositeEntityDeleteRecords",sqlite)]
+struct CompositeDeleteUpdateExcluded {
+    #[key(name="PartA")]
+    a:i32,
+    #[key(name="PartB",ignore_in_update)]
+    b:String,
+}
+#[tokio::test]
+async fn sqlite_delete_entity_composite_hook_only_keys_and_exclusions() -> anyhow::Result<()> {
+    for mode in [8,9] {
+        let db = composite_delete_db().await?;
+        let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+        let reader = GenericRepository::<CompositeDeleteRecord>::new(DatabaseRef::Sqlite(conn.clone()));
+        if mode == 8 { GenericRepository::<CompositeDeleteManual<8>>::new(db).delete_by_entity_async(&CompositeDeleteManual::<8>).await?; }
+        else { GenericRepository::<CompositeDeleteManual<9>>::new(db).delete_by_entity_async(&CompositeDeleteManual::<9>).await?; }
+        assert_eq!(reader.Select().OrderBy("PartA, PartB").to_list_async().await?,vec![composite_row(7,"A","North"),composite_row(17,"B","East")]);
+    }
+    let db = composite_delete_db().await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    let reader = GenericRepository::<CompositeDeleteRecord>::new(DatabaseRef::Sqlite(conn.clone()));
+    let error = GenericRepository::<CompositeDeleteIgnored>::new(DatabaseRef::Sqlite(conn.clone())).delete_by_entity_async(&CompositeDeleteIgnored{a:7,b:"B".into()}).await.unwrap_err();
+    assert!(matches!(error.downcast_ref::<SqliteDeleteError>(),Some(SqliteDeleteError::MissingKeyValue)));
+    assert_eq!(error.to_string(),"SQLite DELETE requires a non-NULL bound key");
+    assert_eq!(reader.Select().OrderBy("PartA, PartB").to_list_async().await?,vec![composite_row(7,"A","North"),composite_row(7,"B","South"),composite_row(17,"B","East")]);
+    let error = GenericRepository::<CompositeDeleteUpdateExcluded>::new(DatabaseRef::Sqlite(conn.clone())).delete_by_entity_async(&CompositeDeleteUpdateExcluded{a:7,b:"B".into()}).await.unwrap_err();
+    assert!(matches!(error.downcast_ref::<SqliteDeleteError>(),Some(SqliteDeleteError::ExplicitKeyRequired)));
+    assert_eq!(error.to_string(),"SQLite DELETE requires exactly one explicit non-identity key");
+    assert_eq!(reader.Select().OrderBy("PartA, PartB").to_list_async().await?,vec![composite_row(7,"A","North"),composite_row(7,"B","South"),composite_row(17,"B","East")]);
+    GenericRepository::<CompositeDeleteInsertExcluded>::new(db).delete_by_entity_async(&CompositeDeleteInsertExcluded{a:7,b:"B".into(),label:"stale".into()}).await?;
+    assert_eq!(reader.Select().OrderBy("PartA, PartB").to_list_async().await?,vec![composite_row(7,"A","North"),composite_row(17,"B","East")]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_delete_entity_composite_crud_and_scalar_boundaries() -> anyhow::Result<()> {
+    let db = connect_sqlite(":memory:").await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    conn.execute_batch("CREATE TABLE CompositeEntityDeleteRecords(PartA INTEGER NOT NULL,PartB TEXT NOT NULL,Label TEXT NOT NULL,PRIMARY KEY(PartA,PartB));").await?;
+    let repo = GenericRepository::<CompositeDeleteRecord>::new(db);
+    for row in [composite_row(7,"A","North"),composite_row(7,"B","South"),composite_row(17,"B","East")] { repo.insert_async(&row).await?; }
+    let changed = composite_row(7,"B","Updated");
+    repo.update_async(&changed).await?;
+    for deleted in [false,true] {
+        if deleted { repo.delete_by_entity_async(&changed).await?; }
+        let expected = || {
+            let mut rows = vec![composite_row(7,"A","North")];
+            if !deleted { rows.push(composite_row(7,"B","Updated")); }
+            rows.push(composite_row(17,"B","East")); rows
+        };
+        assert_eq!(repo.Select().OrderBy("PartA, PartB").to_list_async().await?,expected());
+        assert_eq!(repo.get_by_key_async(SqlParam::I32(7)).await.unwrap_err().to_string(),"SQLite key lookup requires exactly one primary key");
+        assert_eq!(repo.Select().OrderBy("PartA, PartB").to_list_async().await?,expected());
+        let error = repo.delete_by_key_async(SqlParam::I32(7)).await.unwrap_err();
+        assert!(matches!(error.downcast_ref::<SqliteDeleteError>(),Some(SqliteDeleteError::ExplicitKeyRequired)));
+        assert_eq!(repo.Select().OrderBy("PartA, PartB").to_list_async().await?,expected());
+        let error = repo.insert_returning_id_async(&changed).await.unwrap_err();
+        assert!(matches!(error.downcast_ref::<rquery_orm::SqliteInsertError>(),Some(rquery_orm::SqliteInsertError::GeneratedKeyRequired)));
+        assert_eq!(repo.Select().OrderBy("PartA, PartB").to_list_async().await?,expected());
+    }
     Ok(())
 }

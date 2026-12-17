@@ -283,6 +283,12 @@ async fn mssql_delete_by_entity_preserves_legacy_contract() -> anyhow::Result<()
     assert_eq!(rows.iter().map(|r| (r.id,r.label.as_str())).collect::<Vec<_>>(), vec![(71,"Third")]);
     let db = connect_mssql("localhost", 1433, "tempdb", "sa", "YourStrong!Passw0rd").await?;
     let repo = GenericRepository::<EntityDeleteLegacyPair>::new(db);
+    // Existing (4,2) and (5,1) share different parts with (4,1).
+    for (a,b) in [(4,99),(99,1)] {
+        let _: () = repo.delete_by_entity_async(&EntityDeleteLegacyPair {a,b,label:"stale".into()}).await?;
+        let rows = repo.Select().OrderBy("PartA, PartB").to_list_async().await?;
+        assert_eq!(rows.iter().map(|r| (r.a,r.b,r.label.as_str())).collect::<Vec<_>>(),vec![(4,1,"North"),(4,2,"South"),(5,1,"East")]);
+    }
     for _ in 0..2 {
         repo.delete_by_entity_async(&EntityDeleteLegacyPair { a:4,b:1,label:"stale".into() }).await?;
         let rows = repo.Select().OrderBy("PartA, PartB").to_list_async().await?;
