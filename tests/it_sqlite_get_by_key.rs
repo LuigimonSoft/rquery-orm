@@ -222,3 +222,47 @@ async fn sqlite_lookup_without_unique_constraint_returns_one_unspecified_match()
     assert!(["First", "Second"].contains(&row.label.as_str()));
     Ok(())
 }
+
+#[derive(Entity, Debug, PartialEq)]
+#[table(name = "LookupCompositeTexts", sqlite)]
+struct CompositeTextRecord {
+    #[key(name = "PartA")]
+    a: i32,
+    #[key(name = "PartB")]
+    b: String,
+    #[column(name = "Label")]
+    label: String,
+}
+
+#[tokio::test]
+async fn sqlite_composite_lookup_dsl_matches_all_bound_key_parts() -> anyhow::Result<()> {
+    use rquery_orm::query::Expr;
+    let db = connect_sqlite(":memory:").await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    conn.execute_batch("CREATE TABLE LookupCompositeTexts (
+        PartA INTEGER NOT NULL, PartB TEXT COLLATE BINARY NOT NULL, Label TEXT NOT NULL,
+        PRIMARY KEY (PartA, PartB)) WITHOUT ROWID;
+        INSERT INTO LookupCompositeTexts VALUES (7,'A','North'),(7,'O''Connor','Target'),(17,'O''Connor','East');").await?;
+    let repo = GenericRepository::<CompositeTextRecord>::new(db);
+    let row = |a, b: &str, label: &str| CompositeTextRecord { a, b: b.into(), label: label.into() };
+    let lookup = |a, b: &str| repo.Select().Where(
+        Expr::Col("LookupCompositeTexts.PartA".into()).eq(Expr::Param(SqlParam::I32(a)))
+            .and(Expr::Col("LookupCompositeTexts.PartB".into()).eq(Expr::Param(SqlParam::Text(b.into()))))
+    );
+    let (sql, params) = lookup(7,"O'Connor").try_to_sql()?;
+    assert_eq!(sql,"SELECT * FROM LookupCompositeTexts WHERE (LookupCompositeTexts.PartA = ?1) AND (LookupCompositeTexts.PartB = ?2)");
+    assert_eq!(params,vec![SqlParam::I32(7),SqlParam::Text("O'Connor".into())]);
+    for (a,b,label) in [(7,"O'Connor","Target"),(7,"A","North"),(17,"O'Connor","East")] {
+        assert_eq!(lookup(a,b).to_list_async().await?,vec![row(a,b,label)]);
+        assert_eq!(lookup(a,b).to_single_async().await?,Some(row(a,b,label)));
+    }
+    for (a,b) in [(7,"Missing"),(99,"O'Connor"),(7,"o'connor")] {
+        assert!(lookup(a,b).to_list_async().await?.is_empty());
+        assert_eq!(lookup(a,b).to_single_async().await?,None);
+    }
+    assert_eq!(repo.get_by_key_async(SqlParam::I32(7)).await.unwrap_err().to_string(),
+        "SQLite key lookup requires exactly one primary key");
+    assert_eq!(repo.Select().OrderBy("PartA, PartB").to_list_async().await?,
+        vec![row(7,"A","North"),row(7,"O'Connor","Target"),row(17,"O'Connor","East")]);
+    Ok(())
+}

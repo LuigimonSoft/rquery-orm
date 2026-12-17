@@ -92,6 +92,39 @@ by this terminal, even if explicit-key INSERT can write them. Read/prepare/
 mapping errors propagate rather than becoming None. No composite-key API
 is introduced, and the existing server first-key behavior is unchanged.
 
+### SQLite composite-key lookup using the existing query builder
+
+For a SQLite-opted-in entity with a composite key, use SELECT with an
+equality predicate for **every** key part, joined by AND. For example,
+assuming a mapped Records table with key columns PartA and PartB:
+
+```rust
+use rquery_orm::{QueryExecutor, SqlParam};
+use rquery_orm::query::Expr;
+
+let record = repo.Select()
+    .Where(
+        Expr::Col("Records.PartA".into())
+            .eq(Expr::Param(SqlParam::I32(7)))
+            .and(Expr::Col("Records.PartB".into())
+                .eq(Expr::Param(SqlParam::Text("O'Connor".into()))))
+    )
+    .to_single_async()
+    .await?;
+```
+
+Values are bound as numbered SQLite parameters, not interpolated into SQL.
+Use trusted mapped identifiers compatible with the existing SELECT
+renderer. The caller must include every key part: the general query builder
+does not validate key completeness. Enforce physical uniqueness with a
+composite PRIMARY KEY or UNIQUE constraint; otherwise to_single_async
+uses LIMIT 1 and returns an unspecified matching row, not a duplicate-key
+error. Use to_list_async when the full result cardinality is needed.
+A missing complete key returns None; read/prepare/mapping errors propagate.
+SQLite affinity and collation still determine equality. The scalar
+get_by_key_async and delete_by_key_async continue to reject composite
+metadata in SQLite. No new terminal or server behavior is introduced.
+
 ### SQLite two-entity queries
 
 Both entities must opt in with the sqlite table attribute. The existing
