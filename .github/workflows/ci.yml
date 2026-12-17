@@ -69,8 +69,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Run SQLite dialect and repository contracts
-        run: cargo test --locked --test unit_sqlite_query --test it_sqlite
+      - name: Run SQLite dialect contracts
+        run: cargo test --locked --test unit_sqlite_query
+      - name: Run SQLite repository contracts
+        run: cargo test --locked --test it_sqlite
 
   sonar:
     name: SonarQube Cloud

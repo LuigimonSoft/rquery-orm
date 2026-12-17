@@ -73,3 +73,25 @@ fn sqlite_accepts_zero_limit() -> anyhow::Result<()> {
     assert!(params.is_empty());
     Ok(())
 }
+
+#[test]
+fn sqlite_rejects_unsupported_join() {
+    let result = Query::<Employee>::with_dialect("Employees", SqlDialect::Sqlite)
+        .Join(JoinType::Full, "Countries C", col!("Employees.CountryId").eq(col!("C.CountryId")))
+        .try_to_sql();
+    assert!(matches!(
+        result.unwrap_err().downcast_ref::<rquery_orm::QueryBuildError>(),
+        Some(rquery_orm::QueryBuildError::UnsupportedJoin)
+    ));
+}
+
+#[test]
+fn sqlite_like_and_in_preserve_binding_order() -> anyhow::Result<()> {
+    let (sql, params) = Query::<Employee>::with_dialect("Employees", SqlDialect::Sqlite)
+        .Where(col!("Employees.FirstName").like(val!("A%")))
+        .Where(col!("Employees.EmployeeId").in_list(vec![val!(1), val!(2)]))
+        .try_to_sql()?;
+    assert_eq!(sql, "SELECT * FROM Employees WHERE (Employees.FirstName LIKE ?1) AND Employees.EmployeeId IN (?2, ?3)");
+    assert_eq!(params, vec![SqlParam::Text("A%".into()), SqlParam::I32(1), SqlParam::I32(2)]);
+    Ok(())
+}
