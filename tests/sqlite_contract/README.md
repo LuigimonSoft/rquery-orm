@@ -140,6 +140,25 @@ NULL, wrong storage class and invalid UTF-8), and canonical versus alternate
 text spellings. The initial review RED (run 49997950478) reproduced the
 single-terminal zero-limit failure; the other nine execution tests passed.
 
+## DualQuery milestone (RED)
+
+Two isolated functional targets exercise real SQLite joins using the existing
+GenericRepository<(T,U)> DSL. Required-side contracts preserve the current
+Vec<(T,U)> terminal and verify t_/u_ aliases, colliding column names, nullable
+fields, ON/WHERE parameter association, LIMIT, and typed missing/malformed
+right-side errors. SQLite retains its INNER/LEFT-only baseline.
+
+Proposed additive API: to_list_optional_right_async() returns Vec<(T, Option<U>)>
+for a left join; absence is determined by all right-side key columns being NULL,
+not by swallowing mapping failures. A matched row with nullable fields is Some;
+an invalid present row is a typed error. Composite/partial-key detection is
+already covered by the entity mapping target. No changes to the legacy
+required-pair API are proposed. The optional terminal is deliberately isolated
+in its own target: missing-method compilation RED must not conceal the existing
+API's functional RED. Both targets are mandatory on each OS; the optional step
+runs even if the required target fails, and Sonar remains GREEN-only.
+Dictionary terminals, CRUD and key operations remain out of scope.
+
 ## Acceptance matrix
 
 | Contract | Required executable coverage |

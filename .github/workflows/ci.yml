@@ -141,6 +141,23 @@ jobs:
           else
             cargo test --locked --test it_sqlite_query_execution
           fi
+      - name: Run SQLite dual query contracts
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            cargo llvm-cov --no-report --remap-path-prefix --locked --test it_sqlite_dual_query
+          else
+            cargo test --locked --test it_sqlite_dual_query
+          fi
+      - name: Run SQLite optional right-side contracts
+        if: success() || failure()
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            cargo llvm-cov --no-report --remap-path-prefix --locked --test it_sqlite_dual_optional
+          else
+            cargo test --locked --test it_sqlite_dual_optional
+          fi
       - name: Export SQLite coverage without rebuilding
         if: runner.os == 'Linux'
         run: cargo llvm-cov report --remap-path-prefix --lcov --output-path sqlite.lcov
