@@ -197,3 +197,163 @@ async fn sqlite_insert_prepare_and_closed_connection_errors_are_redacted() -> an
     assert!(matches!(error.downcast_ref::<rquery_orm::SqliteBatchError>(), Some(rquery_orm::SqliteBatchError::Unusable)));
     Ok(())
 }
+
+use rquery_orm::{FromRowNamed, Persistable, PlaceholderStyle, SqlParam, SqliteInsertError, Validatable};
+
+#[derive(Debug)]
+struct ManualInsert<const MODE: u8>;
+impl<const MODE: u8> Entity for ManualInsert<MODE> {
+    fn table() -> &'static rquery_orm::TableMeta { Record::table() }
+}
+impl<const MODE: u8> FromRowNamed for ManualInsert<MODE> {
+    fn from_row_ms(_: &tiberius::Row) -> anyhow::Result<Self> { Ok(Self) }
+    fn from_row_pg(_: &tokio_postgres::Row) -> anyhow::Result<Self> { Ok(Self) }
+    fn supports_sqlite() -> bool { true }
+}
+impl<const MODE: u8> Validatable for ManualInsert<MODE> {
+    fn validate(&self) -> Result<(), Vec<String>> {
+        if MODE == 4 { Err(vec!["invalid fixture".into()]) } else { Ok(()) }
+    }
+}
+impl<const MODE: u8> Persistable for ManualInsert<MODE> {
+    fn build_insert(&self, style: PlaceholderStyle) -> (String, Vec<SqlParam>, bool) {
+        record(8, "Manual", 3, true, None).build_insert(style)
+    }
+    fn build_update(&self, style: PlaceholderStyle) -> (String, Vec<SqlParam>) {
+        record(8, "Manual", 3, true, None).build_update(style)
+    }
+    fn build_delete(&self, style: PlaceholderStyle) -> (String, Vec<SqlParam>) {
+        record(8, "Manual", 3, true, None).build_delete(style)
+    }
+    fn build_delete_by_key(key: SqlParam, style: PlaceholderStyle) -> (String, Vec<SqlParam>) {
+        Record::build_delete_by_key(key, style)
+    }
+    fn sqlite_insert_values(&self) -> Option<Vec<(&'static str, SqlParam)>> {
+        let mut values = record(8, "Manual", 3, true, None).sqlite_insert_values()?;
+        match MODE {
+            1 => values.push(("id", SqlParam::I32(9))),
+            2 => values.retain(|(name, _)| *name != "Id"),
+            3 => values[0].1 = SqlParam::Null,
+            5 => values.push(("NAME", SqlParam::Text("Other".into()))),
+            _ => {}
+        }
+        Some(values)
+    }
+}
+
+#[tokio::test]
+async fn sqlite_insert_manual_hook_rejects_repeated_columns() -> anyhow::Result<()> {
+    let db = connect_sqlite(":memory:").await?;
+    setup(&db).await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    let repo = GenericRepository::<ManualInsert<1>>::new(DatabaseRef::Sqlite(conn.clone()));
+    let error = repo.insert_async(&ManualInsert).await.unwrap_err();
+    assert!(error.to_string().to_lowercase().contains("duplicate column"), "{error}");
+    let repo = GenericRepository::<ManualInsert<5>>::new(DatabaseRef::Sqlite(conn.clone()));
+    let error = repo.insert_async(&ManualInsert).await.unwrap_err();
+    assert!(error.to_string().to_lowercase().contains("duplicate column"), "{error}");
+    assert!(GenericRepository::<Record>::new(db).Select().to_list_async().await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_insert_manual_hook_validates_key_and_entity() -> anyhow::Result<()> {
+    let db = connect_sqlite(":memory:").await?;
+    setup(&db).await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    let repo = GenericRepository::<ManualInsert<2>>::new(DatabaseRef::Sqlite(conn.clone()));
+    let error = repo.insert_async(&ManualInsert).await.unwrap_err();
+    assert!(matches!(error.downcast_ref::<SqliteInsertError>(), Some(SqliteInsertError::MissingKeyValue)));
+    let repo = GenericRepository::<ManualInsert<3>>::new(DatabaseRef::Sqlite(conn.clone()));
+    let error = repo.insert_async(&ManualInsert).await.unwrap_err();
+    assert!(matches!(error.downcast_ref::<SqliteInsertError>(), Some(SqliteInsertError::MissingKeyValue)));
+    let repo = GenericRepository::<ManualInsert<4>>::new(DatabaseRef::Sqlite(conn.clone()));
+    assert_eq!(repo.insert_async(&ManualInsert).await.unwrap_err().to_string(), "invalid fixture");
+    let reader = GenericRepository::<Record>::new(DatabaseRef::Sqlite(conn.clone()));
+    assert!(reader.Select().to_list_async().await?.is_empty());
+    let repo = GenericRepository::<ManualInsert<0>>::new(db);
+    repo.insert_async(&ManualInsert).await?;
+    assert_eq!(reader.Select().to_list_async().await?, vec![record(8, "Manual", 3, true, None)]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_insert_schema_without_unique_allows_repeated_metadata_key() -> anyhow::Result<()> {
+    let db = connect_sqlite(":memory:").await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    conn.execute_batch("CREATE TABLE InsertRecords (Id INTEGER NOT NULL, Name TEXT, Quantity INTEGER, Active INTEGER, Stamp TEXT, Note TEXT);").await?;
+    let repo = GenericRepository::<Record>::new(db);
+    repo.insert_async(&record(1, "First", 1, true, None)).await?;
+    repo.insert_async(&record(1, "Second", 2, false, None)).await?;
+    let rows = repo.Select().OrderBy("Quantity").to_list_async().await?;
+    assert_eq!(rows, vec![record(1, "First", 1, true, None), record(1, "Second", 2, false, None)]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_insert_overrides_schema_ignore_policy() -> anyhow::Result<()> {
+    let db = connect_sqlite(":memory:").await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    conn.execute_batch("CREATE TABLE InsertRecords (Id INTEGER PRIMARY KEY ON CONFLICT IGNORE, Name TEXT, Quantity INTEGER, Active INTEGER, Stamp TEXT, Note TEXT);").await?;
+    let repo = GenericRepository::<Record>::new(db);
+    let original = record(1, "First", 1, true, None);
+    repo.insert_async(&original).await?;
+    let error = repo.insert_async(&record(1, "Second", 2, false, None)).await.unwrap_err();
+    assert!(matches!(error.downcast_ref::<SqliteInsertError>(), Some(SqliteInsertError::Execute)));
+    assert_eq!(repo.Select().to_list_async().await?, vec![original]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_insert_constraint_and_zero_count_errors_leave_connection_usable() -> anyhow::Result<()> {
+    let db = connect_sqlite(":memory:").await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    conn.execute_batch("CREATE TABLE Allowed (Id INTEGER PRIMARY KEY); INSERT INTO Allowed VALUES (1), (2), (3), (4);
+        CREATE TABLE InsertRecords (Id INTEGER PRIMARY KEY REFERENCES Allowed(Id), Name TEXT NOT NULL, Quantity INTEGER CHECK (Quantity > 0), Active INTEGER, Stamp TEXT, Note TEXT);
+        CREATE TRIGGER skip_record BEFORE INSERT ON InsertRecords WHEN NEW.Id = 3 BEGIN SELECT RAISE(IGNORE); END;").await?;
+    let repo = GenericRepository::<Record>::new(db);
+    for value in [record(1, "Check fixture", -1, true, None), record(99, "Foreign fixture", 1, true, None)] {
+        let error = repo.insert_async(&value).await.unwrap_err();
+        assert!(matches!(error.downcast_ref::<SqliteInsertError>(), Some(SqliteInsertError::Execute)));
+        assert!(!format!("{error:?}").contains(&value.name));
+    }
+    let error = repo.insert_async(&record(3, "Skipped", 1, true, None)).await.unwrap_err();
+    assert!(matches!(error.downcast_ref::<SqliteInsertError>(), Some(SqliteInsertError::AffectedRows)));
+    assert!(repo.Select().to_list_async().await?.is_empty());
+    let valid = record(4, "Valid", 1, true, None);
+    repo.insert_async(&valid).await?;
+    assert_eq!(repo.Select().to_list_async().await?, vec![valid]);
+    Ok(())
+}
+
+#[derive(Entity, Debug)]
+#[table(name = "InsertRecords", sqlite)]
+struct CompositeInsert {
+    #[key(name = "Id")]
+    id: i32,
+    #[key(name = "Quantity")]
+    quantity: i64,
+}
+
+#[derive(Entity, Debug)]
+#[table(name = "InsertRecords", sqlite)]
+struct IgnoredInsertKey {
+    #[key(name = "Id")]
+    #[column(ignore)]
+    id: i32,
+}
+
+#[tokio::test]
+async fn sqlite_insert_rejects_composite_and_ignored_keys() -> anyhow::Result<()> {
+    let db = connect_sqlite(":memory:").await?;
+    setup(&db).await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    let repo = GenericRepository::<CompositeInsert>::new(DatabaseRef::Sqlite(conn.clone()));
+    let error = repo.insert_async(&CompositeInsert { id: 1, quantity: 2 }).await.unwrap_err();
+    assert!(matches!(error.downcast_ref::<SqliteInsertError>(), Some(SqliteInsertError::ExplicitKeyRequired)));
+    let repo = GenericRepository::<IgnoredInsertKey>::new(DatabaseRef::Sqlite(conn.clone()));
+    let error = repo.insert_async(&IgnoredInsertKey { id: 1 }).await.unwrap_err();
+    assert!(matches!(error.downcast_ref::<SqliteInsertError>(), Some(SqliteInsertError::MissingKeyValue)));
+    assert!(GenericRepository::<Record>::new(db).Select().to_list_async().await?.is_empty());
+    Ok(())
+}
