@@ -182,8 +182,31 @@ can remove dependent rows, and BEFORE DELETE RAISE(IGNORE) can return
 success with the target still present. Zero direct changes is not proof
 that the key was absent. A dispatched
 write may finish after cancellation. Server behavior is unchanged.
-DELETE by entity, generated/composite keys, transactions and migrations
-remain outside this increment.
+Generated/composite keys, transactions and migrations remain outside
+this increment.
+
+### SQLite explicit-key DELETE by entity
+
+The existing `Crud::delete_by_entity_async(&entity)` supports SQLite
+opt-in entities with a single explicit non-identity i32, String or UUID
+key extractable through the existing FromRowNamed::sqlite_dictionary_key
+hook. No new hook or signature is introduced. Manual mappings need to
+provide both the existing kind and extraction hooks, referring to the
+sole metadata key; the declared kind must match the extracted variant.
+Missing, unsupported or inconsistent extraction returns the existing
+redacted MissingKeyValue before execution. This checks kind coherence,
+not the truthfulness of a manually supplied key value. Option<K> even
+Some is unsupported. i32/UUID aliases and qualified String work subject
+to existing derive mapping limitations (arbitrary String aliases are
+not guaranteed). INSERT-only exclusion and non-key ignore_in_delete do
+not exclude the key. A key excluded from the legacy entity DELETE predicate
+(key ignore_in_update) is rejected with ExplicitKeyRequired, while
+delete_by_key_async remains available. Non-key fields and instance
+validation are not consulted, consistent with legacy entity deletion.
+The terminal delegates to DELETE by key and inherits its equality,
+missing-row, physical uniqueness, trigger, FK, cancellation and
+affected-row semantics. Other entity key types, generated/composite
+keys, transactions and migrations remain out of scope.
 
 ## Building queries
 All queries start from a `GenericRepository` tied to an entity. Chaining methods configures the SQL without executing it until an async terminal call:

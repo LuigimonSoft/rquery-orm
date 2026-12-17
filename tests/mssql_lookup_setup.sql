@@ -12,3 +12,10 @@ INSERT INTO DeleteLegacy VALUES (7, 'First'), (17, 'Second'), (71, 'Third');
 CREATE TABLE DeleteLegacyPairs (PartA INT NOT NULL, PartB INT NOT NULL, Label NVARCHAR(50) NOT NULL, PRIMARY KEY (PartA, PartB));
 INSERT INTO DeleteLegacyPairs VALUES (4, 1, 'North'), (4, 2, 'South'), (5, 1, 'East');
 GO
+IF OBJECT_ID('EntityDeleteLegacyPairs','U') IS NOT NULL DROP TABLE EntityDeleteLegacyPairs;
+IF OBJECT_ID('EntityDeleteLegacy','U') IS NOT NULL DROP TABLE EntityDeleteLegacy;
+CREATE TABLE EntityDeleteLegacy (Id INT PRIMARY KEY, Label NVARCHAR(50) NOT NULL);
+INSERT INTO EntityDeleteLegacy VALUES (7, 'First'), (17, 'Second'), (71, 'Third');
+CREATE TABLE EntityDeleteLegacyPairs (PartA INT NOT NULL, PartB INT NOT NULL, Label NVARCHAR(50) NOT NULL, PRIMARY KEY (PartA, PartB));
+INSERT INTO EntityDeleteLegacyPairs VALUES (4, 1, 'North'), (4, 2, 'South'), (5, 1, 'East');
+GO

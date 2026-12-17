@@ -223,3 +223,70 @@ async fn mssql_delete_preserves_legacy_key_and_composite_prefix_behavior() -> an
     assert_eq!(rows.iter().map(|r| (r.a, r.b, r.label.as_str())).collect::<Vec<_>>(), vec![(5, 1, "East")]);
     Ok(())
 }
+
+#[derive(Entity, Debug)]
+#[table(name = "EntityDeleteLegacy")]
+struct EntityDeleteLegacy {
+    #[key(name = "Id")]
+    id: i32,
+    #[column(name = "Label")]
+    label: String,
+}
+#[derive(Entity, Debug)]
+#[table(name = "EntityDeleteLegacyPairs")]
+struct EntityDeleteLegacyPair {
+    #[key(name = "PartA")]
+    a: i32,
+    #[key(name = "PartB")]
+    b: i32,
+    #[column(name = "Label")]
+    label: String,
+}
+#[derive(Debug)]
+struct ManualEntityDelete(i32);
+impl rquery_orm::Entity for ManualEntityDelete {
+    fn table() -> &'static rquery_orm::TableMeta { EntityDeleteLegacy::table() }
+}
+impl rquery_orm::FromRowNamed for ManualEntityDelete {
+    fn from_row_ms(_: &tiberius::Row) -> anyhow::Result<Self> { anyhow::bail!("not used") }
+    fn from_row_pg(_: &tokio_postgres::Row) -> anyhow::Result<Self> { anyhow::bail!("not used") }
+}
+impl rquery_orm::Validatable for ManualEntityDelete {
+    fn validate(&self) -> Result<(), Vec<String>> { panic!("not used") }
+}
+impl rquery_orm::Persistable for ManualEntityDelete {
+    fn build_insert(&self, _: rquery_orm::PlaceholderStyle) -> (String, Vec<rquery_orm::SqlParam>, bool) { panic!("not used") }
+    fn build_update(&self, _: rquery_orm::PlaceholderStyle) -> (String, Vec<rquery_orm::SqlParam>) { panic!("not used") }
+    fn build_delete(&self, style: rquery_orm::PlaceholderStyle) -> (String, Vec<rquery_orm::SqlParam>) {
+        use rquery_orm::Persistable;
+        EntityDeleteLegacy { id: self.0, label: "stale".into() }.build_delete(style)
+    }
+    fn build_delete_by_key(_: rquery_orm::SqlParam, _: rquery_orm::PlaceholderStyle) -> (String, Vec<rquery_orm::SqlParam>) { panic!("not used") }
+}
+#[tokio::test]
+#[ignore]
+async fn mssql_delete_by_entity_preserves_legacy_contract() -> anyhow::Result<()> {
+    use rquery_orm::Crud;
+    let db = connect_mssql("localhost", 1433, "tempdb", "sa", "YourStrong!Passw0rd").await?;
+    let repo = GenericRepository::<EntityDeleteLegacy>::new(db);
+    repo.delete_by_entity_async(&EntityDeleteLegacy { id: 99, label: "stale".into() }).await?;
+    let rows = repo.Select().OrderBy("Id").to_list_async().await?;
+    assert_eq!(rows.iter().map(|r| (r.id,r.label.as_str())).collect::<Vec<_>>(), vec![(7,"First"),(17,"Second"),(71,"Third")]);
+    for _ in 0..2 {
+        repo.delete_by_entity_async(&EntityDeleteLegacy { id: 7, label: "stale".into() }).await?;
+        let rows = repo.Select().OrderBy("Id").to_list_async().await?;
+        assert_eq!(rows.iter().map(|r| (r.id,r.label.as_str())).collect::<Vec<_>>(), vec![(17,"Second"),(71,"Third")]);
+    }
+    let db = connect_mssql("localhost", 1433, "tempdb", "sa", "YourStrong!Passw0rd").await?;
+    GenericRepository::<ManualEntityDelete>::new(db).delete_by_entity_async(&ManualEntityDelete(17)).await?;
+    let rows = repo.Select().to_list_async().await?;
+    assert_eq!(rows.iter().map(|r| (r.id,r.label.as_str())).collect::<Vec<_>>(), vec![(71,"Third")]);
+    let db = connect_mssql("localhost", 1433, "tempdb", "sa", "YourStrong!Passw0rd").await?;
+    let repo = GenericRepository::<EntityDeleteLegacyPair>::new(db);
+    for _ in 0..2 {
+        repo.delete_by_entity_async(&EntityDeleteLegacyPair { a:4,b:1,label:"stale".into() }).await?;
+        let rows = repo.Select().OrderBy("PartA, PartB").to_list_async().await?;
+        assert_eq!(rows.iter().map(|r| (r.a,r.b,r.label.as_str())).collect::<Vec<_>>(), vec![(4,2,"South"),(5,1,"East")]);
+    }
+    Ok(())
+}

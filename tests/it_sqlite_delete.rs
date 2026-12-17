@@ -312,7 +312,7 @@ async fn sqlite_delete_by_key_uses_metadata_not_entity_builder_or_exclusions() -
     let reader = GenericRepository::<Record>::new(DatabaseRef::Sqlite(conn.clone()));
     let repo = GenericRepository::<ExcludedRecord>::new(db);
     let error = repo.delete_by_entity_async(&ExcludedRecord { id: 7, label: "First".into() }).await.unwrap_err();
-    assert_eq!(error.to_string(), "SQLite CRUD is not implemented yet");
+    assert!(matches!(error.downcast_ref::<SqliteDeleteError>(), Some(SqliteDeleteError::ExplicitKeyRequired)));
     assert_eq!(reader.Select().OrderBy("Id").to_list_async().await?, all_rows());
     repo.delete_by_key_async(SqlParam::I32(7)).await?;
     assert_eq!(reader.Select().OrderBy("Id").to_list_async().await?, siblings());

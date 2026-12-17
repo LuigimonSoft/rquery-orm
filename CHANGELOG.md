@@ -46,7 +46,10 @@
 - SQLite explicit-key DELETE by key through the existing Crud API, with
   bound parameters, missing-row no-op and redacted errors.
 
+- SQLite explicit-key DELETE by entity for i32, String and UUID keys,
+  delegating to the existing bound DELETE by key terminal.
+
 ### Limitations
 
-- SQLite generated keys, DELETE by entity and explicit transaction APIs
+- SQLite generated keys, other entity DELETE key types and explicit transaction APIs
   are not yet supported. This is an incremental development milestone.

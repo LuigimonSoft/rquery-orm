@@ -347,6 +347,44 @@ builder changes, delete-by-entity, composite/generated keys, transactions
 or migrations. Linux uses existing LCOV instrumentation and Sonar remains
 GREEN-only.
 
+## Explicit-key DELETE by entity milestone
+
+The existing Crud::delete_by_entity_async(&entity) -> anyhow::Result<()>
+is the only new terminal under test. Scope is one explicit non-identity
+key with physical PRIMARY KEY, using i32, String or UUID: these are already
+extractable by the SQLite opt-in FromRowNamed dictionary key hook. The GREEN
+implementation converts that existing typed key to SqlParam and reuses
+the DELETE by key path, without new public API or server builder changes.
+Other entity key types or manual implementations without extraction are
+not promised by this increment; widening extraction needs a separate
+contract decision. A key excluded from the legacy entity predicate is
+not a supported fixture here. No instance validation or non-key predicate
+is required by the existing entity DELETE terminal.
+
+Normal in-memory fixtures check matching key even with stale non-key
+fields, intact siblings, missing and repeated successful no-ops, BINARY
+text with apostrophe, and canonical UUID. No new guarantees about
+uniqueness, cascades, triggers or rollback beyond DELETE by key.
+RED run 50067578248 confirmed five runtime failures at the SQLite CRUD
+guard on all three OSes. GREEN shares metadata validation with DELETE
+by key, rejects a key excluded by key ignore_in_update from the legacy
+entity predicate, extracts i32/String/UUID through the existing hook,
+and delegates directly to delete_by_key_async. Missing extraction (including
+unsupported key type or manual default) returns MissingKeyValue. No
+instance validation, legacy builder or new public API is introduced.
+Additional rejection contracts preserve rows; the earlier excluded-key
+fixture now expects ExplicitKeyRequired instead of the historical stub.
+Review contracts require kind/variant coherence for manual extraction,
+including missing kind; mismatch returns redacted MissingKeyValue before
+execution. Manual valid extraction bypasses builders and validation.
+Separate flags, i32/UUID aliases, qualified String, Option Some rejection,
+FK/Prepare/closed/count and trigger parity, and noncanonical UUID TEXT
+equality are covered. Real server fixtures verify entity deletion with
+stale fields, missing/repeated keys, manual legacy implementations and
+both composite components; both placeholder styles are checked. No
+generated/composite SQLite keys, transactions or migrations. Linux uses
+existing LCOV; Sonar GREEN-only.
+
 ## Acceptance matrix
 
 | Contract | Required executable coverage |
