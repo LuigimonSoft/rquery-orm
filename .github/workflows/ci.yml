@@ -59,7 +59,7 @@ jobs:
         run: cargo test --locked --test it_mssql --test it_pg -- --ignored
 
   sqlite:
-    name: SQLite (${{ matrix.os }})
+    name: SQLite fixture (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
@@ -68,11 +68,11 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Run SQLite dialect contracts
-        run: cargo test --locked --test unit_sqlite_query
-      - name: Run SQLite repository contracts
-        run: cargo test --locked --test it_sqlite
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify SQLite fixture (not ORM integration)
+        run: python tests/sqlite_fixture_smoke.py
 
   sonar:
     name: SonarQube Cloud

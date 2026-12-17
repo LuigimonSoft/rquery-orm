@@ -11,7 +11,7 @@ pub use mapping::{
     ColumnMeta, Entity, FromRowNamed, FromRowWithPrefix, KeyAsGuid, KeyAsInt, KeyAsString,
     KeyMeta, Persistable, RelationMeta, TableMeta, Validatable,
 };
-pub use query::{DualQuery, Expr, JoinType, PlaceholderStyle, Query, QueryBuildError, SqlDialect, SqlParam, ToParam};
+pub use query::{DualQuery, Expr, JoinType, PlaceholderStyle, Query, SqlParam, ToParam};
 pub use repository::{Crud, QueryExecutor, Repository};
 
 pub use rquery_orm_macros::Entity; // derive macro
