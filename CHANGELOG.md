@@ -54,7 +54,11 @@
 
 - SQLite explicit composite-key INSERT through the existing Crud API;
   every key part must be present, non-NULL and non-identity. Composite
-  lookup, UPDATE and DELETE remain unsupported.
+  lookup and DELETE remain unsupported.
+
+- SQLite explicit composite-key UPDATE through the existing entity terminal;
+  all key parts are bound in the predicate, never in SET. Existing direct
+  affected-row and missing-row semantics are unchanged.
 
 ### Limitations
 

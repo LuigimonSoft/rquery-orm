@@ -174,23 +174,28 @@ without executing SQL; their existing INSERT behavior is unchanged.
 ### SQLite explicit-key UPDATE
 
 The existing `Crud::update_async(&entity)` supports SQLite opt-in entities
-with exactly one explicit non-identity key, included in the predicate but
-never assigned by SET. Derive honors ignore and ignore_in_update attributes.
-The key must be non-NULL and at least one writable non-key column is
-required. Manual mappings may implement sqlite_update_values; the default
+with one or more explicit non-identity key parts, all included in an AND
+predicate and never assigned by SET. Derive honors ignore and
+ignore_in_update attributes. Each key part must be present, non-NULL and
+eligible for UPDATE; at least one writable non-key column is required.
+Metadata key names must be ASCII case-insensitively unique.
+ExplicitKeyRequired retains its variant but its Display text now reads
+`SQLite UPDATE requires explicit non-identity keys`. Manual mappings may implement sqlite_update_values; the default
 is unsupported. Column names must be ASCII case-insensitively unique.
-Identifiers are quoted and values bound through numbered parameters.
+Hook order need not match metadata: writable non-key values are bound
+first, then all key parts in metadata order. Identifiers are quoted and
+values bound through numbered parameters.
 UPDATE OR ABORT overrides schema conflict policies. Zero direct changes
 is a successful no-op; identical values also succeed. No upsert is implied.
-A physical PRIMARY KEY or UNIQUE constraint on the key is required for
+A physical PRIMARY KEY or UNIQUE constraint on the complete key is required for
 single-row isolation. If the schema violates that precondition, a count
 greater than one returns AffectedRows **after** execution, not a rollback.
 All directly matching rows may already be changed and committed; unrelated
 rows are not selected by the predicate. A BEFORE UPDATE RAISE(IGNORE)
 can suppress the update and return zero direct changes, also success.
 Triggers may affect other rows; direct counts do not measure trigger effects. Dispatched writes may finish after cancellation.
-Server update paths are unchanged. DELETE by entity, generated keys, composite-key
-writes, transactions and migrations remain outside this increment.
+Server update paths are unchanged. Composite lookup and DELETE, generated-key
+UPDATE, transactions and migrations remain outside this increment.
 
 ### SQLite explicit-key DELETE by key
 

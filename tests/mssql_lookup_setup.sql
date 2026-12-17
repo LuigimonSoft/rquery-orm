@@ -28,3 +28,8 @@ IF OBJECT_ID('CompositeInsertLegacy','U') IS NOT NULL DROP TABLE CompositeInsert
 CREATE TABLE CompositeInsertLegacy (PartA INT NOT NULL, PartB INT NOT NULL, Label NVARCHAR(50) NOT NULL, PRIMARY KEY (PartA,PartB));
 INSERT INTO CompositeInsertLegacy VALUES (17,1,'Seed');
 GO
+
+IF OBJECT_ID('CompositeUpdateLegacy','U') IS NOT NULL DROP TABLE CompositeUpdateLegacy;
+CREATE TABLE CompositeUpdateLegacy(PartA INT NOT NULL,PartB INT NOT NULL,Label NVARCHAR(50) NOT NULL,PRIMARY KEY(PartA,PartB));
+INSERT INTO CompositeUpdateLegacy VALUES (7,1,'North'),(7,2,'South'),(17,2,'East');
+GO

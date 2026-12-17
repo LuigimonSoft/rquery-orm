@@ -372,3 +372,33 @@ async fn mssql_explicit_composite_insert_preserves_legacy_contract() -> anyhow::
     assert_eq!(rows.iter().map(|r|(r.a,r.b,r.label.as_str())).collect::<Vec<_>>(),vec![(7,1,"North"),(7,2,"South"),(17,1,"Seed")]);
     Ok(())
 }
+
+#[derive(Entity, Debug)]
+#[table(name="CompositeUpdateLegacy")]
+struct CompositeUpdateLegacy {
+    #[key(name="PartA")]
+    a:i32,
+    #[key(name="PartB")]
+    b:i32,
+    #[column(name="Label")]
+    label:String,
+}
+#[tokio::test]
+#[ignore]
+async fn mssql_explicit_composite_update_preserves_legacy_contract() -> anyhow::Result<()> {
+    use rquery_orm::{Crud,Persistable,PlaceholderStyle,SqlParam};
+    let db = connect_mssql("localhost",1433,"tempdb","sa","YourStrong!Passw0rd").await?;
+    let repo = GenericRepository::<CompositeUpdateLegacy>::new(db);
+    let changed = CompositeUpdateLegacy {a:7,b:2,label:"Updated".into()};
+    let (sql,params) = changed.build_update(PlaceholderStyle::AtP);
+    assert_eq!(sql,"UPDATE CompositeUpdateLegacy SET Label = @P1 WHERE PartA = @P2 AND PartB = @P3");
+    assert_eq!(params,vec![SqlParam::Text("Updated".into()),SqlParam::I32(7),SqlParam::I32(2)]);
+    let _: () = repo.update_async(&changed).await?;
+    let rows = repo.Select().OrderBy("PartA, PartB").to_list_async().await?;
+    assert_eq!(rows.iter().map(|r|(r.a,r.b,r.label.as_str())).collect::<Vec<_>>(),vec![(7,1,"North"),(7,2,"Updated"),(17,2,"East")]);
+    for (a,b) in [(7,99),(99,2)] { let _: () = repo.update_async(&CompositeUpdateLegacy {a,b,label:"Missing".into()}).await?; }
+    let _: () = repo.update_async(&changed).await?;
+    let rows = repo.Select().OrderBy("PartA, PartB").to_list_async().await?;
+    assert_eq!(rows.iter().map(|r|(r.a,r.b,r.label.as_str())).collect::<Vec<_>>(),vec![(7,1,"North"),(7,2,"Updated"),(17,2,"East")]);
+    Ok(())
+}
