@@ -524,6 +524,20 @@ pub fn entity(input: TokenStream) -> TokenStream {
         quote! {}
     };
 
+    let sqlite_named_methods = if sqlite_enabled {
+        quote! {
+            fn from_row_sqlite(row: &::rquery_orm::SqliteRow<'_, '_>) -> anyhow::Result<Self> {
+                Ok(<Self as ::rquery_orm::FromSqliteRow>::from_sqlite_row(row)?)
+            }
+
+            fn supports_sqlite() -> bool {
+                true
+            }
+        }
+    } else {
+        quote! {}
+    };
+
     let expanded = quote! {
         impl ::rquery_orm::mapping::Entity for #struct_name {
             fn table() -> &'static ::rquery_orm::mapping::TableMeta {
@@ -547,6 +561,7 @@ pub fn entity(input: TokenStream) -> TokenStream {
             fn from_row_pg(row: &tokio_postgres::Row) -> anyhow::Result<Self> {
                 Ok(Self { #(#from_pg_fields),* })
             }
+            #sqlite_named_methods
         }
 
         impl ::rquery_orm::mapping::FromRowWithPrefix for #struct_name {

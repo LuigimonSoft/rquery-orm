@@ -24,12 +24,60 @@ pub enum SqliteMappingError {
 
 /// A borrowed SQLite result row. Reads do not perform storage-class coercion.
 pub struct SqliteRow<'row, 'stmt> {
-    row: &'row Row<'stmt>,
+    source: RowSource<'row, 'stmt>,
+}
+
+enum RowSource<'row, 'stmt> {
+    Native(&'row Row<'stmt>),
+    Owned(&'row OwnedSqliteRow),
+}
+
+// Preserve storage classes, including invalid UTF-8 TEXT, across the worker
+// boundary. rusqlite's owned Value::Text requires valid UTF-8.
+pub(crate) enum OwnedSqliteValue {
+    Null,
+    Integer(i64),
+    Real(f64),
+    Text(Vec<u8>),
+    Blob(Vec<u8>),
+}
+
+impl From<ValueRef<'_>> for OwnedSqliteValue {
+    fn from(value: ValueRef<'_>) -> Self {
+        match value {
+            ValueRef::Null => Self::Null,
+            ValueRef::Integer(value) => Self::Integer(value),
+            ValueRef::Real(value) => Self::Real(value),
+            ValueRef::Text(value) => Self::Text(value.to_vec()),
+            ValueRef::Blob(value) => Self::Blob(value.to_vec()),
+        }
+    }
+}
+
+impl OwnedSqliteValue {
+    fn as_ref(&self) -> ValueRef<'_> {
+        match self {
+            Self::Null => ValueRef::Null,
+            Self::Integer(value) => ValueRef::Integer(*value),
+            Self::Real(value) => ValueRef::Real(*value),
+            Self::Text(value) => ValueRef::Text(value),
+            Self::Blob(value) => ValueRef::Blob(value),
+        }
+    }
+}
+
+pub(crate) struct OwnedSqliteRow {
+    pub(crate) columns: std::sync::Arc<Vec<String>>,
+    pub(crate) values: Vec<OwnedSqliteValue>,
 }
 
 impl<'row, 'stmt> SqliteRow<'row, 'stmt> {
     pub fn new(row: &'row Row<'stmt>) -> Self {
-        Self { row }
+        Self { source: RowSource::Native(row) }
+    }
+
+    pub(crate) fn from_owned(row: &'row OwnedSqliteRow) -> Self {
+        Self { source: RowSource::Owned(row) }
     }
 
     pub fn get<T: FromSqliteValue>(&self, column: &str) -> Result<T, SqliteMappingError> {
@@ -37,12 +85,22 @@ impl<'row, 'stmt> SqliteRow<'row, 'stmt> {
     }
 
     fn value(&self, column: &str) -> Result<ValueRef<'_>, SqliteMappingError> {
-        self.row.get_ref(column).map_err(|error| match error {
-            rusqlite::Error::InvalidColumnName(_) => SqliteMappingError::MissingColumn {
-                column: column.to_owned(),
-            },
-            _ => SqliteMappingError::ReadFailure { column: column.to_owned() },
-        })
+        match &self.source {
+            RowSource::Native(row) => row.get_ref(column).map_err(|error| match error {
+                rusqlite::Error::InvalidColumnName(_) => SqliteMappingError::MissingColumn {
+                    column: column.to_owned(),
+                },
+                _ => SqliteMappingError::ReadFailure { column: column.to_owned() },
+            }),
+            RowSource::Owned(row) => {
+                // Match rusqlite's ASCII case-insensitive, first-column lookup.
+                let index = row.columns.iter()
+                    .position(|name| name.eq_ignore_ascii_case(column))
+                    .ok_or_else(|| SqliteMappingError::MissingColumn { column: column.to_owned() })?;
+                row.values.get(index).map(OwnedSqliteValue::as_ref)
+                    .ok_or_else(|| SqliteMappingError::ReadFailure { column: column.to_owned() })
+            }
+        }
     }
 
     /// Concatenate the prefix and column exactly; e.g. "t_" and "Id".

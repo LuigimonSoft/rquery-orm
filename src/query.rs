@@ -680,14 +680,24 @@ where
     }
 
     pub async fn to_list_async(self) -> Result<Vec<T>> {
-        if self.dialect == SqlDialect::Sqlite {
-            self.try_to_sql()?;
-            return Err(anyhow::anyhow!("SQLite query execution is not implemented yet"));
-        }
+        // Validate SQLite syntax before looking up the connection.
+        let (sql, params) = if self.dialect == SqlDialect::Sqlite {
+            self.try_to_sql()?
+        } else {
+            self.to_sql()
+        };
         let db = self.db.clone().ok_or_else(|| anyhow::anyhow!("database reference not set"))?;
-        let (sql, params) = self.to_sql();
+        if (self.dialect == SqlDialect::Sqlite) != matches!(db.as_ref(), DatabaseRef::Sqlite(_)) {
+            anyhow::bail!("SQLite query dialect and database backend do not match");
+        }
         match db.as_ref() {
-            DatabaseRef::Sqlite(_) => anyhow::bail!("SQLite query execution is not implemented yet"),
+            DatabaseRef::Sqlite(conn) => {
+                if !T::supports_sqlite() {
+                    return Err(crate::SqliteQueryError::MappingNotEnabled.into());
+                }
+                let rows = conn.query_rows(sql, params).await?;
+                rows.iter().map(|row| T::from_row_sqlite(&crate::SqliteRow::from_owned(row))).collect()
+            }
             DatabaseRef::Mssql(conn) => {
                 let mut guard = conn.lock().await;
                 let mut boxed: Vec<Box<dyn tiberius::ToSql + Send + Sync>> = Vec::new();

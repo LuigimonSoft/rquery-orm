@@ -24,7 +24,10 @@
   nullable values and redacted typed conversion errors.
 - SQLite connection and dialect contracts on Linux, macOS and Windows.
 
+- SQLite single-entity SELECT execution and bound parameters for all SqlParam
+  variants through GenericRepository, with opt-in entity mapping.
+
 ### Limitations
 
-- SQLite repository query execution, CRUD and explicit transaction APIs
+- SQLite DualQuery, dictionary terminals, CRUD and explicit transaction APIs
   are not yet supported. This is an incremental development milestone.

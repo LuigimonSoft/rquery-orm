@@ -127,9 +127,14 @@ async fn sqlite_select_binds_all_portable_parameter_variants() -> anyhow::Result
     }
     // COALESCE is a trusted SQL expression, with the NULL value bound as a parameter.
     predicate = predicate.and(col!("COALESCE(Probe.Optional, '')").eq(Expr::Param(SqlParam::Text(String::new()))))
-        .and(Expr::Param(SqlParam::Null).eq(Expr::Param(SqlParam::Null)).or(col!("Probe.Id").eq(Expr::Param(SqlParam::I32(7)))));
+        .and(Expr::Binary {
+            left: Box::new(Expr::Param(SqlParam::Null)),
+            op: "IS",
+            right: Box::new(col!("NULL")),
+        });
     let rows = repo.Select().Where(predicate).to_list_async().await?;
     assert_eq!(rows, vec![Probe { id: 7, large: i64::MAX, flag: true, name: "Ada".into(), guid, amount: amount.to_string(), stamp, optional: None }]);
+    assert!(repo.Select().Where(col!("Probe.Data").eq(Expr::Param(SqlParam::Bytes(vec![0, 255, 43])))).to_list_async().await?.is_empty());
     // SQL NULL equality is UNKNOWN, not true.
     assert!(repo.Select().Where(col!("Probe.Optional").eq(Expr::Param(SqlParam::Null))).to_list_async().await?.is_empty());
     Ok(())

@@ -1,6 +1,8 @@
 //! Async access to a single SQLite connection.
 use anyhow::Result;
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{params_from_iter, types::Value, Connection, OpenFlags};
+use crate::query::SqlParam;
+use crate::sqlite_mapping::OwnedSqliteRow;
 use std::{path::Path, sync::Arc, time::Duration};
 use tokio::sync::{Mutex, Semaphore};
 
@@ -31,6 +33,39 @@ pub enum SqliteBatchError {
     Rollback(#[source] rusqlite::Error),
     #[error("SQLite connection is closed or unusable")]
     Unusable,
+}
+
+/// SELECT execution errors. Driver error messages and SQL/values are not exposed.
+#[derive(Debug, thiserror::Error)]
+pub enum SqliteQueryError {
+    #[error("SQLite entity mapping is not enabled")]
+    MappingNotEnabled,
+    #[error("SQLite SELECT requires a read-only statement")]
+    NotReadOnly,
+    #[error("SQLite query preparation failed")]
+    Prepare,
+    #[error("SQLite query execution failed")]
+    Execute,
+    #[error("SQLite query row could not be read")]
+    Read,
+    #[error("SQLite blocking worker unavailable")]
+    WorkerUnavailable,
+    #[error("SQLite blocking worker failed")]
+    Worker,
+}
+
+fn bind_value(param: SqlParam) -> Value {
+    match param {
+        SqlParam::I32(value) => Value::Integer(i64::from(value)),
+        SqlParam::I64(value) => Value::Integer(value),
+        SqlParam::Bool(value) => Value::Integer(if value { 1 } else { 0 }),
+        SqlParam::Text(value) => Value::Text(value),
+        SqlParam::Uuid(value) => Value::Text(value.to_string()),
+        SqlParam::Decimal(value) => Value::Text(value.to_string()),
+        SqlParam::DateTime(value) => Value::Text(value.to_string()),
+        SqlParam::Bytes(value) => Value::Blob(value),
+        SqlParam::Null => Value::Null,
+    }
 }
 
 // Owns the native connection and ensures its destructor runs off the executor.
@@ -103,6 +138,34 @@ impl SqliteConnection {
             }
             Ok(())
         }).await?
+    }
+
+    /// Execute a read-only query on this connection's serialized blocking worker.
+    /// Native statements and rows never cross the worker boundary.
+    pub(crate) async fn query_rows(
+        &self, sql: String, params: Vec<SqlParam>,
+    ) -> Result<Vec<OwnedSqliteRow>> {
+        let guard = self.inner.clone().lock_owned().await;
+        let permit = BLOCKING_JOBS.acquire().await.map_err(|_| SqliteQueryError::WorkerUnavailable)?;
+        tokio::task::spawn_blocking(move || -> Result<Vec<OwnedSqliteRow>> {
+            let _permit = permit;
+            let connection = guard.0.as_ref().ok_or(SqliteBatchError::Unusable)?;
+            let mut statement = connection.prepare(&sql).map_err(|_| SqliteQueryError::Prepare)?;
+            if !statement.readonly() {
+                return Err(SqliteQueryError::NotReadOnly.into());
+            }
+            let columns = Arc::new(statement.column_names().into_iter().map(str::to_owned).collect::<Vec<_>>());
+            let values = params.into_iter().map(bind_value).collect::<Vec<_>>();
+            let mut rows = statement.query(params_from_iter(values.iter())).map_err(|_| SqliteQueryError::Execute)?;
+            let mut result = Vec::new();
+            while let Some(row) = rows.next().map_err(|_| SqliteQueryError::Read)? {
+                let values = (0..columns.len())
+                    .map(|index| row.get_ref(index).map(Into::into).map_err(|_| SqliteQueryError::Read))
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                result.push(OwnedSqliteRow { columns: columns.clone(), values });
+            }
+            Ok(result)
+        }).await.map_err(|_| SqliteQueryError::Worker)?
     }
 
     /// Execute trusted SQL. A started batch may finish after caller cancellation.
