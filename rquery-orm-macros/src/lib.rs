@@ -78,7 +78,12 @@ pub fn entity(input: TokenStream) -> TokenStream {
                                 }
                             }
                         }
-                    } else if tp.path.is_ident("String") {
+                    } else if tp.path.is_ident("String")
+                        || (sqlite_enabled && {
+                            let names: Vec<_> = tp.path.segments.iter()
+                                .map(|segment| segment.ident.to_string()).collect();
+                            names == ["std", "string", "String"] || names == ["alloc", "string", "String"]
+                        }) {
                         is_string = true;
                     }
                 }
@@ -303,40 +308,24 @@ pub fn entity(input: TokenStream) -> TokenStream {
                     });
                     if first_key_col.is_empty() {
                         first_key_col = col_name.clone();
+                        dictionary_key_methods = quote! {
+                            fn sqlite_dictionary_key_kind() -> Option<::rquery_orm::DictionaryKeyKind> {
+                                ::rquery_orm::DictionaryKey::kind_of::<#ty>()
+                            }
+                            fn sqlite_dictionary_key(&self) -> Option<::rquery_orm::DictionaryKey> {
+                                ::rquery_orm::DictionaryKey::from_key(&self.#ident)
+                            }
+                        };
                         if let syn::Type::Path(tp) = &ty {
                             if tp.qself.is_none() {
                                 if tp.path.is_ident("i32") {
-                                    dictionary_key_methods = quote! {
-                                        fn sqlite_dictionary_key_kind() -> Option<::rquery_orm::DictionaryKeyKind> {
-                                            Some(::rquery_orm::DictionaryKeyKind::Int)
-                                        }
-                                        fn sqlite_dictionary_key(&self) -> Option<::rquery_orm::DictionaryKey> {
-                                            Some(::rquery_orm::DictionaryKey::Int(self.#ident))
-                                        }
-                                    };
-                                    key_trait_impls.push(quote! { impl ::rquery_orm::mapping::KeyAsInt for #struct_name { fn key(&self) -> i32 { self.#ident } } });
+                                                                        key_trait_impls.push(quote! { impl ::rquery_orm::mapping::KeyAsInt for #struct_name { fn key(&self) -> i32 { self.#ident } } });
                                 } else if tp.path.is_ident("String") {
-                                    dictionary_key_methods = quote! {
-                                        fn sqlite_dictionary_key_kind() -> Option<::rquery_orm::DictionaryKeyKind> {
-                                            Some(::rquery_orm::DictionaryKeyKind::String)
-                                        }
-                                        fn sqlite_dictionary_key(&self) -> Option<::rquery_orm::DictionaryKey> {
-                                            Some(::rquery_orm::DictionaryKey::String(self.#ident.clone()))
-                                        }
-                                    };
-                                    key_trait_impls.push(quote! { impl ::rquery_orm::mapping::KeyAsString for #struct_name { fn key(&self) -> String { self.#ident.clone() } } });
+                                                                        key_trait_impls.push(quote! { impl ::rquery_orm::mapping::KeyAsString for #struct_name { fn key(&self) -> String { self.#ident.clone() } } });
                                 } else {
                                     let last = tp.path.segments.last().unwrap().ident.to_string();
                                     if last == "Uuid" {
-                                        dictionary_key_methods = quote! {
-                                            fn sqlite_dictionary_key_kind() -> Option<::rquery_orm::DictionaryKeyKind> {
-                                                Some(::rquery_orm::DictionaryKeyKind::Guid)
-                                            }
-                                            fn sqlite_dictionary_key(&self) -> Option<::rquery_orm::DictionaryKey> {
-                                                Some(::rquery_orm::DictionaryKey::Guid(self.#ident))
-                                            }
-                                        };
-                                        key_trait_impls.push(quote! { impl ::rquery_orm::mapping::KeyAsGuid for #struct_name { fn key(&self) -> uuid::Uuid { self.#ident } } });
+                                                                                key_trait_impls.push(quote! { impl ::rquery_orm::mapping::KeyAsGuid for #struct_name { fn key(&self) -> uuid::Uuid { self.#ident } } });
                                     }
                                 }
                             }

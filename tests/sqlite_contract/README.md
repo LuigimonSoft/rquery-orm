@@ -155,6 +155,10 @@ an invalid present row is a typed error. Composite/partial-key detection is
 already covered by the entity mapping target. The legacy required-pair signature is unchanged. The optional terminal is isolated in its own target. RED run 50003709798
 confirmed five runtime/dialect failures and the expected missing-method E0599. Both targets are mandatory on each OS; the optional step
 runs even if the required target fails, and Sonar remains GREEN-only.
+Review RED 50016743902 isolated qualified/aliased integer recognition.
+Review coverage includes manual hooks, malformed keys, case-sensitive text,
+limits before duplicates, six legacy panic contracts, and a real PostgreSQL
+backend mismatch at Top(0) in it_pg.
 DualQuery::new(PlaceholderStyle) retains legacy SQL; with_dialect and try_to_sql
 provide explicit SQLite generation and validation. SQLite requires an explicit
 INNER or LEFT JOIN, rejects negative limits, and binds ON before WHERE.
@@ -187,7 +191,13 @@ exactly one key of the terminal's requested Rust type, even for Top(0).
 Reject composite keys rather than silently using their first component.
 DictionaryError is additive; existing public enums are unchanged.
 The derive emits default-compatible FromRowNamed hooks for key kind and
-extraction from mapped entities, using the existing first-key type recognition.
+extraction from mapped entities, resolving the actual first-key Rust type
+with TypeId and safe Any downcasts. This recognizes qualified types and
+aliases independently of the legacy KeyAs* trait generation. The opt-in
+derive additionally recognizes qualified std::string::String (and
+alloc::string::String) for the generated server string decoder; arbitrary
+String aliases may still fail to compile in that legacy decoder. No new
+bounds are placed on Query or Entity.
 Manual implementations may opt in to these hooks. Key count is checked before
 extraction, so composite metadata is never reduced to its first component.
 HashMap iteration order is unspecified. Dictionary key extraction

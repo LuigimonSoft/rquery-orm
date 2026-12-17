@@ -372,3 +372,39 @@ async fn dictionary_legacy_postgres_string_retains_stub() {
     let _ = rquery_orm::Query::<LegacyManual>::with_dialect("Numbers", rquery_orm::SqlDialect::Postgres)
         .ToDictionaryKeyStringAsync().await;
 }
+
+#[derive(Entity, Debug, PartialEq)]
+#[table(name = "Texts", sqlite)]
+struct QualifiedString {
+    #[key(name = "Id")]
+    id: std::string::String,
+}
+
+type GuidAlias = uuid::Uuid;
+
+#[derive(Entity, Debug, PartialEq)]
+#[table(name = "Guids", sqlite)]
+struct AliasedGuid {
+    #[key(name = "Id")]
+    id: GuidAlias,
+}
+
+#[tokio::test]
+async fn sqlite_dictionary_recognizes_qualified_string_and_aliased_uuid() -> anyhow::Result<()> {
+    let repo = GenericRepository::<QualifiedString>::new(fixture().await?);
+    let rows = repo.Select().ToDictionaryKeyStringAsync().await?;
+    assert_eq!(rows.get("alpha"), Some(&QualifiedString { id: "alpha".into() }));
+    assert!(repo.Select().Top(0).ToDictionaryKeyStringAsync().await?.is_empty());
+    let repo = GenericRepository::<AliasedGuid>::new(fixture().await?);
+    let id = uuid::Uuid::parse_str("12345678-1234-5678-9abc-def012345678")?;
+    let rows = repo.Select().ToDictionaryKeyGuidAsync().await?;
+    assert_eq!(rows.get(&id), Some(&AliasedGuid { id }));
+    assert!(repo.Select().Top(0).ToDictionaryKeyGuidAsync().await?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn unsupported_dictionary_key_helpers_return_none() {
+    assert!(rquery_orm::DictionaryKey::kind_of::<i64>().is_none());
+    assert!(rquery_orm::DictionaryKey::from_key(&42_i64).is_none());
+}
