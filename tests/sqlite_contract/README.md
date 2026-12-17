@@ -11,11 +11,40 @@ are implemented. They are not counted as passing tests.
 Use Query::with_dialect(table, SqlDialect::Sqlite).try_to_sql() for checked
 SELECT generation. Numbered parameters use ?1, ?2, etc. RIGHT/FULL JOIN
 are deliberately unsupported in this initial milestone; use INNER/LEFT JOIN.
-The legacy infallible to_sql API is unchecked. No SQLite connection or
-execution is available yet. DualQuery and DML generation are future work.
+The legacy infallible to_sql API is unchecked. SQLite connection support is available; ORM query
+execution is not available yet. DualQuery and DML generation are future work.
 
 The table name, column names and OrderBy strings are trusted SQL fragments;
 only values passed as parameters are bound.
+
+## Connection milestone
+
+The new executable Rust target tests/it_sqlite_connection.rs is named
+it_sqlite_connection in Cargo. It covers the backend kind, in-memory isolation,
+file persistence, failed opens, default foreign key enforcement and bounded
+busy waits. The CI runs it independently after the dialect contracts.
+The API accepts paths (including ":memory:") and exposes an async
+execute_batch on the SQLite handle for trusted SQL fixture/DDL only.
+ORM mapping, CRUD, read-only/open-existing options, cancellation guarantees
+and transaction APIs are separate milestones; no contract is waived.
+The driver uses bundled rusqlite =0.32.1, an eight-job global blocking limit,
+one serialized connection per handle and a two-second SQLite busy timeout.
+Started batches may finish after caller cancellation. SQL batches are trusted input only.
+Empty paths are rejected; SQLite URI interpretation is disabled. Open, setup
+and worker errors are exposed through SqliteConnectionError. Unfinished
+transactions are rolled back before reuse; a failed rollback discards the
+connection. Use close().await for deterministic native resource release across
+all shared references; repeated closes succeed, and operations on a closed
+handle return SqliteBatchError::Unusable. Implicit last-handle destruction
+is dispatched off the async executor, including when the handle outlives
+the Tokio runtime. Implicit destruction is asynchronous; await close() when
+file removal or immediate resource release is required.
+
+Compatibility: adding Sqlite to the public DbKind and DatabaseRef enums
+requires downstream exhaustive matches to add a Sqlite arm (or wildcard).
+This breaking API change is recorded in the root [CHANGELOG.md](../../CHANGELOG.md)
+under Unreleased; the next release containing it requires at least 0.2.0.
+Publishing and the actual version bump are reserved for the release milestone.
 
 ## Acceptance matrix
 
@@ -35,7 +64,7 @@ only values passed as parameters are bound.
 Proposed APIs in the draft: SqlDialect::Sqlite, Query::with_dialect,
 try_to_sql(), connect_sqlite(path), and an async execute_batch method on the
 SQLite handle. These are design proposals, not approved API changes.
-Driver, transactions, migration, mapping, and composite key API decisions
+Transactions, migration, mapping, and composite key API decisions
 remain open. No ignored tests or false success assertions should substitute
 for real acceptance coverage.
 

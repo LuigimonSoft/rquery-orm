@@ -5,7 +5,7 @@ use async_trait::async_trait;
 
 use crate::db::{DatabaseRef, DbKind};
 use crate::mapping::{Entity, FromRowNamed, Persistable, Validatable};
-use crate::query::{DualQuery, Expr, PlaceholderStyle, Query, SqlParam};
+use crate::query::{DualQuery, Expr, PlaceholderStyle, Query, SqlDialect, SqlParam};
 use crate::repository::{Crud, QueryExecutor, Repository};
 use anyhow::{anyhow, Result};
 
@@ -38,11 +38,12 @@ where
     T: Entity + FromRowNamed + Validatable + Persistable + Send + Sync,
 {
     fn Select(&self) -> Query<T> {
-        let style = match self.db.as_ref().kind() {
-            DbKind::Mssql => PlaceholderStyle::AtP,
-            DbKind::Postgres => PlaceholderStyle::Dollar,
+        let dialect = match self.db.as_ref().kind() {
+            DbKind::Mssql => SqlDialect::Mssql,
+            DbKind::Postgres => SqlDialect::Postgres,
+            DbKind::Sqlite => SqlDialect::Sqlite,
         };
-        Query::new(T::table().name, style).with_db(self.db.clone())
+        Query::with_dialect(T::table().name, dialect).with_db(self.db.clone())
     }
 
     async fn get_by_key_async(&self, key: SqlParam) -> Result<Option<T>> {
@@ -64,7 +65,7 @@ where
     pub fn Select(&self) -> DualQuery<T, U> {
         let style = match self.db.as_ref().kind() {
             DbKind::Mssql => PlaceholderStyle::AtP,
-            DbKind::Postgres => PlaceholderStyle::Dollar,
+            DbKind::Postgres | DbKind::Sqlite => PlaceholderStyle::Dollar,
         };
         DualQuery::<T, U>::new(style).with_db(self.db.clone())
     }
@@ -80,6 +81,7 @@ where
         let style = match self.db.as_ref().kind() {
             DbKind::Mssql => PlaceholderStyle::AtP,
             DbKind::Postgres => PlaceholderStyle::Dollar,
+            DbKind::Sqlite => return Err(anyhow!("SQLite CRUD is not implemented yet")),
         };
         let (sql, params, _has_identity) = entity.build_insert(style);
         execute(&self.db, &sql, &params).await.map(|_| ())
@@ -90,6 +92,7 @@ where
         let style = match self.db.as_ref().kind() {
             DbKind::Mssql => PlaceholderStyle::AtP,
             DbKind::Postgres => PlaceholderStyle::Dollar,
+            DbKind::Sqlite => return Err(anyhow!("SQLite CRUD is not implemented yet")),
         };
         let (sql, params) = entity.build_update(style);
         execute(&self.db, &sql, &params).await.map(|_| ())
@@ -99,6 +102,7 @@ where
         let style = match self.db.as_ref().kind() {
             DbKind::Mssql => PlaceholderStyle::AtP,
             DbKind::Postgres => PlaceholderStyle::Dollar,
+            DbKind::Sqlite => return Err(anyhow!("SQLite CRUD is not implemented yet")),
         };
         let (sql, params) = entity.build_delete(style);
         execute(&self.db, &sql, &params).await.map(|_| ())
@@ -108,6 +112,7 @@ where
         let style = match self.db.as_ref().kind() {
             DbKind::Mssql => PlaceholderStyle::AtP,
             DbKind::Postgres => PlaceholderStyle::Dollar,
+            DbKind::Sqlite => return Err(anyhow!("SQLite CRUD is not implemented yet")),
         };
         let (sql, params) = T::build_delete_by_key(key, style);
         execute(&self.db, &sql, &params).await.map(|_| ())
@@ -121,6 +126,7 @@ impl<T> Repository<T> for GenericRepository<T> where
 
 async fn execute(db: &Arc<DatabaseRef>, sql: &str, params: &[SqlParam]) -> Result<u64> {
     match db.as_ref() {
+        DatabaseRef::Sqlite(_) => anyhow::bail!("SQLite CRUD is not implemented yet"),
         DatabaseRef::Mssql(conn) => {
             let mut guard = conn.lock().await;
             let mut boxed: Vec<Box<dyn tiberius::ToSql + Send + Sync>> = Vec::new();

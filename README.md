@@ -16,6 +16,8 @@ async fn main() -> anyhow::Result<()> {
 
 For SQL Server use `connect_mssql` instead.
 
+See [CHANGELOG.md](CHANGELOG.md) for unreleased SQLite compatibility changes.
+
 ## Declaring an entity
 Annotate your struct with `#[derive(Entity)]` and mark each column:
 ```rust
