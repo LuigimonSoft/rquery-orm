@@ -272,6 +272,27 @@ writes, new composite-key API, generated keys, transactions or migrations
 are included.
 Linux uses existing LCOV instrumentation and Sonar remains GREEN-only.
 
+## Explicit-key UPDATE milestone (RED)
+
+The existing Crud::update_async(&entity) -> anyhow::Result<()> is the only
+write operation under test. A SQLite opt-in entity with one explicit i32
+key updates the matching row's non-key fields, including ordinary apostrophe
+text, i64, bool and nullable text. A second row must remain unchanged.
+The fixture has a physical primary key and a BEFORE UPDATE OF Id trigger
+that rejects even an assignment of the key to itself; the key belongs in
+the predicate, not SET. Constant DDL/DML is fixture setup only.
+
+Proposed missing-row contract for this increment: zero matches is a successful
+no-op, consistent with the existing server update path which discards the
+affected-row count. No insert/upsert is implied. Updating identical values
+also succeeds. The issue requires defining not-found semantics but does not
+prescribe an error for zero matches. Existing API and legacy behavior remain
+unchanged. No DELETE, composite-key API, transactions or migrations.
+
+Expected RED: all three tests compile and fail at runtime at the existing
+SQLite CRUD guard. No production changes. Linux uses existing LCOV
+instrumentation and Sonar remains GREEN-only.
+
 ## Acceptance matrix
 
 | Contract | Required executable coverage |
