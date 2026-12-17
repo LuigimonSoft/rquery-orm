@@ -222,9 +222,19 @@ RED run 50023983984 confirmed all three failures at the SQLite CRUD guard.
 GREEN adds an opt-in Persistable values hook, quoted identifiers, numbered
 binding and INSERT OR ABORT on the existing serialized worker. Exactly one
 explicit non-identity key with a non-NULL value is required. Duplicate
-conflicts are errors even under a schema REPLACE policy. No dependencies,
+conflicts are errors even under schema REPLACE or IGNORE policies, provided
+physical PRIMARY KEY/UNIQUE enforces key uniqueness. Metadata alone does not
+prevent duplicates. Triggers are outside the no-overwrite guarantee; direct
+affected-row count excludes trigger side effects, so a count error does not
+assert their absence. No dependencies,
 server behavior, generated keys, update/delete, transactions or migrations
 are changed. A dispatched write can finish after cancellation.
+Review RED 50027363658 confirmed duplicate hook columns were accepted.
+GREEN rejects ASCII case-insensitive duplicate names before SQL construction,
+including repeated non-key names. Review contracts also cover manual missing/
+NULL keys, validation, composite/ignored keys, default hooks, legacy SQL,
+physical uniqueness, CHECK/NOT NULL/FK and RAISE(IGNORE), UUID/Decimal/BLOB,
+quoted names and physical defaults for excluded columns.
 Linux uses the existing instrumented test path and Sonar remains GREEN-only.
 
 ## Acceptance matrix

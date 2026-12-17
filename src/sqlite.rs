@@ -65,6 +65,8 @@ pub enum SqliteInsertError {
     ExplicitKeyRequired,
     #[error("SQLite INSERT requires a non-NULL bound key")]
     MissingKeyValue,
+    #[error("SQLite INSERT contains a duplicate column")]
+    DuplicateColumn,
     #[error("SQLite INSERT preparation failed")]
     Prepare,
     #[error("SQLite INSERT execution failed")]

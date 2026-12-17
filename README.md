@@ -111,11 +111,18 @@ The existing `Crud::insert_async(&entity)` supports SQLite opt-in entities
 with exactly one explicit, non-identity key included in the bound values.
 The derive honors existing INSERT exclusion attributes; identifiers are
 quoted and values use numbered parameters. INSERT OR ABORT rejects conflicts
-even if the schema specifies REPLACE or IGNORE. No generated keys, upsert,
+even if the schema specifies REPLACE or IGNORE. Key uniqueness requires a
+physical PRIMARY KEY or UNIQUE constraint on the key; #[key] is metadata,
+not a constraint. Without physical uniqueness, repeated keys can be inserted.
+Triggers are outside the no-overwrite guarantee. The affected-row check
+measures direct SQLite changes only; a count error does not imply absence
+of trigger side effects. No generated keys, upsert,
 UPDATE, DELETE or transaction APIs are introduced. As with the existing
 blocking worker, a dispatched write may finish after caller cancellation.
 Manual Persistable implementations can opt in through sqlite_insert_values;
-the default remains unsupported.
+the default remains unsupported. Hook column names must be unique using
+ASCII case-insensitive comparison; duplicates return DuplicateColumn before
+SQL is constructed.
 
 ## Building queries
 All queries start from a `GenericRepository` tied to an entity. Chaining methods configures the SQL without executing it until an async terminal call:

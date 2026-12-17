@@ -235,6 +235,8 @@ impl<const MODE: u8> Persistable for ManualInsert<MODE> {
             2 => values.retain(|(name, _)| *name != "Id"),
             3 => values[0].1 = SqlParam::Null,
             5 => values.push(("NAME", SqlParam::Text("Other".into()))),
+            6 => values.iter_mut().find(|(name, _)| *name == "Name").unwrap().1 = SqlParam::Null,
+            7 => values.push(("Id", SqlParam::I32(10))),
             _ => {}
         }
         Some(values)
@@ -248,10 +250,15 @@ async fn sqlite_insert_manual_hook_rejects_repeated_columns() -> anyhow::Result<
     let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
     let repo = GenericRepository::<ManualInsert<1>>::new(DatabaseRef::Sqlite(conn.clone()));
     let error = repo.insert_async(&ManualInsert).await.unwrap_err();
-    assert!(error.to_string().to_lowercase().contains("duplicate column"), "{error}");
+    assert!(matches!(error.downcast_ref::<SqliteInsertError>(), Some(SqliteInsertError::DuplicateColumn)));
+    assert_eq!(error.to_string(), "SQLite INSERT contains a duplicate column");
     let repo = GenericRepository::<ManualInsert<5>>::new(DatabaseRef::Sqlite(conn.clone()));
     let error = repo.insert_async(&ManualInsert).await.unwrap_err();
-    assert!(error.to_string().to_lowercase().contains("duplicate column"), "{error}");
+    assert!(matches!(error.downcast_ref::<SqliteInsertError>(), Some(SqliteInsertError::DuplicateColumn)));
+    assert_eq!(error.to_string(), "SQLite INSERT contains a duplicate column");
+    let repo = GenericRepository::<ManualInsert<7>>::new(DatabaseRef::Sqlite(conn.clone()));
+    let error = repo.insert_async(&ManualInsert).await.unwrap_err();
+    assert!(matches!(error.downcast_ref::<SqliteInsertError>(), Some(SqliteInsertError::DuplicateColumn)));
     assert!(GenericRepository::<Record>::new(db).Select().to_list_async().await?.is_empty());
     Ok(())
 }
@@ -311,6 +318,12 @@ async fn sqlite_insert_constraint_and_zero_count_errors_leave_connection_usable(
     conn.execute_batch("CREATE TABLE Allowed (Id INTEGER PRIMARY KEY); INSERT INTO Allowed VALUES (1), (2), (3), (4);
         CREATE TABLE InsertRecords (Id INTEGER PRIMARY KEY REFERENCES Allowed(Id), Name TEXT NOT NULL, Quantity INTEGER CHECK (Quantity > 0), Active INTEGER, Stamp TEXT, Note TEXT);
         CREATE TRIGGER skip_record BEFORE INSERT ON InsertRecords WHEN NEW.Id = 3 BEGIN SELECT RAISE(IGNORE); END;").await?;
+    let manual = GenericRepository::<ManualInsert<6>>::new(DatabaseRef::Sqlite(conn.clone()));
+    // Id 8 is allowed so this fixture specifically fails NOT NULL on Name.
+    conn.execute_batch("INSERT INTO Allowed VALUES (8);").await?;
+    let error = manual.insert_async(&ManualInsert).await.unwrap_err();
+    assert!(matches!(error.downcast_ref::<SqliteInsertError>(), Some(SqliteInsertError::Execute)));
+    assert_eq!(error.to_string(), "SQLite INSERT execution failed");
     let repo = GenericRepository::<Record>::new(db);
     for value in [record(1, "Check fixture", -1, true, None), record(99, "Foreign fixture", 1, true, None)] {
         let error = repo.insert_async(&value).await.unwrap_err();
@@ -354,6 +367,146 @@ async fn sqlite_insert_rejects_composite_and_ignored_keys() -> anyhow::Result<()
     let repo = GenericRepository::<IgnoredInsertKey>::new(DatabaseRef::Sqlite(conn.clone()));
     let error = repo.insert_async(&IgnoredInsertKey { id: 1 }).await.unwrap_err();
     assert!(matches!(error.downcast_ref::<SqliteInsertError>(), Some(SqliteInsertError::MissingKeyValue)));
+    assert!(GenericRepository::<Record>::new(db).Select().to_list_async().await?.is_empty());
+    Ok(())
+}
+
+#[derive(Entity, Debug)]
+#[table(name = "Typed Inserts", sqlite)]
+struct TypedInsert {
+    #[key(name = "Record Id")]
+    id: uuid::Uuid,
+    #[column(name = "Amount Text")]
+    amount: String,
+    #[column(name = "Ignored Value", ignore)]
+    ignored: String,
+    #[column(name = "Server Default", ignore_in_insert)]
+    defaulted: String,
+}
+
+// This manual adapter supplies Decimal and BLOB values without depending
+// on the server derive decoders for those types.
+#[derive(Debug)]
+struct TypedManual {
+    base: TypedInsert,
+    amount: rust_decimal::Decimal,
+    bytes: Vec<u8>,
+}
+impl Entity for TypedManual {
+    fn table() -> &'static rquery_orm::TableMeta { TypedInsert::table() }
+}
+impl FromRowNamed for TypedManual {
+    fn from_row_ms(_: &tiberius::Row) -> anyhow::Result<Self> { anyhow::bail!("not used") }
+    fn from_row_pg(_: &tokio_postgres::Row) -> anyhow::Result<Self> { anyhow::bail!("not used") }
+    fn supports_sqlite() -> bool { true }
+}
+impl Validatable for TypedManual {
+    fn validate(&self) -> Result<(), Vec<String>> { self.base.validate() }
+}
+impl Persistable for TypedManual {
+    fn build_insert(&self, style: PlaceholderStyle) -> (String, Vec<SqlParam>, bool) {
+        self.base.build_insert(style)
+    }
+    fn build_update(&self, style: PlaceholderStyle) -> (String, Vec<SqlParam>) {
+        self.base.build_update(style)
+    }
+    fn build_delete(&self, style: PlaceholderStyle) -> (String, Vec<SqlParam>) {
+        self.base.build_delete(style)
+    }
+    fn build_delete_by_key(key: SqlParam, style: PlaceholderStyle) -> (String, Vec<SqlParam>) {
+        TypedInsert::build_delete_by_key(key, style)
+    }
+    fn sqlite_insert_values(&self) -> Option<Vec<(&'static str, SqlParam)>> {
+        let mut values = self.base.sqlite_insert_values()?;
+        values.iter_mut().find(|(name, _)| *name == "Amount Text")?.1 = SqlParam::Decimal(self.amount);
+        values.push(("Binary\"Data", SqlParam::Bytes(self.bytes.clone())));
+        Some(values)
+    }
+}
+
+#[tokio::test]
+async fn sqlite_insert_uuid_decimal_blob_exclusions_and_quoted_identifiers() -> anyhow::Result<()> {
+    let db = connect_sqlite(":memory:").await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    conn.execute_batch(r#"CREATE TABLE "Typed Inserts" (
+        "Record Id" TEXT PRIMARY KEY NOT NULL,
+        "Amount Text" TEXT NOT NULL,
+        "Ignored Value" TEXT NOT NULL DEFAULT 'ignored default',
+        "Server Default" TEXT NOT NULL DEFAULT 'insert default',
+        "Binary""Data" BLOB NOT NULL
+    ) WITHOUT ROWID;"#).await?;
+    let conn = conn.clone();
+    let repo = GenericRepository::<TypedManual>::new(db);
+    let id = uuid::Uuid::parse_str("12345678-1234-5678-9abc-def012345678")?;
+    let amount = rust_decimal::Decimal::from_str_exact("12345678901234567890.123400")?;
+    let value = TypedManual {
+        base: TypedInsert { id, amount: "not used".into(), ignored: "local ignored".into(), defaulted: "local default".into() },
+        amount, bytes: vec![0, 255, 42],
+    };
+    repo.insert_async(&value).await?;
+    // Constant read-back assertion via trusted fixture SQL: the public
+    // SELECT builder does not yet quote arbitrary table/column names.
+    conn.execute_batch(r#"CREATE TEMP TABLE Verified (N INTEGER CHECK (N = 1));
+        INSERT INTO Verified SELECT COUNT(*) FROM "Typed Inserts"
+        WHERE "Record Id" = '12345678-1234-5678-9abc-def012345678'
+          AND typeof("Record Id") = 'text'
+          AND "Amount Text" = '12345678901234567890.123400'
+          AND typeof("Amount Text") = 'text'
+          AND "Binary""Data" = X'00FF2A'
+          AND typeof("Binary""Data") = 'blob'
+          AND "Ignored Value" = 'ignored default'
+          AND "Server Default" = 'insert default';
+        INSERT INTO Verified SELECT COUNT(*) FROM "Typed Inserts";"#).await?;
+    Ok(())
+}
+
+#[derive(Debug)]
+struct LegacyPersistable;
+impl Entity for LegacyPersistable {
+    fn table() -> &'static rquery_orm::TableMeta { Record::table() }
+}
+impl FromRowNamed for LegacyPersistable {
+    fn from_row_ms(_: &tiberius::Row) -> anyhow::Result<Self> { Ok(Self) }
+    fn from_row_pg(_: &tokio_postgres::Row) -> anyhow::Result<Self> { Ok(Self) }
+    fn supports_sqlite() -> bool { true }
+}
+impl Validatable for LegacyPersistable {
+    fn validate(&self) -> Result<(), Vec<String>> { Ok(()) }
+}
+// Deliberately implements only the four pre-existing methods.
+impl Persistable for LegacyPersistable {
+    fn build_insert(&self, style: PlaceholderStyle) -> (String, Vec<SqlParam>, bool) {
+        record(8, "Manual", 3, true, None).build_insert(style)
+    }
+    fn build_update(&self, style: PlaceholderStyle) -> (String, Vec<SqlParam>) {
+        record(8, "Manual", 3, true, None).build_update(style)
+    }
+    fn build_delete(&self, style: PlaceholderStyle) -> (String, Vec<SqlParam>) {
+        record(8, "Manual", 3, true, None).build_delete(style)
+    }
+    fn build_delete_by_key(key: SqlParam, style: PlaceholderStyle) -> (String, Vec<SqlParam>) {
+        Record::build_delete_by_key(key, style)
+    }
+}
+
+#[tokio::test]
+async fn sqlite_insert_default_hook_and_legacy_sql_remain_compatible() -> anyhow::Result<()> {
+    let expected = record(8, "Manual", 3, true, None);
+    for (style, placeholders) in [(PlaceholderStyle::AtP, "@P1, @P2, @P3, @P4, @P5, @P6"),
+                                  (PlaceholderStyle::Dollar, "$1, $2, $3, $4, $5, $6")] {
+        let (sql, params, identity) = LegacyPersistable.build_insert(style);
+        assert_eq!(sql, format!("INSERT INTO InsertRecords (Id, Name, Quantity, Active, Stamp, Note) VALUES ({placeholders})"));
+        assert_eq!(params, vec![SqlParam::I32(8), SqlParam::Text("Manual".into()), SqlParam::I64(3),
+            SqlParam::Bool(true), SqlParam::DateTime(expected.stamp), SqlParam::Null]);
+        assert!(!identity);
+    }
+    assert!(LegacyPersistable.sqlite_insert_values().is_none());
+    let db = connect_sqlite(":memory:").await?;
+    setup(&db).await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    let repo = GenericRepository::<LegacyPersistable>::new(DatabaseRef::Sqlite(conn.clone()));
+    let error = repo.insert_async(&LegacyPersistable).await.unwrap_err();
+    assert!(matches!(error.downcast_ref::<SqliteInsertError>(), Some(SqliteInsertError::MappingNotEnabled)));
     assert!(GenericRepository::<Record>::new(db).Select().to_list_async().await?.is_empty());
     Ok(())
 }

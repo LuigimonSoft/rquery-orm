@@ -92,6 +92,12 @@ where
                 return Err(SqliteInsertError::ExplicitKeyRequired.into());
             }
             let values = entity.sqlite_insert_values().ok_or(SqliteInsertError::MappingNotEnabled)?;
+            let mut names = std::collections::HashSet::with_capacity(values.len());
+            for (name, _) in &values {
+                if !names.insert(name.to_ascii_lowercase()) {
+                    return Err(SqliteInsertError::DuplicateColumn.into());
+                }
+            }
             if !values.iter().any(|(column, value)| column.eq_ignore_ascii_case(key.column) && !matches!(value, SqlParam::Null)) {
                 return Err(SqliteInsertError::MissingKeyValue.into());
             }
@@ -101,7 +107,8 @@ where
             let columns = values.iter().map(|(name, _)| quote(name)).collect::<Vec<_>>();
             let placeholders = (1..=values.len()).map(|index| format!("?{index}")).collect::<Vec<_>>();
             // Override table-level REPLACE/IGNORE conflict policies: this
-            // terminal is a plain insert and must never overwrite a row.
+            // terminal does not replace rows on constraint conflicts. Physical
+            // uniqueness and trigger effects are the schema's responsibility.
             let sql = format!("INSERT OR ABORT INTO {} ({}) VALUES ({})",
                 quote(table.name), columns.join(", "), placeholders.join(", "));
             let params = values.into_iter().map(|(_, value)| value).collect();
