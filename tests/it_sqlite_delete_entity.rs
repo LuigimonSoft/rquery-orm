@@ -103,3 +103,86 @@ async fn sqlite_delete_entity_uuid_key_preserves_sibling() -> anyhow::Result<()>
     assert_eq!(repo.Select().to_list_async().await?, vec![GuidRecord { id: uuid::Uuid::parse_str("00000000-0000-0000-0000-000000000002")?, label: "Sibling".into() }]);
     Ok(())
 }
+
+use rquery_orm::{SqliteDeleteError, FromRowNamed, Persistable, PlaceholderStyle, Validatable};
+
+#[derive(Entity, Debug)]
+#[table(name = "EntityDeleteRecords")]
+struct LegacyRecord {
+    #[key(name = "Id")]
+    id: i32,
+}
+
+#[derive(Entity, Debug)]
+#[table(name = "EntityDeleteRecords", sqlite)]
+struct Keyless {
+    #[column(name = "Label")]
+    label: String,
+}
+
+#[derive(Entity, Debug)]
+#[table(name = "EntityDeleteRecords", sqlite)]
+struct Composite {
+    #[key(name = "Id")]
+    id: i32,
+    #[key(name = "Quantity")]
+    quantity: i64,
+}
+
+#[derive(Entity, Debug)]
+#[table(name = "EntityDeleteRecords", sqlite)]
+struct Identity {
+    #[key(name = "Id", is_identity = true)]
+    id: i32,
+}
+
+#[derive(Entity, Debug)]
+#[table(name = "EntityDeleteRecords", sqlite)]
+struct WideKey {
+    #[key(name = "Id")]
+    id: i64,
+}
+
+#[derive(Debug)]
+struct Manual;
+impl Entity for Manual {
+    fn table() -> &'static rquery_orm::TableMeta { Record::table() }
+}
+impl FromRowNamed for Manual {
+    fn from_row_ms(_: &tiberius::Row) -> anyhow::Result<Self> { anyhow::bail!("not used") }
+    fn from_row_pg(_: &tokio_postgres::Row) -> anyhow::Result<Self> { anyhow::bail!("not used") }
+    fn supports_sqlite() -> bool { true }
+}
+impl Validatable for Manual {
+    fn validate(&self) -> Result<(), Vec<String>> { Ok(()) }
+}
+impl Persistable for Manual {
+    fn build_insert(&self, _: PlaceholderStyle) -> (String, Vec<SqlParam>, bool) { panic!("not used") }
+    fn build_update(&self, _: PlaceholderStyle) -> (String, Vec<SqlParam>) { panic!("not used") }
+    fn build_delete(&self, _: PlaceholderStyle) -> (String, Vec<SqlParam>) { panic!("not used") }
+    fn build_delete_by_key(_: SqlParam, _: PlaceholderStyle) -> (String, Vec<SqlParam>) { panic!("not used") }
+}
+
+#[tokio::test]
+async fn sqlite_delete_entity_rejects_unsupported_metadata_and_missing_extraction() -> anyhow::Result<()> {
+    let db = connect_sqlite(":memory:").await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    conn.execute_batch("CREATE TABLE EntityDeleteRecords (Id INTEGER PRIMARY KEY, Label TEXT NOT NULL, Quantity INTEGER NOT NULL);
+        INSERT INTO EntityDeleteRecords VALUES (7, 'First', 3), (17, 'Second', 9), (71, 'Third', 12);").await?;
+    let reader = GenericRepository::<Record>::new(DatabaseRef::Sqlite(conn.clone()));
+    macro_rules! reject {
+        ($ty:ty, $entity:expr, $variant:ident) => {{
+            let repo = GenericRepository::<$ty>::new(DatabaseRef::Sqlite(conn.clone()));
+            let error = repo.delete_by_entity_async(&$entity).await.unwrap_err();
+            assert!(matches!(error.downcast_ref::<SqliteDeleteError>(), Some(SqliteDeleteError::$variant)));
+            assert_eq!(reader.Select().OrderBy("Id").to_list_async().await?, all_rows());
+        }};
+    }
+    reject!(LegacyRecord, LegacyRecord { id: 7 }, MappingNotEnabled);
+    reject!(Keyless, Keyless { label: "First".into() }, ExplicitKeyRequired);
+    reject!(Composite, Composite { id: 7, quantity: 3 }, ExplicitKeyRequired);
+    reject!(Identity, Identity { id: 7 }, ExplicitKeyRequired);
+    reject!(WideKey, WideKey { id: 7 }, MissingKeyValue);
+    reject!(Manual, Manual, MissingKeyValue);
+    Ok(())
+}

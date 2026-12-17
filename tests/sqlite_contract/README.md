@@ -347,13 +347,13 @@ builder changes, delete-by-entity, composite/generated keys, transactions
 or migrations. Linux uses existing LCOV instrumentation and Sonar remains
 GREEN-only.
 
-## Explicit-key DELETE by entity milestone (RED)
+## Explicit-key DELETE by entity milestone
 
 The existing Crud::delete_by_entity_async(&entity) -> anyhow::Result<()>
 is the only new terminal under test. Scope is one explicit non-identity
 key with physical PRIMARY KEY, using i32, String or UUID: these are already
-extractable by the SQLite opt-in FromRowNamed dictionary key hook. A future
-implementation can convert that existing typed key to SqlParam and reuse
+extractable by the SQLite opt-in FromRowNamed dictionary key hook. The GREEN
+implementation converts that existing typed key to SqlParam and reuses
 the DELETE by key path, without new public API or server builder changes.
 Other entity key types or manual implementations without extraction are
 not promised by this increment; widening extraction needs a separate
@@ -365,9 +365,17 @@ Normal in-memory fixtures check matching key even with stale non-key
 fields, intact siblings, missing and repeated successful no-ops, BINARY
 text with apostrophe, and canonical UUID. No new guarantees about
 uniqueness, cascades, triggers or rollback beyond DELETE by key.
-Expected RED: five tests compile and fail at runtime at the existing
-SQLite CRUD guard. No production changes, generated/composite keys,
-transactions or migrations. Linux uses existing LCOV; Sonar GREEN-only.
+RED run 50067578248 confirmed five runtime failures at the SQLite CRUD
+guard on all three OSes. GREEN shares metadata validation with DELETE
+by key, rejects a key excluded by key ignore_in_update from the legacy
+entity predicate, extracts i32/String/UUID through the existing hook,
+and delegates directly to delete_by_key_async. Missing extraction (including
+unsupported key type or manual default) returns MissingKeyValue. No
+instance validation, legacy builder or new public API is introduced.
+Additional rejection contracts preserve rows; the earlier excluded-key
+fixture now expects ExplicitKeyRequired instead of the historical stub.
+No generated/composite keys, transactions or migrations. Linux uses
+existing LCOV; Sonar GREEN-only.
 
 ## Acceptance matrix
 

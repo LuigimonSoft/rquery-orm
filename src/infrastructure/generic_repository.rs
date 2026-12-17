@@ -65,8 +65,8 @@ fn sqlite_update_statement<T: Entity + FromRowNamed + Persistable>(entity: &T) -
     Ok((sql, params))
 }
 
-// SQLite-only validation and rendering; never reduce composite metadata.
-fn sqlite_delete_statement<T: Entity + FromRowNamed>(value: SqlParam) -> Result<(String, Vec<SqlParam>)> {
+// Shared SQLite DELETE metadata validation; never reduce composite metadata.
+fn sqlite_delete_key<T: Entity + FromRowNamed>() -> Result<&'static KeyMeta> {
     use crate::SqliteDeleteError;
     if !T::supports_sqlite() {
         return Err(SqliteDeleteError::MappingNotEnabled.into());
@@ -78,12 +78,37 @@ fn sqlite_delete_statement<T: Entity + FromRowNamed>(value: SqlParam) -> Result<
     if key.is_identity {
         return Err(SqliteDeleteError::ExplicitKeyRequired.into());
     }
+    Ok(key)
+}
+
+// SQLite-only rendering; values always travel through the existing binding.
+fn sqlite_delete_statement<T: Entity + FromRowNamed>(value: SqlParam) -> Result<(String, Vec<SqlParam>)> {
+    use crate::SqliteDeleteError;
+    let key = sqlite_delete_key::<T>()?;
+    let table = T::table();
     if matches!(value, SqlParam::Null) {
         return Err(SqliteDeleteError::MissingKeyValue.into());
     }
     let quote = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
     let sql = format!("DELETE FROM {} WHERE {} = ?1", quote(table.name), quote(key.column));
     Ok((sql, vec![value]))
+}
+
+// Extract only the supported single key, never use an entity's non-key fields.
+fn sqlite_entity_delete_key<T: Entity + FromRowNamed>(entity: &T) -> Result<SqlParam> {
+    use crate::{DictionaryKey, SqliteDeleteError};
+    let key = sqlite_delete_key::<T>()?;
+    // The legacy derive excludes this key from its entity DELETE predicate.
+    // Reject rather than silently broadening the operation.
+    if key.ignore_in_update {
+        return Err(SqliteDeleteError::ExplicitKeyRequired.into());
+    }
+    match entity.sqlite_dictionary_key() {
+        Some(DictionaryKey::Int(value)) => Ok(SqlParam::I32(value)),
+        Some(DictionaryKey::String(value)) => Ok(SqlParam::Text(value)),
+        Some(DictionaryKey::Guid(value)) => Ok(SqlParam::Uuid(value)),
+        None => Err(SqliteDeleteError::MissingKeyValue.into()),
+    }
 }
 
 pub struct GenericRepository<T> {
@@ -213,6 +238,10 @@ where
     }
 
     async fn delete_by_entity_async(&self, entity: &T) -> Result<()> {
+        if matches!(self.db.as_ref(), DatabaseRef::Sqlite(_)) {
+            let key = sqlite_entity_delete_key(entity)?;
+            return self.delete_by_key_async(key).await;
+        }
         let style = match self.db.as_ref().kind() {
             DbKind::Mssql => PlaceholderStyle::AtP,
             DbKind::Postgres => PlaceholderStyle::Dollar,
