@@ -195,6 +195,14 @@ jobs:
           else
             cargo test --locked --test it_sqlite_update
           fi
+      - name: Run SQLite explicit-key delete contracts
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            cargo llvm-cov --no-report --remap-path-prefix --locked --test it_sqlite_delete
+          else
+            cargo test --locked --test it_sqlite_delete
+          fi
       - name: Export SQLite coverage without rebuilding
         if: runner.os == 'Linux'
         run: cargo llvm-cov report --remap-path-prefix --lcov --output-path sqlite.lcov

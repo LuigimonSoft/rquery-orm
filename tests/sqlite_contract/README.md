@@ -310,6 +310,23 @@ unsupported metadata, empty SET, exclusions, prepare/constraint errors and
 closed handles. No legacy builders, dependencies or CI gates change.
 Linux uses existing LCOV instrumentation and Sonar remains GREEN-only.
 
+## Explicit-key DELETE by key milestone (RED)
+
+The existing Crud::delete_by_key_async(SqlParam) -> anyhow::Result<()> is
+the only write operation under test. SQLite opt-in entities use one explicit
+i32 or String key with a physical PRIMARY KEY. Normal constant in-memory
+fixtures verify removal of only the selected row, complete preservation of
+sibling rows, successful missing-key and repeated-delete no-ops, and exact
+BINARY text equality with an apostrophe. Constant DDL/DML is setup only;
+all tested deletions use the repository. The no-op contract follows the
+existing server path which discards affected-row counts. No changes to
+public signatures or MSSQL/PostgreSQL paths are made.
+
+Expected RED: all four contracts compile and fail at runtime at the
+existing SQLite CRUD guard. No production changes, delete-by-entity,
+composite/generated keys, transactions or migrations. Linux uses existing
+LCOV instrumentation and Sonar remains GREEN-only.
+
 ## Acceptance matrix
 
 | Contract | Required executable coverage |
