@@ -46,6 +46,23 @@ This breaking API change is recorded in the root [CHANGELOG.md](../../CHANGELOG.
 under Unreleased; the next release containing it requires at least 0.2.0.
 Publishing and the actual version bump are reserved for the release milestone.
 
+## Row mapping milestone
+
+The executable it_sqlite_mapping target exercises actual SQLite rows using
+the bundled driver, independently of ORM query execution. The proposed
+SqliteRow adapter exposes typed named and prefixed reads, preserving NULL
+and rejecting invalid storage classes, overflow and malformed values.
+Decimal, UUID and naive datetime use TEXT; integers and boolean use INTEGER
+(boolean strictly 0 or 1), and bytes use BLOB. Decimal REAL conversion is
+not accepted because it cannot preserve precision. Mapping errors must not
+include raw cell values.
+
+This first mapping step does not change the existing published Entity macro
+dependency or require new methods on existing MSSQL/PostgreSQL mapping traits.
+Derived entity mapping, optional joined entities, parameter binding and
+repository execution remain follow-up contracts; the staged repository tests
+are not counted as passing.
+
 ## Acceptance matrix
 
 | Contract | Required executable coverage |
