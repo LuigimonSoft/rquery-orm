@@ -341,15 +341,6 @@ async fn sqlite_insert_constraint_and_zero_count_errors_leave_connection_usable(
 
 #[derive(Entity, Debug)]
 #[table(name = "InsertRecords", sqlite)]
-struct CompositeInsert {
-    #[key(name = "Id")]
-    id: i32,
-    #[key(name = "Quantity")]
-    quantity: i64,
-}
-
-#[derive(Entity, Debug)]
-#[table(name = "InsertRecords", sqlite)]
 struct IgnoredInsertKey {
     #[key(name = "Id")]
     #[column(ignore)]
@@ -357,13 +348,10 @@ struct IgnoredInsertKey {
 }
 
 #[tokio::test]
-async fn sqlite_insert_rejects_composite_and_ignored_keys() -> anyhow::Result<()> {
+async fn sqlite_insert_rejects_ignored_key() -> anyhow::Result<()> {
     let db = connect_sqlite(":memory:").await?;
     setup(&db).await?;
     let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
-    let repo = GenericRepository::<CompositeInsert>::new(DatabaseRef::Sqlite(conn.clone()));
-    let error = repo.insert_async(&CompositeInsert { id: 1, quantity: 2 }).await.unwrap_err();
-    assert!(matches!(error.downcast_ref::<SqliteInsertError>(), Some(SqliteInsertError::ExplicitKeyRequired)));
     let repo = GenericRepository::<IgnoredInsertKey>::new(DatabaseRef::Sqlite(conn.clone()));
     let error = repo.insert_async(&IgnoredInsertKey { id: 1 }).await.unwrap_err();
     assert!(matches!(error.downcast_ref::<SqliteInsertError>(), Some(SqliteInsertError::MissingKeyValue)));
@@ -508,5 +496,330 @@ async fn sqlite_insert_default_hook_and_legacy_sql_remain_compatible() -> anyhow
     let error = repo.insert_async(&LegacyPersistable).await.unwrap_err();
     assert!(matches!(error.downcast_ref::<SqliteInsertError>(), Some(SqliteInsertError::MappingNotEnabled)));
     assert!(GenericRepository::<Record>::new(db).Select().to_list_async().await?.is_empty());
+    Ok(())
+}
+
+#[derive(Entity, Debug, PartialEq)]
+#[table(name = "CompositeInsertRecords", sqlite)]
+struct CompositeRecord {
+    #[key(name = "PartA")]
+    part_a: i32,
+    #[key(name = "PartB")]
+    part_b: String,
+    #[column(name = "Label")]
+    label: String,
+}
+
+fn composite(a: i32, b: &str, label: &str) -> CompositeRecord {
+    CompositeRecord { part_a: a, part_b: b.into(), label: label.into() }
+}
+
+async fn composite_fixture() -> anyhow::Result<DatabaseRef> {
+    let db = connect_sqlite(":memory:").await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    conn.execute_batch("CREATE TABLE CompositeInsertRecords (
+        PartA INTEGER NOT NULL,
+        PartB TEXT COLLATE BINARY NOT NULL,
+        Label TEXT NOT NULL,
+        PRIMARY KEY (PartA, PartB)
+    ) WITHOUT ROWID;").await?;
+    Ok(db)
+}
+
+#[tokio::test]
+async fn sqlite_insert_composite_explicit_preserves_both_key_parts() -> anyhow::Result<()> {
+    let repo = GenericRepository::<CompositeRecord>::new(composite_fixture().await?);
+    let first = composite(7, "A", "North");
+    let second = composite(7, "O'Connor", "South");
+    let sibling = composite(17, "A", "East");
+    let _: () = repo.insert_async(&first).await?;
+    let _: () = repo.insert_async(&second).await?;
+    let _: () = repo.insert_async(&sibling).await?;
+    assert_eq!(repo.Select().OrderBy("PartA, PartB").to_list_async().await?, vec![first, second, sibling]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_insert_composite_explicit_rejects_full_duplicate_without_overwrite() -> anyhow::Result<()> {
+    let db = composite_fixture().await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    // Seed only this constraint fixture so RED reaches the duplicate operation.
+    conn.execute_batch("INSERT INTO CompositeInsertRecords VALUES (7,'A','North'),(7,'B','South'),(17,'A','East');").await?;
+    let repo = GenericRepository::<CompositeRecord>::new(db);
+    let error = repo.insert_async(&composite(7, "A", "Replacement")).await.unwrap_err();
+    assert!(matches!(error.downcast_ref::<rquery_orm::SqliteInsertError>(), Some(rquery_orm::SqliteInsertError::Execute)), "{error}");
+    assert_eq!(error.to_string(), "SQLite INSERT execution failed");
+    assert_eq!(repo.Select().OrderBy("PartA, PartB").to_list_async().await?, vec![composite(7,"A","North"),composite(7,"B","South"),composite(17,"A","East")]);
+    let next = composite(7, "C", "West");
+    repo.insert_async(&next).await?;
+    assert_eq!(repo.Select().OrderBy("PartA, PartB").to_list_async().await?, vec![composite(7,"A","North"),composite(7,"B","South"),next,composite(17,"A","East")]);
+    Ok(())
+}
+
+#[derive(Debug)]
+struct CompositeManual<const MODE: u8>;
+impl<const MODE: u8> Entity for CompositeManual<MODE> {
+    fn table() -> &'static rquery_orm::TableMeta { CompositeRecord::table() }
+}
+impl<const MODE: u8> FromRowNamed for CompositeManual<MODE> {
+    fn from_row_ms(_: &tiberius::Row) -> anyhow::Result<Self> { anyhow::bail!("not used") }
+    fn from_row_pg(_: &tokio_postgres::Row) -> anyhow::Result<Self> { anyhow::bail!("not used") }
+    fn supports_sqlite() -> bool { true }
+}
+impl<const MODE: u8> Validatable for CompositeManual<MODE> {
+    fn validate(&self) -> Result<(), Vec<String>> { Ok(()) }
+}
+impl<const MODE: u8> Persistable for CompositeManual<MODE> {
+    fn sqlite_insert_values(&self) -> Option<Vec<(&'static str, SqlParam)>> {
+        let mut values = vec![("parta", SqlParam::I32(7)), ("PARTB", SqlParam::Text("A".into())), ("Label", SqlParam::Text("North".into()))];
+        match MODE {
+            1 => { values.remove(0); }
+            2 => { values.remove(1); }
+            3 => values[0].1 = SqlParam::Null,
+            4 => values[1].1 = SqlParam::Null,
+            5 => values.push(("PartB", SqlParam::Text("B".into()))),
+            _ => {}
+        }
+        Some(values)
+    }
+    fn build_insert(&self, _: PlaceholderStyle) -> (String, Vec<SqlParam>, bool) { panic!("not used") }
+    fn build_update(&self, _: PlaceholderStyle) -> (String, Vec<SqlParam>) { panic!("not used") }
+    fn build_delete(&self, _: PlaceholderStyle) -> (String, Vec<SqlParam>) { panic!("not used") }
+    fn build_delete_by_key(_: SqlParam, _: PlaceholderStyle) -> (String, Vec<SqlParam>) { panic!("not used") }
+}
+
+#[tokio::test]
+async fn sqlite_insert_composite_manual_requires_every_non_null_key_part() -> anyhow::Result<()> {
+    let db = composite_fixture().await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    let reader = GenericRepository::<CompositeRecord>::new(DatabaseRef::Sqlite(conn.clone()));
+    macro_rules! reject {
+        ($mode:literal, $variant:ident) => {{
+            let error = GenericRepository::<CompositeManual<$mode>>::new(DatabaseRef::Sqlite(conn.clone())).insert_async(&CompositeManual::<$mode>).await.unwrap_err();
+            assert!(matches!(error.downcast_ref::<SqliteInsertError>(), Some(SqliteInsertError::$variant)));
+            assert!(reader.Select().to_list_async().await?.is_empty());
+        }}
+    }
+    reject!(1, MissingKeyValue);
+    reject!(2, MissingKeyValue);
+    reject!(3, MissingKeyValue);
+    reject!(4, MissingKeyValue);
+    reject!(5, DuplicateColumn);
+    GenericRepository::<CompositeManual<0>>::new(db).insert_async(&CompositeManual::<0>).await?;
+    assert_eq!(reader.Select().to_list_async().await?, vec![composite(7,"A","North")]);
+    Ok(())
+}
+
+#[derive(Entity, Debug)]
+#[table(name = "CompositeInsertRecords", sqlite)]
+struct CompositeIdentity {
+    #[key(name = "PartA", is_identity = true)]
+    part_a: i32,
+    #[key(name = "PartB")]
+    part_b: String,
+}
+
+#[derive(Entity, Debug)]
+#[table(name = "CompositeInsertRecords", sqlite)]
+struct CompositeExcluded {
+    #[key(name = "PartA")]
+    part_a: i32,
+    #[key(name = "PartB", ignore_in_insert)]
+    part_b: String,
+}
+
+#[tokio::test]
+async fn sqlite_insert_composite_rejects_identity_and_excluded_key_parts() -> anyhow::Result<()> {
+    let db = composite_fixture().await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    let reader = GenericRepository::<CompositeRecord>::new(DatabaseRef::Sqlite(conn.clone()));
+    let error = GenericRepository::<CompositeIdentity>::new(DatabaseRef::Sqlite(conn.clone())).insert_async(&CompositeIdentity { part_a: 7, part_b: "A".into() }).await.unwrap_err();
+    assert!(matches!(error.downcast_ref::<SqliteInsertError>(), Some(SqliteInsertError::ExplicitKeyRequired)));
+    assert!(reader.Select().to_list_async().await?.is_empty());
+    let error = GenericRepository::<CompositeExcluded>::new(db).insert_async(&CompositeExcluded { part_a: 7, part_b: "A".into() }).await.unwrap_err();
+    assert!(matches!(error.downcast_ref::<SqliteInsertError>(), Some(SqliteInsertError::ExplicitKeyRequired)));
+    assert!(reader.Select().to_list_async().await?.is_empty());
+    Ok(())
+}
+
+#[derive(Debug)]
+struct AmbiguousComposite<const MODE: u8>;
+impl<const MODE: u8> Entity for AmbiguousComposite<MODE> {
+    fn table() -> &'static rquery_orm::TableMeta {
+        const fn key(column: &'static str, identity: bool, excluded: bool) -> rquery_orm::KeyMeta {
+            rquery_orm::KeyMeta { column, is_identity: identity, ignore_in_insert: excluded, ignore_in_update: false }
+        }
+        const fn table(keys: &'static [rquery_orm::KeyMeta]) -> rquery_orm::TableMeta {
+            rquery_orm::TableMeta { name: "CompositeInsertRecords", schema: None, columns: &[], relations: &[], keys }
+        }
+        static CASE: rquery_orm::TableMeta = table(&[key("PartA",false,false),key("parta",false,false)]);
+        static EXACT: rquery_orm::TableMeta = table(&[key("PartA",false,false),key("PartA",false,false)]);
+        static IDENTITY_LAST: rquery_orm::TableMeta = table(&[key("PartA",false,false),key("PartB",true,false)]);
+        static EXCLUDED_FIRST: rquery_orm::TableMeta = table(&[key("PartA",false,true),key("PartB",false,false)]);
+        match MODE { 0 => &CASE, 1 => &EXACT, 2 => &IDENTITY_LAST, 3 => &EXCLUDED_FIRST, _ => CompositeRecord::table() }
+    }
+}
+impl<const MODE: u8> FromRowNamed for AmbiguousComposite<MODE> {
+    fn from_row_ms(_: &tiberius::Row) -> anyhow::Result<Self> { panic!("not used") }
+    fn from_row_pg(_: &tokio_postgres::Row) -> anyhow::Result<Self> { panic!("not used") }
+    fn supports_sqlite() -> bool { MODE != 5 }
+}
+impl<const MODE: u8> Validatable for AmbiguousComposite<MODE> {
+    fn validate(&self) -> Result<(), Vec<String>> {
+        if MODE == 6 { Err(vec!["invalid fixture".into()]) } else { Ok(()) }
+    }
+}
+impl<const MODE: u8> Persistable for AmbiguousComposite<MODE> {
+    fn sqlite_insert_values(&self) -> Option<Vec<(&'static str, SqlParam)>> {
+        match MODE {
+            0 | 1 => Some(vec![("PartA",SqlParam::I32(7)),("Label",SqlParam::Text("North".into()))]),
+            4 => None,
+            _ => panic!("metadata or validation must reject before hook"),
+        }
+    }
+    fn build_insert(&self, _: PlaceholderStyle) -> (String, Vec<SqlParam>, bool) { panic!("not used") }
+    fn build_update(&self, _: PlaceholderStyle) -> (String, Vec<SqlParam>) { panic!("not used") }
+    fn build_delete(&self, _: PlaceholderStyle) -> (String, Vec<SqlParam>) { panic!("not used") }
+    fn build_delete_by_key(_: SqlParam, _: PlaceholderStyle) -> (String, Vec<SqlParam>) { panic!("not used") }
+}
+
+#[tokio::test]
+async fn sqlite_insert_composite_rejects_ambiguous_metadata_and_invalid_hooks() -> anyhow::Result<()> {
+    let db = composite_fixture().await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    let reader = GenericRepository::<CompositeRecord>::new(DatabaseRef::Sqlite(conn.clone()));
+    reader.insert_async(&composite(17,"A","Seed")).await?;
+    macro_rules! reject {
+        ($mode:literal, $variant:ident, $message:literal) => {{
+            let error = GenericRepository::<AmbiguousComposite<$mode>>::new(DatabaseRef::Sqlite(conn.clone())).insert_async(&AmbiguousComposite::<$mode>).await.unwrap_err();
+            assert!(matches!(error.downcast_ref::<SqliteInsertError>(), Some(SqliteInsertError::$variant)));
+            assert_eq!(error.to_string(), $message);
+            assert_eq!(reader.Select().to_list_async().await?,vec![composite(17,"A","Seed")]);
+        }}
+    }
+    reject!(0, DuplicateColumn, "SQLite INSERT contains a duplicate column");
+    reject!(1, DuplicateColumn, "SQLite INSERT contains a duplicate column");
+    reject!(2, ExplicitKeyRequired, "SQLite INSERT requires explicit non-identity keys");
+    reject!(3, ExplicitKeyRequired, "SQLite INSERT requires explicit non-identity keys");
+    reject!(4, MappingNotEnabled, "SQLite entity INSERT mapping is not enabled");
+    reject!(5, MappingNotEnabled, "SQLite entity INSERT mapping is not enabled");
+    let error = GenericRepository::<AmbiguousComposite<6>>::new(db).insert_async(&AmbiguousComposite::<6>).await.unwrap_err();
+    // Preserve existing explicit INSERT validation semantics (not the generated terminal).
+    assert_eq!(error.to_string(),"invalid fixture");
+    assert_eq!(reader.Select().to_list_async().await?,vec![composite(17,"A","Seed")]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_insert_composite_overrides_physical_conflict_policies() -> anyhow::Result<()> {
+    for constraint in ["PRIMARY KEY (PartA,PartB) ON CONFLICT REPLACE", "PRIMARY KEY (PartA,PartB) ON CONFLICT IGNORE", "UNIQUE (PartA,PartB) ON CONFLICT REPLACE", "UNIQUE (PartA,PartB) ON CONFLICT IGNORE"] {
+        let db = connect_sqlite(":memory:").await?;
+        let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+        conn.execute_batch(&format!("CREATE TABLE CompositeInsertRecords (PartA INTEGER NOT NULL, PartB TEXT NOT NULL, Label TEXT NOT NULL, {constraint});")).await?;
+        let repo = GenericRepository::<CompositeRecord>::new(db);
+        for row in [composite(7,"A","North"),composite(7,"B","South"),composite(17,"A","East")] {
+            repo.insert_async(&row).await?;
+        }
+        let error = repo.insert_async(&composite(7,"A","Replacement")).await.unwrap_err();
+        assert!(matches!(error.downcast_ref::<SqliteInsertError>(),Some(SqliteInsertError::Execute)));
+        assert_eq!(error.to_string(),"SQLite INSERT execution failed");
+        assert_eq!(repo.Select().OrderBy("PartA, PartB").to_list_async().await?,vec![composite(7,"A","North"),composite(7,"B","South"),composite(17,"A","East")]);
+        repo.insert_async(&composite(7,"C","West")).await?;
+        assert_eq!(repo.Select().OrderBy("PartA, PartB").to_list_async().await?,vec![composite(7,"A","North"),composite(7,"B","South"),composite(7,"C","West"),composite(17,"A","East")]);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_insert_composite_without_physical_uniqueness_permits_duplicates() -> anyhow::Result<()> {
+    let db = connect_sqlite(":memory:").await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    conn.execute_batch("CREATE TABLE CompositeInsertRecords (PartA INTEGER NOT NULL, PartB TEXT NOT NULL, Label TEXT NOT NULL);").await?;
+    let repo = GenericRepository::<CompositeRecord>::new(db);
+    for row in [composite(7,"A","First"),composite(7,"A","Second"),composite(7,"B","Sibling")] {
+        repo.insert_async(&row).await?;
+    }
+    assert_eq!(repo.Select().OrderBy("PartA, PartB, Label").to_list_async().await?,vec![composite(7,"A","First"),composite(7,"A","Second"),composite(7,"B","Sibling")]);
+    Ok(())
+}
+
+#[derive(Debug)]
+struct TripleManual { last: Option<SqlParam>, label: &'static str }
+impl Entity for TripleManual {
+    fn table() -> &'static rquery_orm::TableMeta {
+        static META: rquery_orm::TableMeta = rquery_orm::TableMeta {
+            name: "Triple Records", schema: None, columns: &[], relations: &[],
+            keys: &[
+                rquery_orm::KeyMeta { column:"Part A",is_identity:false,ignore_in_insert:false,ignore_in_update:false },
+                rquery_orm::KeyMeta { column:"Part B",is_identity:false,ignore_in_insert:false,ignore_in_update:false },
+                rquery_orm::KeyMeta { column:"Part C",is_identity:false,ignore_in_insert:false,ignore_in_update:false },
+            ],
+        };
+        &META
+    }
+}
+impl FromRowNamed for TripleManual {
+    fn from_row_ms(_: &tiberius::Row) -> anyhow::Result<Self> { panic!("not used") }
+    fn from_row_pg(_: &tokio_postgres::Row) -> anyhow::Result<Self> { panic!("not used") }
+    fn supports_sqlite() -> bool { true }
+}
+impl Validatable for TripleManual {
+    fn validate(&self) -> Result<(), Vec<String>> { Ok(()) }
+}
+impl Persistable for TripleManual {
+    fn sqlite_insert_values(&self) -> Option<Vec<(&'static str, SqlParam)>> {
+        let mut values = vec![("Part B",SqlParam::Uuid(uuid::Uuid::parse_str("12345678-1234-5678-9abc-def012345678").unwrap())),("Label",SqlParam::Text(self.label.into())),("Part A",SqlParam::I32(7))];
+        if let Some(last) = &self.last { values.insert(0,("Part C",last.clone())); }
+        Some(values)
+    }
+    fn build_insert(&self, _: PlaceholderStyle) -> (String, Vec<SqlParam>, bool) { panic!("not used") }
+    fn build_update(&self, _: PlaceholderStyle) -> (String, Vec<SqlParam>) { panic!("not used") }
+    fn build_delete(&self, _: PlaceholderStyle) -> (String, Vec<SqlParam>) { panic!("not used") }
+    fn build_delete_by_key(_: SqlParam, _: PlaceholderStyle) -> (String, Vec<SqlParam>) { panic!("not used") }
+}
+#[tokio::test]
+async fn sqlite_insert_three_parts_preserves_manual_hook_association() -> anyhow::Result<()> {
+    let db = connect_sqlite(":memory:").await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    conn.execute_batch(r#"CREATE TABLE "Triple Records" ("Part A" INTEGER NOT NULL, "Part B" TEXT NOT NULL, "Part C" TEXT NOT NULL, Label TEXT NOT NULL, PRIMARY KEY ("Part A","Part B","Part C")) WITHOUT ROWID; CREATE TEMP TABLE Verified (N INTEGER CHECK(N=1));"#).await?;
+    let conn = conn.clone();
+    let repo = GenericRepository::<TripleManual>::new(db);
+    for (last,label) in [("A","North"),("O'Connor","South")] {
+        repo.insert_async(&TripleManual { last:Some(SqlParam::Text(last.into())),label }).await?;
+    }
+    for last in [None,Some(SqlParam::Null)] {
+        let error = repo.insert_async(&TripleManual {last,label:"Invalid"}).await.unwrap_err();
+        assert!(matches!(error.downcast_ref::<SqliteInsertError>(),Some(SqliteInsertError::MissingKeyValue)));
+    }
+    let error = repo.insert_async(&TripleManual {last:Some(SqlParam::Text("A".into())),label:"Replacement"}).await.unwrap_err();
+    assert!(matches!(error.downcast_ref::<SqliteInsertError>(),Some(SqliteInsertError::Execute)));
+    assert_eq!(error.to_string(),"SQLite INSERT execution failed");
+    conn.execute_batch(r#"INSERT INTO Verified SELECT COUNT(*) FROM "Triple Records" WHERE "Part A"=7 AND typeof("Part A")='integer' AND "Part B"='12345678-1234-5678-9abc-def012345678' AND typeof("Part B")='text' AND "Part C"='A' AND Label='North';
+        INSERT INTO Verified SELECT COUNT(*) FROM "Triple Records" WHERE "Part A"=7 AND "Part B"='12345678-1234-5678-9abc-def012345678' AND "Part C"='O''Connor' AND Label='South';
+        INSERT INTO Verified SELECT COUNT(*)-1 FROM "Triple Records";"#).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_insert_composite_does_not_enable_other_key_terminals() -> anyhow::Result<()> {
+    let repo = GenericRepository::<CompositeRecord>::new(composite_fixture().await?);
+    repo.insert_async(&composite(7,"A","North")).await?;
+    repo.insert_async(&composite(7,"B","South")).await?;
+    let changed = composite(7,"A","Changed");
+    let error = repo.get_by_key_async(SqlParam::I32(7)).await.unwrap_err();
+    assert_eq!(error.to_string(),"SQLite key lookup requires exactly one primary key");
+    assert_eq!(repo.Select().OrderBy("PartA, PartB").to_list_async().await?,vec![composite(7,"A","North"),composite(7,"B","South")]);
+    let error = repo.update_async(&changed).await.unwrap_err();
+    assert!(matches!(error.downcast_ref::<rquery_orm::SqliteUpdateError>(),Some(rquery_orm::SqliteUpdateError::ExplicitKeyRequired)));
+    assert_eq!(repo.Select().OrderBy("PartA, PartB").to_list_async().await?,vec![composite(7,"A","North"),composite(7,"B","South")]);
+    let error = repo.delete_by_key_async(SqlParam::I32(7)).await.unwrap_err();
+    assert!(matches!(error.downcast_ref::<rquery_orm::SqliteDeleteError>(),Some(rquery_orm::SqliteDeleteError::ExplicitKeyRequired)));
+    assert_eq!(repo.Select().OrderBy("PartA, PartB").to_list_async().await?,vec![composite(7,"A","North"),composite(7,"B","South")]);
+    let error = repo.delete_by_entity_async(&changed).await.unwrap_err();
+    assert!(matches!(error.downcast_ref::<rquery_orm::SqliteDeleteError>(),Some(rquery_orm::SqliteDeleteError::ExplicitKeyRequired)));
+    assert_eq!(repo.Select().OrderBy("PartA, PartB").to_list_async().await?,vec![composite(7,"A","North"),composite(7,"B","South")]);
+    let error = repo.insert_returning_id_async(&changed).await.unwrap_err();
+    assert!(matches!(error.downcast_ref::<SqliteInsertError>(),Some(SqliteInsertError::GeneratedKeyRequired)));
+    assert_eq!(repo.Select().OrderBy("PartA, PartB").to_list_async().await?,vec![composite(7,"A","North"),composite(7,"B","South")]);
     Ok(())
 }

@@ -22,3 +22,7 @@ INSERT INTO EntityDeleteLegacyPairs VALUES (4, 1, 'North'), (4, 2, 'South'), (5,
 
 DROP TABLE IF EXISTS GeneratedLegacy;
 CREATE TABLE GeneratedLegacy (Id INT PRIMARY KEY, Label TEXT NOT NULL);
+
+DROP TABLE IF EXISTS CompositeInsertLegacy;
+CREATE TABLE CompositeInsertLegacy (PartA INT NOT NULL, PartB INT NOT NULL, Label TEXT NOT NULL, PRIMARY KEY (PartA,PartB));
+INSERT INTO CompositeInsertLegacy VALUES (17,1,'Seed');

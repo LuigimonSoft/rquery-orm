@@ -52,6 +52,10 @@
 - SQLite-only generated integer INSERT via the additive inherent
   insert_returning_id_async terminal, returning the direct inserted i64 key.
 
+- SQLite explicit composite-key INSERT through the existing Crud API;
+  every key part must be present, non-NULL and non-identity. Composite
+  lookup, UPDATE and DELETE remain unsupported.
+
 ### Limitations
 
 - SQLite other generated-key forms, other entity DELETE key types and explicit transaction APIs

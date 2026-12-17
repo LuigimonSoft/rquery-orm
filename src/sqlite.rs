@@ -61,7 +61,7 @@ pub enum SqliteQueryError {
 pub enum SqliteInsertError {
     #[error("SQLite entity INSERT mapping is not enabled")]
     MappingNotEnabled,
-    #[error("SQLite INSERT requires exactly one explicit non-identity key")]
+    #[error("SQLite INSERT requires explicit non-identity keys")]
     ExplicitKeyRequired,
     #[error("Generated-key INSERT is supported only on SQLite")]
     BackendUnsupported,

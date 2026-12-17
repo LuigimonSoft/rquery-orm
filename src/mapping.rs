@@ -146,8 +146,8 @@ pub trait Persistable {
     /// SQLite opt-in INSERT values in declaration order. Legacy implementations
     /// need not implement this hook. Identifiers are quoted by the repository.
     /// Names must be unique (ASCII case-insensitive). For explicit INSERT,
-    /// include exactly one non-NULL entry for the key; the schema must enforce
-    /// uniqueness. For generated-key INSERT, omit the identity column entirely.
+    /// include exactly one non-NULL entry for each key part; the schema must
+    /// enforce uniqueness of the complete key. For generated-key INSERT, omit the identity column entirely.
     fn sqlite_insert_values(&self) -> Option<Vec<(&'static str, SqlParam)>> {
         None
     }

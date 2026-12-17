@@ -312,3 +312,32 @@ async fn pg_generated_terminal_rejects_server_and_preserves_insert() -> anyhow::
     assert_eq!(rows.iter().map(|r|(r.id,r.label.as_str())).collect::<Vec<_>>(),vec![(7,"Normal"),(17,"Manual")]);
     Ok(())
 }
+
+#[derive(Entity, Debug)]
+#[table(name = "CompositeInsertLegacy")]
+struct CompositeInsertLegacy {
+    #[key(name = "PartA")]
+    a: i32,
+    #[key(name = "PartB")]
+    b: i32,
+    #[column(name = "Label")]
+    label: String,
+}
+#[tokio::test]
+#[ignore]
+async fn pg_explicit_composite_insert_preserves_legacy_contract() -> anyhow::Result<()> {
+    use rquery_orm::{Crud, Persistable, PlaceholderStyle, SqlParam};
+    let db = connect_postgres("localhost", 5432, "tempdb", "postgres", "YourStrong!Passw0rd").await?;
+    let repo = GenericRepository::<CompositeInsertLegacy>::new(db);
+    let first = CompositeInsertLegacy { a:7,b:1,label:"North".into() };
+    let second = CompositeInsertLegacy { a:7,b:2,label:"South".into() };
+    let (sql,params,identity) = first.build_insert(PlaceholderStyle::Dollar);
+    assert_eq!(sql,"INSERT INTO CompositeInsertLegacy (PartA, PartB, Label) VALUES ($1, $2, $3)");
+    assert_eq!(params,vec![SqlParam::I32(7),SqlParam::I32(1),SqlParam::Text("North".into())]);
+    assert!(!identity);
+    let _: () = repo.insert_async(&first).await?;
+    let _: () = repo.insert_async(&second).await?;
+    let rows = repo.Select().OrderBy("PartA, PartB").to_list_async().await?;
+    assert_eq!(rows.iter().map(|r|(r.a,r.b,r.label.as_str())).collect::<Vec<_>>(),vec![(7,1,"North"),(7,2,"South"),(17,1,"Seed")]);
+    Ok(())
+}
