@@ -347,6 +347,28 @@ builder changes, delete-by-entity, composite/generated keys, transactions
 or migrations. Linux uses existing LCOV instrumentation and Sonar remains
 GREEN-only.
 
+## Explicit-key DELETE by entity milestone (RED)
+
+The existing Crud::delete_by_entity_async(&entity) -> anyhow::Result<()>
+is the only new terminal under test. Scope is one explicit non-identity
+key with physical PRIMARY KEY, using i32, String or UUID: these are already
+extractable by the SQLite opt-in FromRowNamed dictionary key hook. A future
+implementation can convert that existing typed key to SqlParam and reuse
+the DELETE by key path, without new public API or server builder changes.
+Other entity key types or manual implementations without extraction are
+not promised by this increment; widening extraction needs a separate
+contract decision. A key excluded from the legacy entity predicate is
+not a supported fixture here. No instance validation or non-key predicate
+is required by the existing entity DELETE terminal.
+
+Normal in-memory fixtures check matching key even with stale non-key
+fields, intact siblings, missing and repeated successful no-ops, BINARY
+text with apostrophe, and canonical UUID. No new guarantees about
+uniqueness, cascades, triggers or rollback beyond DELETE by key.
+Expected RED: five tests compile and fail at runtime at the existing
+SQLite CRUD guard. No production changes, generated/composite keys,
+transactions or migrations. Linux uses existing LCOV; Sonar GREEN-only.
+
 ## Acceptance matrix
 
 | Contract | Required executable coverage |
