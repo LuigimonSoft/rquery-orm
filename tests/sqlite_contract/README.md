@@ -66,6 +66,34 @@ Derived entity mapping, optional joined entities, parameter binding and
 repository execution remain follow-up contracts; the staged repository tests
 are not counted as passing.
 
+## Entity mapping milestone
+
+The it_sqlite_entity target covers derived named/prefixed mapping, nullable
+values, typed errors, and optional joined entities. Opt in with
+#[table(name = "Employees", sqlite)] on an Entity derive. Existing server-only
+entities do not require FromSqliteValue. The FromSqliteRow trait is separate
+from legacy mapping traits; "t" becomes "t_".
+
+SQLite ignored non-key fields are initialized with Default, not read from
+the row. Relation fields are initialized with Default on all backends
+(Option relations become None); loading related records is explicit. These
+fields must implement Default. Existing legacy ignored-column reads are
+unchanged. Key columns remain mapped. Optional joins check every key column:
+all NULL means absent, partial NULL is an error, and missing keys or columns
+are errors. Present entities still undergo strict mapping.
+
+The checked-in macro source before SQLite is identical to the published
+1.0.0 src/lib.rs, confirmed by the SHA-256 verified audit in CI run 49985458051.
+The ORM pins the versioned local macro 1.1.0. Release tags must match the
+committed ORM version, and the exact macro dependency must match its manifest.
+The release workflow publishes the macro first without rewriting either
+version. Actual release versions must be committed before tagging.
+Repository execution and CRUD remain outside this increment.
+
+SonarQube depends on the regression and all SQLite matrix jobs; it runs only
+when these pass, for internal PRs and master pushes. RED failures remain visible
+and do not trigger analysis. The Quality Gate remains required for GREEN.
+
 ## Acceptance matrix
 
 | Contract | Required executable coverage |

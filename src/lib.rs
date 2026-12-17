@@ -14,7 +14,7 @@ pub use mapping::{
     KeyMeta, Persistable, RelationMeta, TableMeta, Validatable,
 };
 pub use query::{DualQuery, Expr, JoinType, PlaceholderStyle, Query, QueryBuildError, SqlDialect, SqlParam, ToParam};
-pub use sqlite_mapping::{FromSqliteValue, SqliteMappingError, SqliteRow};
+pub use sqlite_mapping::{FromSqliteRow, FromSqliteValue, SqliteMappingError, SqliteRow};
 pub use sqlite::{SqliteBatchError, SqliteConnection, SqliteConnectionError};
 pub use repository::{Crud, QueryExecutor, Repository};
 

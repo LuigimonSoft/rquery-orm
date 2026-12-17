@@ -14,6 +14,10 @@ pub enum SqliteMappingError {
     TypeMismatch { column: String, expected: &'static str, actual: Type },
     #[error("SQLite column {column} contains an invalid {expected}")]
     InvalidValue { column: String, expected: &'static str },
+    #[error("SQLite optional entity {table} has no key metadata")]
+    MissingEntityKey { table: &'static str },
+    #[error("SQLite optional entity {table} has a partially NULL key")]
+    PartialEntityKey { table: &'static str },
     #[error("SQLite column {column} could not be read")]
     ReadFailure { column: String },
 }
@@ -29,13 +33,16 @@ impl<'row, 'stmt> SqliteRow<'row, 'stmt> {
     }
 
     pub fn get<T: FromSqliteValue>(&self, column: &str) -> Result<T, SqliteMappingError> {
-        let value = self.row.get_ref(column).map_err(|error| match error {
+        T::from_sqlite_value(self.value(column)?, column)
+    }
+
+    fn value(&self, column: &str) -> Result<ValueRef<'_>, SqliteMappingError> {
+        self.row.get_ref(column).map_err(|error| match error {
             rusqlite::Error::InvalidColumnName(_) => SqliteMappingError::MissingColumn {
                 column: column.to_owned(),
             },
             _ => SqliteMappingError::ReadFailure { column: column.to_owned() },
-        })?;
-        T::from_sqlite_value(value, column)
+        })
     }
 
     /// Concatenate the prefix and column exactly; e.g. "t_" and "Id".
@@ -142,6 +149,43 @@ impl<T: FromSqliteValue> FromSqliteValue for Option<T> {
         match value {
             ValueRef::Null => Ok(None),
             _ => T::from_sqlite_value(value, column).map(Some),
+        }
+    }
+}
+
+
+/// Entity-level SQLite mapping, independent of the legacy server row traits.
+pub trait FromSqliteRow: crate::mapping::Entity + Sized {
+    fn from_sqlite_row(row: &SqliteRow<'_, '_>) -> Result<Self, SqliteMappingError>;
+
+    /// A prefix such as "t" addresses columns named "t_Id", "t_Name", etc.
+    fn from_sqlite_row_with_prefix(
+        row: &SqliteRow<'_, '_>, prefix: &str,
+    ) -> Result<Self, SqliteMappingError>;
+
+    /// An outer-joined entity is absent only when every key column is NULL.
+    /// Missing key columns, a partially NULL composite key and malformed
+    /// fields of present entities are errors, not absent entities.
+    fn from_optional_sqlite_row_with_prefix(
+        row: &SqliteRow<'_, '_>, prefix: &str,
+    ) -> Result<Option<Self>, SqliteMappingError> {
+        let table = Self::table();
+        if table.keys.is_empty() {
+            return Err(SqliteMappingError::MissingEntityKey { table: table.name });
+        }
+        let mut null_keys = 0;
+        for key in table.keys {
+            let column = format!("{prefix}_{}", key.column);
+            if matches!(row.value(&column)?, ValueRef::Null) {
+                null_keys += 1;
+            }
+        }
+        if null_keys == table.keys.len() {
+            Ok(None)
+        } else if null_keys != 0 {
+            Err(SqliteMappingError::PartialEntityKey { table: table.name })
+        } else {
+            Self::from_sqlite_row_with_prefix(row, prefix).map(Some)
         }
     }
 }

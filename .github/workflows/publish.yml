@@ -9,27 +9,33 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions-rs/toolchain@v1
-        with:
-          toolchain: stable
-          override: true
-      - name: Install cargo-edit
-        run: cargo install cargo-edit
-      - name: Set version from tag
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Validate release versions
         run: |
-          version="${GITHUB_REF_NAME#v}"
-          cargo set-version "$version"
-          cd rquery-orm-macros
-          cargo set-version "$version"
-      - name: publish rquery-orm-macros
-        run: |
-          cd rquery-orm-macros
-          cargo publish --dry-run --allow-dirty
-          cargo publish --allow-dirty
+          python3 - <<'PY'
+          import os
+          import tomllib
+          with open("Cargo.toml", "rb") as file:
+              orm = tomllib.load(file)
+          with open("rquery-orm-macros/Cargo.toml", "rb") as file:
+              macros = tomllib.load(file)
+          version = orm["package"]["version"]
+          macro_version = macros["package"]["version"]
+          if os.environ["GITHUB_REF_NAME"] != f"v{version}":
+              raise SystemExit("Release tag must match the committed ORM version")
+          if orm["dependencies"]["rquery-orm-macros"]["version"] != f"={macro_version}":
+              raise SystemExit("ORM macro pin must match the committed macro version")
+          PY
+          cargo metadata --locked --format-version 1 > /dev/null
+      - name: Verify macro package
+        run: cargo publish --manifest-path rquery-orm-macros/Cargo.toml --dry-run
+      - name: Publish macros first
+        run: cargo publish --manifest-path rquery-orm-macros/Cargo.toml
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-      - name: Validate package before publishing
-        run: cargo publish --dry-run --allow-dirty
-      - run: cargo publish --allow-dirty
+      - name: Verify ORM package
+        run: cargo publish --locked --dry-run
+      - name: Publish ORM
+        run: cargo publish --locked
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
