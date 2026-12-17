@@ -73,9 +73,12 @@ Entity derive: named columns, aliases/prefixes, nullable values, typed errors,
 and optional joined entities determined by their key rather than by swallowing
 mapping errors. The proposed FromSqliteRow trait is separate from legacy
 FromRowNamed and FromRowWithPrefix. The prefix convention follows the existing
-dual-query API ("t" becomes "t_"). Macro source/version reconciliation and
-publication coordination are required before release; the registry dependency
-is unchanged in this test-first commit. Repository execution and CRUD remain
+dual-query API ("t" becomes "t_"). The repository now builds the checked-in macro source as version 1.1.0 via a
+versioned path dependency. Before publishing the ORM, publish this macro version
+and coordinate both releases. The registry 1.0.0 source could not be retrieved
+for byte-for-byte comparison; existing regression tests are retained. Optional
+joins check every key column: all NULL means absent, partially NULL is an error,
+and missing key metadata or missing key columns are errors. Repository execution and CRUD remain
 outside this increment.
 
 SonarQube depends on the regression and all SQLite matrix jobs; it runs only

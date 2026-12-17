@@ -39,6 +39,8 @@ pub fn entity(input: TokenStream) -> TokenStream {
     let mut from_pg_fields = Vec::new();
     let mut from_ms_fields_with_prefix = Vec::new();
     let mut from_pg_fields_with_prefix = Vec::new();
+    let mut from_sqlite_fields = Vec::new();
+    let mut from_sqlite_fields_with_prefix = Vec::new();
     let mut assoc_consts = Vec::new();
     let mut insert_stmts = Vec::new();
     let mut update_set_stmts = Vec::new();
@@ -309,6 +311,11 @@ pub fn entity(input: TokenStream) -> TokenStream {
                 // push associated const for this column
                 assoc_consts.push(quote! { pub const #ident: &'static str = #col_name_lit_inner; });
 
+                from_sqlite_fields.push(quote! { #ident: row.get::<#ty>(#col_name_lit_inner)? });
+                from_sqlite_fields_with_prefix.push(quote! {
+                    #ident: row.get_prefixed::<#ty>(&column_prefix, #col_name_lit_inner)?
+                });
+
                 if is_option {
                     if is_string {
                         from_ms_fields.push(quote! { #ident: row.try_get::<&str, _>(#col_name_lit_inner)?.map(|v| v.to_string()) });
@@ -483,20 +490,27 @@ pub fn entity(input: TokenStream) -> TokenStream {
     let first_key_col_literal = first_key_col.clone();
 
     let expanded = quote! {
-        const COLUMNS: &[::rquery_orm::mapping::ColumnMeta] = &[#(#columns),*];
-        const KEYS: &[::rquery_orm::mapping::KeyMeta] = &[#(#keys),*];
-        const RELATIONS: &[::rquery_orm::mapping::RelationMeta] = &[#(#relations),*];
-        static TABLE_META: ::rquery_orm::mapping::TableMeta = ::rquery_orm::mapping::TableMeta {
-            name: #table_name_lit,
-            schema: #schema_tokens,
-            columns: COLUMNS,
-            keys: KEYS,
-            relations: RELATIONS,
-        };
-
         impl ::rquery_orm::mapping::Entity for #struct_name {
             fn table() -> &'static ::rquery_orm::mapping::TableMeta {
+                static TABLE_META: ::rquery_orm::mapping::TableMeta = ::rquery_orm::mapping::TableMeta {
+                    name: #table_name_lit,
+                    schema: #schema_tokens,
+                    columns: &[#(#columns),*],
+                    keys: &[#(#keys),*],
+                    relations: &[#(#relations),*],
+                };
                 &TABLE_META
+            }
+        }
+
+        impl ::rquery_orm::FromSqliteRow for #struct_name {
+            fn from_sqlite_row(row: &::rquery_orm::SqliteRow<'_, '_>) -> ::std::result::Result<Self, ::rquery_orm::SqliteMappingError> {
+                Ok(Self { #(#from_sqlite_fields),* })
+            }
+
+            fn from_sqlite_row_with_prefix(row: &::rquery_orm::SqliteRow<'_, '_>, prefix: &str) -> ::std::result::Result<Self, ::rquery_orm::SqliteMappingError> {
+                let column_prefix = format!("{}_", prefix);
+                Ok(Self { #(#from_sqlite_fields_with_prefix),* })
             }
         }
 
