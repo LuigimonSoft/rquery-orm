@@ -140,3 +140,80 @@ async fn sqlite_generated_insert_trigger_ignore_cannot_return_stale_id() -> anyh
     assert_eq!(repo.insert_returning_id_async(&GeneratedRecord { id: -1, label: "Valid".into(), quantity: 1 }).await?, 3_000_000_001);
     Ok(())
 }
+
+use rquery_orm::{FromRowNamed, Persistable, PlaceholderStyle, Validatable};
+
+#[derive(Debug)]
+struct ManualGenerated {
+    supplied: Option<(&'static str, SqlParam)>,
+}
+impl Entity for ManualGenerated {
+    fn table() -> &'static rquery_orm::TableMeta { GeneratedRecord::table() }
+}
+impl FromRowNamed for ManualGenerated {
+    fn from_row_ms(_: &tiberius::Row) -> anyhow::Result<Self> { anyhow::bail!("not used") }
+    fn from_row_pg(_: &tokio_postgres::Row) -> anyhow::Result<Self> { anyhow::bail!("not used") }
+    fn supports_sqlite() -> bool { true }
+}
+impl Validatable for ManualGenerated {
+    fn validate(&self) -> Result<(), Vec<String>> { Ok(()) }
+}
+impl Persistable for ManualGenerated {
+    fn sqlite_insert_values(&self) -> Option<Vec<(&'static str, SqlParam)>> {
+        let mut values = vec![("Label", SqlParam::Text("Ordinary".into())), ("Quantity", SqlParam::I64(1))];
+        if let Some((name, value)) = &self.supplied {
+            values.push((*name, value.clone()));
+        }
+        Some(values)
+    }
+    fn build_insert(&self, _: PlaceholderStyle) -> (String, Vec<SqlParam>, bool) { panic!("not used") }
+    fn build_update(&self, _: PlaceholderStyle) -> (String, Vec<SqlParam>) { panic!("not used") }
+    fn build_delete(&self, _: PlaceholderStyle) -> (String, Vec<SqlParam>) { panic!("not used") }
+    fn build_delete_by_key(_: SqlParam, _: PlaceholderStyle) -> (String, Vec<SqlParam>) { panic!("not used") }
+}
+
+async fn reject_supplied_identity(name: &'static str, value: SqlParam) -> anyhow::Result<()> {
+    let db = fixture().await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    let reader = GenericRepository::<GeneratedRecord>::new(DatabaseRef::Sqlite(conn.clone()));
+    let repo = GenericRepository::<ManualGenerated>::new(db);
+    let result = repo.insert_returning_id_async(&ManualGenerated { supplied: Some((name, value)) }).await;
+    // Check the persisted state before examining the result, even if INSERT succeeded.
+    assert_eq!(reader.Select().OrderBy("Id").to_list_async().await?, vec![seed()]);
+    let error = result.unwrap_err();
+    assert!(matches!(error.downcast_ref::<SqliteInsertError>(), Some(SqliteInsertError::GeneratedKeyRequired)));
+    Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_generated_insert_rejects_manual_rowid_alias() -> anyhow::Result<()> {
+    reject_supplied_identity("rowid", SqlParam::I64(42)).await
+}
+#[tokio::test]
+async fn sqlite_generated_insert_rejects_manual_underscore_rowid_alias() -> anyhow::Result<()> {
+    reject_supplied_identity("_ROWID_", SqlParam::I64(43)).await
+}
+#[tokio::test]
+async fn sqlite_generated_insert_rejects_manual_oid_alias() -> anyhow::Result<()> {
+    reject_supplied_identity("oid", SqlParam::I64(44)).await
+}
+#[tokio::test]
+async fn sqlite_generated_insert_rejects_manual_null_identity_alias() -> anyhow::Result<()> {
+    reject_supplied_identity("rowid", SqlParam::Null).await
+}
+#[tokio::test]
+async fn sqlite_generated_insert_rejects_manual_named_identity_even_null() -> anyhow::Result<()> {
+    reject_supplied_identity("Id", SqlParam::I64(42)).await?;
+    reject_supplied_identity("iD", SqlParam::Null).await
+}
+#[tokio::test]
+async fn sqlite_generated_insert_accepts_manual_hook_without_identity() -> anyhow::Result<()> {
+    let db = fixture().await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    let reader = GenericRepository::<GeneratedRecord>::new(DatabaseRef::Sqlite(conn.clone()));
+    let repo = GenericRepository::<ManualGenerated>::new(db);
+    let id = repo.insert_returning_id_async(&ManualGenerated { supplied: None }).await?;
+    assert_eq!(id, 3_000_000_001);
+    assert_eq!(reader.Select().OrderBy("Id").to_list_async().await?, vec![seed(), GeneratedRecord { id, label: "Ordinary".into(), quantity: 1 }]);
+    Ok(())
+}
