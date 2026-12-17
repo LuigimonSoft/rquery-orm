@@ -141,6 +141,23 @@ jobs:
           else
             cargo test --locked --test it_sqlite_query_execution
           fi
+      - name: Run SQLite dual query contracts
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            cargo llvm-cov --no-report --remap-path-prefix --locked --test it_sqlite_dual_query
+          else
+            cargo test --locked --test it_sqlite_dual_query
+          fi
+      - name: Run SQLite optional right-side contracts
+        if: success() || failure()
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            cargo llvm-cov --no-report --remap-path-prefix --locked --test it_sqlite_dual_optional
+          else
+            cargo test --locked --test it_sqlite_dual_optional
+          fi
       - name: Export SQLite coverage without rebuilding
         if: runner.os == 'Linux'
         run: cargo llvm-cov report --remap-path-prefix --lcov --output-path sqlite.lcov
@@ -213,3 +230,39 @@ jobs:
             -Dsonar.rust.lcov.reportPaths=coverage/regression.lcov,coverage/sqlite.lcov
             -Dsonar.qualitygate.wait=true
             -Dsonar.qualitygate.timeout=300
+      - name: Report exact SonarQube quality gate conditions
+        if: always() && !cancelled()
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        shell: bash
+        run: |
+          if [[ ! -f .scannerwork/report-task.txt ]]; then
+            echo "::warning::No scanner task metadata; quality gate conditions unavailable"
+            exit 0
+          fi
+          task_id=$(sed -n 's/^ceTaskId=//p' .scannerwork/report-task.txt)
+          if [[ -z "$task_id" ]]; then
+            echo "::warning::Missing SonarQube compute task ID"
+            exit 0
+          fi
+          task=$(curl --fail --silent --show-error --retry 3 --max-time 30 \
+            -H "Authorization: Bearer $SONAR_TOKEN" \
+            --get --data-urlencode "id=$task_id" https://sonarcloud.io/api/ce/task)
+          analysis_id=$(jq -r '.task.analysisId // empty' <<< "$task")
+          if [[ -z "$analysis_id" ]]; then
+            echo "::warning::SonarQube compute task has no completed analysis"
+            exit 0
+          fi
+          gate=$(curl --fail --silent --show-error --retry 3 --max-time 30 \
+            -H "Authorization: Bearer $SONAR_TOKEN" \
+            --get --data-urlencode "analysisId=$analysis_id" \
+            https://sonarcloud.io/api/qualitygates/project_status)
+          jq -e '.projectStatus.status and (.projectStatus.conditions | type == "array")' <<< "$gate" >/dev/null
+          jq '{status: .projectStatus.status, conditions: [.projectStatus.conditions[] | {metricKey, status, comparator, errorThreshold, actualValue}]}' <<< "$gate"
+          {
+            echo '### SonarQube Quality Gate conditions'
+            echo
+            echo '| Metric | Status | Comparator | Threshold | Actual |'
+            echo '| --- | --- | --- | --- | --- |'
+            jq -r '.projectStatus.conditions[] | "| \(.metricKey) | \(.status) | \(.comparator) | \(.errorThreshold // "-") | \(.actualValue // "-") |"' <<< "$gate"
+          } >> "$GITHUB_STEP_SUMMARY"

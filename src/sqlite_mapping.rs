@@ -103,6 +103,26 @@ impl<'row, 'stmt> SqliteRow<'row, 'stmt> {
         }
     }
 
+    // Presence is established by the join marker, not inferred from keys.
+    pub(crate) fn validate_present_key(&self, table: &crate::TableMeta, prefix: &str) -> Result<(), SqliteMappingError> {
+        let mut null_columns = Vec::new();
+        for key in table.keys {
+            let column = format!("{prefix}_{}", key.column);
+            if matches!(self.value(&column)?, ValueRef::Null) {
+                null_columns.push(column);
+            }
+        }
+        if null_columns.is_empty() {
+            return Ok(());
+        }
+        if null_columns.len() != table.keys.len() {
+            return Err(SqliteMappingError::PartialEntityKey { table: table.name });
+        }
+        Err(SqliteMappingError::UnexpectedNull {
+            column: null_columns.remove(0), expected: "entity key",
+        })
+    }
+
     /// Concatenate the prefix and column exactly; e.g. "t_" and "Id".
     pub fn get_prefixed<T: FromSqliteValue>(
         &self, prefix: &str, column: &str,

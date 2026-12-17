@@ -63,11 +63,12 @@ where
     U: Entity + crate::mapping::FromRowWithPrefix + Send + Sync,
 {
     pub fn Select(&self) -> DualQuery<T, U> {
-        let style = match self.db.as_ref().kind() {
-            DbKind::Mssql => PlaceholderStyle::AtP,
-            DbKind::Postgres | DbKind::Sqlite => PlaceholderStyle::Dollar,
+        let dialect = match self.db.as_ref().kind() {
+            DbKind::Mssql => SqlDialect::Mssql,
+            DbKind::Postgres => SqlDialect::Postgres,
+            DbKind::Sqlite => SqlDialect::Sqlite,
         };
-        DualQuery::<T, U>::new(style).with_db(self.db.clone())
+        DualQuery::<T, U>::with_dialect(dialect).with_db(self.db.clone())
     }
 }
 

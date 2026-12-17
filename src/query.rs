@@ -75,6 +75,21 @@ pub enum QueryBuildError {
     UnsupportedJoin,
 }
 
+/// Errors specific to dual-query validation, without extending legacy enums.
+#[derive(Debug, thiserror::Error)]
+pub enum DualQueryError {
+    #[error("SQLite dual query requires an explicit join")]
+    MissingJoin,
+    #[error("optional right-side terminal requires a LEFT JOIN")]
+    OptionalRightRequiresLeftJoin,
+    #[error("optional right-side terminal is currently supported only for SQLite")]
+    OptionalRightUnsupported,
+    #[error("SQLite query dialect and database backend do not match")]
+    BackendMismatch,
+    #[error("database reference not set")]
+    MissingDatabase,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum SqlParam {
     I32(i32),
@@ -366,7 +381,8 @@ where
     T: Entity + FromRowWithPrefix,
     U: Entity + FromRowWithPrefix,
 {
-    style: PlaceholderStyle,
+    dialect: SqlDialect,
+    parameters: ParameterStyle,
     db: Option<Arc<DatabaseRef>>,
     filters: Vec<Expr>,
     order_by: Option<String>,
@@ -382,8 +398,13 @@ where
     U: Entity + FromRowWithPrefix,
 {
     pub fn new(style: PlaceholderStyle) -> Self {
+        Self::with_dialect(style.into())
+    }
+
+    pub fn with_dialect(dialect: SqlDialect) -> Self {
         Self {
-            style,
+            dialect,
+            parameters: dialect.parameters(),
             db: None,
             filters: Vec::new(),
             order_by: None,
@@ -419,27 +440,59 @@ where
         self
     }
 
+    /// Checked SQL generation; legacy to_sql remains infallible.
+    pub fn try_to_sql(&self) -> Result<(String, Vec<SqlParam>)> {
+        if self.dialect == SqlDialect::Sqlite {
+            if self.top.is_some_and(|limit| limit < 0) {
+                return Err(QueryBuildError::NegativeLimit.into());
+            }
+            match self.join.as_ref().map(|(kind, _)| *kind) {
+                None => return Err(DualQueryError::MissingJoin.into()),
+                Some(JoinType::Right | JoinType::Full) => return Err(QueryBuildError::UnsupportedJoin.into()),
+                _ => {}
+            }
+        }
+        Ok(self.to_sql())
+    }
+
     pub fn to_sql(&self) -> (String, Vec<SqlParam>) {
+        self.render_sql(false)
+    }
+
+    fn render_sql(&self, optional_right: bool) -> (String, Vec<SqlParam>) {
         let mut params = Vec::new();
         let tname = T::table().name;
         let uname = U::table().name;
         let mut cols = Vec::new();
         for c in T::table().columns {
+            if self.dialect == SqlDialect::Sqlite && c.ignore
+                && !T::table().keys.iter().any(|key| key.column == c.name) {
+                continue;
+            }
             cols.push(format!("{}.{} AS t_{}", tname, c.name, c.name));
         }
         for c in U::table().columns {
+            if self.dialect == SqlDialect::Sqlite && c.ignore
+                && !U::table().keys.iter().any(|key| key.column == c.name) {
+                continue;
+            }
             cols.push(format!("{}.{} AS u_{}", uname, c.name, c.name));
         }
+        // The constant belongs to the right operand of the outer join.
+        // It is NULL only for a genuinely unmatched row, even with nullable keys.
+        if optional_right {
+            cols.push("__rquery_presence.marker AS __rquery_right_present".into());
+        }
         let mut sql = String::new();
-        match self.style {
-            PlaceholderStyle::AtP => {
+        match self.dialect {
+            SqlDialect::Mssql => {
                 if let Some(n) = self.top {
                     sql.push_str(&format!("SELECT TOP({}) {} FROM {}", n, cols.join(", "), tname));
                 } else {
                     sql.push_str(&format!("SELECT {} FROM {}", cols.join(", "), tname));
                 }
             }
-            PlaceholderStyle::Dollar => {
+            SqlDialect::Postgres | SqlDialect::Sqlite => {
                 sql.push_str(&format!("SELECT {} FROM {}", cols.join(", "), tname));
             }
         }
@@ -447,18 +500,22 @@ where
             sql.push(' ');
             sql.push_str(jt.to_sql());
             sql.push(' ');
-            sql.push_str(uname);
+            if optional_right {
+                sql.push_str(&format!("({} CROSS JOIN (SELECT 1 AS marker) AS __rquery_presence)", uname));
+            } else {
+                sql.push_str(uname);
+            }
             sql.push_str(" ON ");
-            sql.push_str(&on.to_sql_with(self.style, &mut params));
+            sql.push_str(&on.render_sql(self.parameters, &mut params));
         }
         if !self.filters.is_empty() {
             let mut it = self.filters.iter();
             if let Some(first) = it.next() {
                 sql.push_str(" WHERE ");
-                sql.push_str(&first.to_sql_with(self.style, &mut params));
+                sql.push_str(&first.render_sql(self.parameters, &mut params));
                 for f in it {
                     sql.push_str(" AND ");
-                    sql.push_str(&f.to_sql_with(self.style, &mut params));
+                    sql.push_str(&f.render_sql(self.parameters, &mut params));
                 }
             }
         }
@@ -467,18 +524,69 @@ where
             sql.push_str(ob);
         }
         if let Some(n) = self.top {
-            if self.style == PlaceholderStyle::Dollar {
+            if self.dialect != SqlDialect::Mssql {
                 sql.push_str(&format!(" LIMIT {}", n));
             }
         }
         (sql, params)
     }
 
+    fn sqlite_mapping_enabled() -> Result<()> {
+        if !T::supports_sqlite_prefix() || !U::supports_sqlite_prefix() {
+            return Err(crate::SqliteQueryError::MappingNotEnabled.into());
+        }
+        Ok(())
+    }
+
+    /// SQLite-only optional-right terminal for LEFT JOIN. A missing right
+    /// entity is None; malformed present rows are errors.
+    pub async fn to_list_optional_right_async(self) -> Result<Vec<(T, Option<U>)>> {
+        if self.dialect != SqlDialect::Sqlite {
+            return Err(DualQueryError::OptionalRightUnsupported.into());
+        }
+        self.try_to_sql()?;
+        if !matches!(self.join.as_ref(), Some((JoinType::Left, _))) {
+            return Err(DualQueryError::OptionalRightRequiresLeftJoin.into());
+        }
+        let db = self.db.as_ref().ok_or_else(|| DualQueryError::MissingDatabase)?;
+        let DatabaseRef::Sqlite(conn) = db.as_ref() else {
+            return Err(DualQueryError::BackendMismatch.into());
+        };
+        Self::sqlite_mapping_enabled()?;
+        if U::table().keys.is_empty() {
+            return Err(crate::SqliteMappingError::MissingEntityKey { table: U::table().name }.into());
+        }
+        let (sql, params) = self.render_sql(true);
+        let rows = conn.query_rows(sql, params).await?;
+        rows.iter().map(|row| {
+            let row = crate::SqliteRow::from_owned(row);
+            let left = T::from_row_sqlite_with(&row, "t")?;
+            let right = if row.get::<Option<i32>>("__rquery_right_present")?.is_some() {
+                row.validate_present_key(U::table(), "u")?;
+                Some(U::from_row_sqlite_with(&row, "u")?)
+            } else {
+                None
+            };
+            Ok((left, right))
+        }).collect()
+    }
+
     pub async fn to_list_async(self) -> Result<Vec<(T, U)>> {
-        let db = self.db.clone().expect("database reference not set");
-        let (sql, params) = self.to_sql();
+        let (sql, params) = self.try_to_sql()?;
+        let db = self.db.as_ref().ok_or_else(|| DualQueryError::MissingDatabase)?;
+        if (self.dialect == SqlDialect::Sqlite) != matches!(db.as_ref(), DatabaseRef::Sqlite(_)) {
+            return Err(DualQueryError::BackendMismatch.into());
+        }
         match db.as_ref() {
-            DatabaseRef::Sqlite(_) => anyhow::bail!("SQLite query execution is not implemented yet"),
+            DatabaseRef::Sqlite(conn) => {
+                Self::sqlite_mapping_enabled()?;
+                let rows = conn.query_rows(sql, params).await?;
+                rows.iter().map(|row| {
+                    let row = crate::SqliteRow::from_owned(row);
+                    Ok((T::from_row_sqlite_with(&row, "t")?,
+                        U::from_row_sqlite_with(&row, "u")?))
+                }).collect()
+            },
             DatabaseRef::Mssql(conn) => {
                 let mut guard = conn.lock().await;
                 let mut boxed: Vec<Box<dyn tiberius::ToSql + Send + Sync>> = Vec::new();

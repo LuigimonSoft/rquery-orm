@@ -538,6 +538,20 @@ pub fn entity(input: TokenStream) -> TokenStream {
         quote! {}
     };
 
+    let sqlite_prefixed_methods = if sqlite_enabled {
+        quote! {
+            fn from_row_sqlite_with(row: &::rquery_orm::SqliteRow<'_, '_>, prefix: &str) -> anyhow::Result<Self> {
+                Ok(<Self as ::rquery_orm::FromSqliteRow>::from_sqlite_row_with_prefix(row, prefix)?)
+            }
+
+            fn supports_sqlite_prefix() -> bool {
+                true
+            }
+        }
+    } else {
+        quote! {}
+    };
+
     let expanded = quote! {
         impl ::rquery_orm::mapping::Entity for #struct_name {
             fn table() -> &'static ::rquery_orm::mapping::TableMeta {
@@ -571,6 +585,7 @@ pub fn entity(input: TokenStream) -> TokenStream {
             fn from_row_pg_with(row: &tokio_postgres::Row, prefix: &str) -> anyhow::Result<Self> {
                 Ok(Self { #(#from_pg_fields_with_prefix),* })
             }
+            #sqlite_prefixed_methods
         }
 
         impl ::rquery_orm::mapping::Validatable for #struct_name {

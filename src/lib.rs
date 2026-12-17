@@ -13,7 +13,7 @@ pub use mapping::{
     ColumnMeta, Entity, FromRowNamed, FromRowWithPrefix, KeyAsGuid, KeyAsInt, KeyAsString,
     KeyMeta, Persistable, RelationMeta, TableMeta, Validatable,
 };
-pub use query::{DualQuery, Expr, JoinType, PlaceholderStyle, Query, QueryBuildError, SqlDialect, SqlParam, ToParam};
+pub use query::{DualQuery, DualQueryError, Expr, JoinType, PlaceholderStyle, Query, QueryBuildError, SqlDialect, SqlParam, ToParam};
 pub use sqlite_mapping::{FromSqliteRow, FromSqliteValue, SqliteMappingError, SqliteRow};
 pub use sqlite::{SqliteBatchError, SqliteConnection, SqliteConnectionError, SqliteQueryError};
 pub use repository::{Crud, QueryExecutor, Repository};
