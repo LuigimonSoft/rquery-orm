@@ -385,13 +385,13 @@ both composite components; both placeholder styles are checked. No
 generated/composite SQLite keys, transactions or migrations. Linux uses
 existing LCOV; Sonar GREEN-only.
 
-## Generated integer key INSERT milestone (RED)
+## Generated integer key INSERT milestone
 
 The existing Crud::insert_async(&entity) returns Result<()> and takes
 an immutable entity reference; server paths discard the identity flag.
 The authorized additive inherent GenericRepository::insert_returning_id_async
-takes &T and returns Result<i64>, SQLite only. The RED stub performs no
-writes on any backend. Crud and all existing implementations stay intact.
+takes &T and returns Result<i64>, SQLite only. Crud and all existing
+implementations stay intact.
 
 Scope: one generated integer key, normal SQLite ROWID table with INTEGER
 PRIMARY KEY, i64 entity key and i64 result. The input key is a placeholder
@@ -402,10 +402,18 @@ UNIQUE and CHECK failures must return the existing redacted Execute
 error, not an earlier ID, leave existing rows intact, and permit a
 subsequent valid insert. Existing explicit-key INSERT remains successful
 and the original terminal continues to reject identity metadata.
-Expected RED: two new functional tests fail at the stub (one direct
-error, one incorrect error variant); the explicit-key regression passes.
-No generated-key implementation, composite keys, transactions, migrations
-or publication. Linux uses existing LCOV; Sonar GREEN-only.
+RED run 50083937771 confirmed two failures and one passing regression
+on each OS. GREEN uses existing INSERT hook, omits generated key,
+validates physical INTEGER PRIMARY KEY rowid alias (ordinary main/temp
+table), quotes identifiers and binds values in INSERT OR ABORT RETURNING.
+The worker consumes the statement through completion before returning
+the i64; no last identity fallback. Additional fixtures verify DEFAULT
+VALUES, explicit metadata rejection, WITHOUT ROWID/PRIMARY KEY DESC/INT
+schema rejection and trigger IGNORE without stale ID. Entity validation
+and errors are redacted. AFTER trigger changes to the inserted key/row
+are outside the direct RETURNING guarantee; dispatched cancellation may
+complete. No composite keys, transactions, migrations or publication.
+Linux uses existing LCOV; Sonar GREEN-only.
 
 ## Acceptance matrix
 

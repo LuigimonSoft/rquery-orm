@@ -49,7 +49,10 @@
 - SQLite explicit-key DELETE by entity for i32, String and UUID keys,
   delegating to the existing bound DELETE by key terminal.
 
+- SQLite-only generated integer INSERT via the additive inherent
+  insert_returning_id_async terminal, returning the direct inserted i64 key.
+
 ### Limitations
 
-- SQLite generated keys, other entity DELETE key types and explicit transaction APIs
+- SQLite other generated-key forms, other entity DELETE key types and explicit transaction APIs
   are not yet supported. This is an incremental development milestone.
