@@ -94,6 +94,19 @@ SonarQube depends on the regression and all SQLite matrix jobs; it runs only
 when these pass, for internal PRs and master pushes. RED failures remain visible
 and do not trigger analysis. The Quality Gate remains required for GREEN.
 
+## Query execution milestone (RED)
+
+The executable it_sqlite_query_execution target activates SELECT-only
+functional contracts using GenericRepository and the existing query DSL:
+joins, filters, order, limit, single/empty results, numbered parameter
+binding for every SqlParam variant, SQL-looking text, and isolated handles.
+Fixtures use trusted constant SQL via execute_batch rather than unimplemented
+CRUD. The tests exercise real SQLite connections. Existing runtime API calls
+must fail RED with the unimplemented SQLite execution error before GREEN.
+DualQuery, dictionary terminals, key lookup contracts, CRUD, transactions
+and migration remain separate increments. Linux coverage includes this
+target on GREEN; SonarQube is skipped if any matrix test fails.
+
 ## Acceptance matrix
 
 | Contract | Required executable coverage |
