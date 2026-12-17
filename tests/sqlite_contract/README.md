@@ -385,6 +385,43 @@ both composite components; both placeholder styles are checked. No
 generated/composite SQLite keys, transactions or migrations. Linux uses
 existing LCOV; Sonar GREEN-only.
 
+## Generated integer key INSERT milestone
+
+The existing Crud::insert_async(&entity) returns Result<()> and takes
+an immutable entity reference; server paths discard the identity flag.
+The authorized additive inherent GenericRepository::insert_returning_id_async
+takes &T and returns Result<i64>, SQLite only. Crud and all existing
+implementations stay intact.
+
+Scope: one generated integer key, normal SQLite ROWID table with INTEGER
+PRIMARY KEY, i64 entity key and i64 result. The input key is a placeholder
+and must not be inserted or mutated. Constant in-memory fixtures seed a
+row above i32 range; two successive generated IDs must identify their
+actual persisted rows, preserving the seed and bound non-key values.
+UNIQUE and CHECK failures must return the existing redacted Execute
+error, not an earlier ID, leave existing rows intact, and permit a
+subsequent valid insert. Existing explicit-key INSERT remains successful
+and the original terminal continues to reject identity metadata.
+RED run 50083937771 confirmed two failures and one passing regression
+on each OS. GREEN uses existing INSERT hook, omits generated key,
+validates physical INTEGER PRIMARY KEY rowid alias (ordinary main/temp
+table), quotes identifiers and binds values in INSERT OR ABORT RETURNING.
+The worker consumes the statement through completion before returning
+the i64; no last identity fallback. Additional fixtures verify DEFAULT
+VALUES, explicit metadata rejection, WITHOUT ROWID/PRIMARY KEY DESC/INT
+schema rejection and trigger IGNORE without stale ID. Entity validation
+and errors are redacted. AFTER trigger changes to the inserted key/row
+are outside the direct RETURNING guarantee; dispatched cancellation may
+complete. No composite keys, transactions, migrations or publication.
+Review RED 50088848052 confirmed four failures for supplied rowid aliases
+(including NULL) with eight passing contracts on each OS. GREEN rejects
+effective aliases using physical column metadata under the same worker
+before preparing INSERT; real shadowing columns remain writable.
+Review fixtures cover schema resolution, manual errors, concurrent clones,
+file reopen, AFTER triggers, FK and conflict policies and server rejection
+plus legacy explicit INSERT. Attached schemas are unsupported.
+Linux uses existing LCOV; Sonar GREEN-only.
+
 ## Acceptance matrix
 
 | Contract | Required executable coverage |

@@ -1,0 +1,471 @@
+use rquery_orm::{connect_sqlite, Crud, DatabaseRef, Entity, GenericRepository, QueryExecutor, SqlParam, SqliteInsertError};
+
+#[derive(Entity, Debug, PartialEq)]
+#[table(name = "GeneratedRecords", sqlite)]
+struct GeneratedRecord {
+    #[key(name = "Id", is_identity = true)]
+    id: i64,
+    #[column(name = "Label")]
+    label: String,
+    #[column(name = "Quantity")]
+    quantity: i64,
+}
+
+#[derive(Entity, Debug, PartialEq)]
+#[table(name = "GeneratedRecords", sqlite)]
+struct ExplicitRecord {
+    #[key(name = "Id")]
+    id: i64,
+    #[column(name = "Label")]
+    label: String,
+    #[column(name = "Quantity")]
+    quantity: i64,
+}
+
+async fn fixture() -> anyhow::Result<DatabaseRef> {
+    let db = connect_sqlite(":memory:").await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    // Ordinary ROWID table: INTEGER PRIMARY KEY aliases the generated rowid.
+    // Seed above i32 range to exercise the full i64 return contract.
+    conn.execute_batch("CREATE TABLE GeneratedRecords (
+        Id INTEGER PRIMARY KEY,
+        Label TEXT NOT NULL UNIQUE,
+        Quantity INTEGER NOT NULL CHECK (Quantity > 0)
+    );
+    INSERT INTO GeneratedRecords VALUES (3000000000, 'Seed', 3);").await?;
+    Ok(db)
+}
+
+fn seed() -> GeneratedRecord {
+    GeneratedRecord { id: 3_000_000_000, label: "Seed".into(), quantity: 3 }
+}
+
+#[tokio::test]
+async fn sqlite_generated_insert_returns_database_id_for_each_inserted_row() -> anyhow::Result<()> {
+    let repo = GenericRepository::<GeneratedRecord>::new(fixture().await?);
+    let input = GeneratedRecord { id: -41, label: "O'Connor".into(), quantity: 9 };
+    let id: i64 = repo.insert_returning_id_async(&input).await?;
+    assert_eq!(id, 3_000_000_001);
+    assert_eq!(input.id, -41);
+    let first = GeneratedRecord { id, label: "O'Connor".into(), quantity: 9 };
+    assert_eq!(repo.get_by_key_async(SqlParam::I64(id)).await?, Some(GeneratedRecord { id, label: "O'Connor".into(), quantity: 9 }));
+    let next = repo.insert_returning_id_async(&GeneratedRecord { id: -41, label: "Second".into(), quantity: 12 }).await?;
+    assert_eq!(next, 3_000_000_002);
+    assert_eq!(repo.Select().OrderBy("Id").to_list_async().await?, vec![seed(), first, GeneratedRecord { id: next, label: "Second".into(), quantity: 12 }]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_generated_insert_constraint_failure_never_returns_previous_identity() -> anyhow::Result<()> {
+    let repo = GenericRepository::<GeneratedRecord>::new(fixture().await?);
+    // Seed INSERT on the same connection establishes an earlier identity.
+    let error = repo.insert_returning_id_async(&GeneratedRecord { id: -1, label: "Seed".into(), quantity: 9 }).await.unwrap_err();
+    assert!(matches!(error.downcast_ref::<SqliteInsertError>(), Some(SqliteInsertError::Execute)), "{error}");
+    assert_eq!(repo.Select().OrderBy("Id").to_list_async().await?, vec![seed()]);
+    let id = repo.insert_returning_id_async(&GeneratedRecord { id: -1, label: "Valid".into(), quantity: 9 }).await?;
+    assert_eq!(id, 3_000_000_001);
+    let error = repo.insert_returning_id_async(&GeneratedRecord { id: -2, label: "Invalid".into(), quantity: 0 }).await.unwrap_err();
+    assert!(matches!(error.downcast_ref::<SqliteInsertError>(), Some(SqliteInsertError::Execute)), "{error}");
+    assert_eq!(repo.Select().OrderBy("Id").to_list_async().await?, vec![seed(), GeneratedRecord { id, label: "Valid".into(), quantity: 9 }]);
+    let next = repo.insert_returning_id_async(&GeneratedRecord { id: -3, label: "Recovery".into(), quantity: 12 }).await?;
+    assert_eq!(next, 3_000_000_002);
+    assert_eq!(repo.get_by_key_async(SqlParam::I64(next)).await?, Some(GeneratedRecord { id: next, label: "Recovery".into(), quantity: 12 }));
+    Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_explicit_insert_and_original_identity_rejection_remain_unchanged() -> anyhow::Result<()> {
+    let db = fixture().await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    let generated = GenericRepository::<GeneratedRecord>::new(DatabaseRef::Sqlite(conn.clone()));
+    let explicit = GenericRepository::<ExplicitRecord>::new(db);
+    let row = ExplicitRecord { id: 17, label: "Explicit".into(), quantity: 7 };
+    let result: () = explicit.insert_async(&row).await?;
+    assert_eq!(result, ());
+    let error = generated.insert_async(&GeneratedRecord { id: -1, label: "Not generated here".into(), quantity: 9 }).await.unwrap_err();
+    assert!(matches!(error.downcast_ref::<SqliteInsertError>(), Some(SqliteInsertError::ExplicitKeyRequired)));
+    assert_eq!(explicit.Select().OrderBy("Id").to_list_async().await?, vec![row, ExplicitRecord { id: 3_000_000_000, label: "Seed".into(), quantity: 3 }]);
+    Ok(())
+}
+
+#[derive(Entity, Debug)]
+#[table(name = "GeneratedOnly", sqlite)]
+struct GeneratedOnly {
+    #[key(name = "Id", is_identity = true)]
+    id: i64,
+}
+
+#[tokio::test]
+async fn sqlite_generated_insert_supports_default_values_and_rejects_explicit_metadata() -> anyhow::Result<()> {
+    let db = fixture().await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    conn.execute_batch("CREATE TABLE GeneratedOnly (Id INTEGER PRIMARY KEY); INSERT INTO GeneratedOnly VALUES (40);").await?;
+    let explicit = GenericRepository::<ExplicitRecord>::new(DatabaseRef::Sqlite(conn.clone()));
+    let error = explicit.insert_returning_id_async(&ExplicitRecord { id: 17, label: "Explicit".into(), quantity: 7 }).await.unwrap_err();
+    assert!(matches!(error.downcast_ref::<SqliteInsertError>(), Some(SqliteInsertError::GeneratedKeyRequired)));
+    assert_eq!(explicit.Select().to_list_async().await?, vec![ExplicitRecord { id: 3_000_000_000, label: "Seed".into(), quantity: 3 }]);
+    let repo = GenericRepository::<GeneratedOnly>::new(db);
+    assert_eq!(repo.insert_returning_id_async(&GeneratedOnly { id: -1 }).await?, 41);
+    assert_eq!(repo.Select().OrderBy("Id").to_list_async().await?.iter().map(|r| r.id).collect::<Vec<_>>(), vec![40,41]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_generated_insert_rejects_non_rowid_key_schema_without_writing() -> anyhow::Result<()> {
+    for ddl in [
+        "CREATE TABLE GeneratedRecords (Id INTEGER PRIMARY KEY, Label TEXT, Quantity INTEGER) WITHOUT ROWID;",
+        "CREATE TABLE GeneratedRecords (Id INTEGER PRIMARY KEY DESC, Label TEXT, Quantity INTEGER);",
+        "CREATE TABLE GeneratedRecords (Id INT PRIMARY KEY, Label TEXT, Quantity INTEGER);",
+    ] {
+        let db = connect_sqlite(":memory:").await?;
+        let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+        conn.execute_batch(ddl).await?;
+        let repo = GenericRepository::<GeneratedRecord>::new(db);
+        let error = repo.insert_returning_id_async(&GeneratedRecord { id: -1, label: "Ordinary".into(), quantity: 1 }).await.unwrap_err();
+        assert!(matches!(error.downcast_ref::<SqliteInsertError>(), Some(SqliteInsertError::GeneratedKeyRequired)));
+        assert!(repo.Select().to_list_async().await?.is_empty());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_generated_insert_trigger_ignore_cannot_return_stale_id() -> anyhow::Result<()> {
+    let db = fixture().await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    conn.execute_batch("CREATE TRIGGER skip_insert BEFORE INSERT ON GeneratedRecords WHEN NEW.Label='Skip' BEGIN SELECT RAISE(IGNORE); END;").await?;
+    let repo = GenericRepository::<GeneratedRecord>::new(db);
+    let error = repo.insert_returning_id_async(&GeneratedRecord { id: -1, label: "Skip".into(), quantity: 1 }).await.unwrap_err();
+    assert!(matches!(error.downcast_ref::<SqliteInsertError>(), Some(SqliteInsertError::AffectedRows)));
+    assert_eq!(repo.Select().to_list_async().await?, vec![seed()]);
+    assert_eq!(repo.insert_returning_id_async(&GeneratedRecord { id: -1, label: "Valid".into(), quantity: 1 }).await?, 3_000_000_001);
+    Ok(())
+}
+
+use rquery_orm::{FromRowNamed, Persistable, PlaceholderStyle, Validatable};
+
+#[derive(Debug)]
+struct ManualGenerated {
+    supplied: Option<(&'static str, SqlParam)>,
+}
+impl Entity for ManualGenerated {
+    fn table() -> &'static rquery_orm::TableMeta { GeneratedRecord::table() }
+}
+impl FromRowNamed for ManualGenerated {
+    fn from_row_ms(_: &tiberius::Row) -> anyhow::Result<Self> { anyhow::bail!("not used") }
+    fn from_row_pg(_: &tokio_postgres::Row) -> anyhow::Result<Self> { anyhow::bail!("not used") }
+    fn supports_sqlite() -> bool { true }
+}
+impl Validatable for ManualGenerated {
+    fn validate(&self) -> Result<(), Vec<String>> { Ok(()) }
+}
+impl Persistable for ManualGenerated {
+    fn sqlite_insert_values(&self) -> Option<Vec<(&'static str, SqlParam)>> {
+        let mut values = vec![("Label", SqlParam::Text("Ordinary".into())), ("Quantity", SqlParam::I64(1))];
+        if let Some((name, value)) = &self.supplied {
+            values.push((*name, value.clone()));
+        }
+        Some(values)
+    }
+    fn build_insert(&self, _: PlaceholderStyle) -> (String, Vec<SqlParam>, bool) { panic!("not used") }
+    fn build_update(&self, _: PlaceholderStyle) -> (String, Vec<SqlParam>) { panic!("not used") }
+    fn build_delete(&self, _: PlaceholderStyle) -> (String, Vec<SqlParam>) { panic!("not used") }
+    fn build_delete_by_key(_: SqlParam, _: PlaceholderStyle) -> (String, Vec<SqlParam>) { panic!("not used") }
+}
+
+async fn reject_supplied_identity(name: &'static str, value: SqlParam) -> anyhow::Result<()> {
+    let db = fixture().await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    let reader = GenericRepository::<GeneratedRecord>::new(DatabaseRef::Sqlite(conn.clone()));
+    let repo = GenericRepository::<ManualGenerated>::new(db);
+    let result = repo.insert_returning_id_async(&ManualGenerated { supplied: Some((name, value)) }).await;
+    // Check the persisted state before examining the result, even if INSERT succeeded.
+    assert_eq!(reader.Select().OrderBy("Id").to_list_async().await?, vec![seed()]);
+    let error = result.unwrap_err();
+    assert!(matches!(error.downcast_ref::<SqliteInsertError>(), Some(SqliteInsertError::GeneratedKeyRequired)));
+    Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_generated_insert_rejects_manual_rowid_alias() -> anyhow::Result<()> {
+    reject_supplied_identity("rowid", SqlParam::I64(42)).await
+}
+#[tokio::test]
+async fn sqlite_generated_insert_rejects_manual_underscore_rowid_alias() -> anyhow::Result<()> {
+    reject_supplied_identity("_ROWID_", SqlParam::I64(43)).await
+}
+#[tokio::test]
+async fn sqlite_generated_insert_rejects_manual_oid_alias() -> anyhow::Result<()> {
+    reject_supplied_identity("oid", SqlParam::I64(44)).await
+}
+#[tokio::test]
+async fn sqlite_generated_insert_rejects_manual_null_identity_alias() -> anyhow::Result<()> {
+    reject_supplied_identity("rowid", SqlParam::Null).await
+}
+#[tokio::test]
+async fn sqlite_generated_insert_rejects_manual_named_identity_even_null() -> anyhow::Result<()> {
+    reject_supplied_identity("Id", SqlParam::I64(42)).await?;
+    reject_supplied_identity("iD", SqlParam::Null).await
+}
+#[tokio::test]
+async fn sqlite_generated_insert_accepts_manual_hook_without_identity() -> anyhow::Result<()> {
+    let db = fixture().await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    let reader = GenericRepository::<GeneratedRecord>::new(DatabaseRef::Sqlite(conn.clone()));
+    let repo = GenericRepository::<ManualGenerated>::new(db);
+    let id = repo.insert_returning_id_async(&ManualGenerated { supplied: None }).await?;
+    assert_eq!(id, 3_000_000_001);
+    assert_eq!(reader.Select().OrderBy("Id").to_list_async().await?, vec![seed(), GeneratedRecord { id, label: "Ordinary".into(), quantity: 1 }]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_generated_insert_accepts_real_column_shadowing_rowid() -> anyhow::Result<()> {
+    let db = fixture().await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    conn.execute_batch("ALTER TABLE GeneratedRecords ADD COLUMN rowid TEXT;").await?;
+    let conn = conn.clone();
+    let id = GenericRepository::<ManualGenerated>::new(db).insert_returning_id_async(&ManualGenerated { supplied: Some(("ROWID", SqlParam::Text("ordinary".into()))) }).await?;
+    assert_eq!(id, 3_000_000_001);
+    conn.execute_batch("CREATE TEMP TABLE Verified (N INTEGER CHECK(N=1)); INSERT INTO Verified SELECT COUNT(*) FROM GeneratedRecords WHERE Id=3000000001 AND rowid='ordinary' AND Label='Ordinary';").await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_generated_insert_schema_resolution() -> anyhow::Result<()> {
+    for ddl in [
+        "CREATE VIEW GeneratedRecords AS SELECT 1 AS Id, 'Seed' AS Label, 3 AS Quantity;",
+        "CREATE VIRTUAL TABLE GeneratedRecords USING fts5(Label, Quantity);",
+        "CREATE TABLE GeneratedRecords (Id INTEGER, Label TEXT, Quantity INTEGER);",
+        "CREATE TABLE GeneratedRecords (Other INTEGER PRIMARY KEY, Id INTEGER, Label TEXT, Quantity INTEGER);",
+        "CREATE TABLE GeneratedRecords (Id INTEGER, Label TEXT, Quantity INTEGER, PRIMARY KEY(Id,Label));",
+        "",
+    ] {
+        let db = connect_sqlite(":memory:").await?;
+        let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+        conn.execute_batch(ddl).await?;
+        let conn = conn.clone();
+        let repo = GenericRepository::<GeneratedRecord>::new(db);
+        let error = repo.insert_returning_id_async(&GeneratedRecord { id: -1, label: "Ordinary".into(), quantity: 1 }).await.unwrap_err();
+        assert!(matches!(error.downcast_ref::<SqliteInsertError>(), Some(SqliteInsertError::GeneratedKeyRequired)));
+        if !ddl.is_empty() && !ddl.starts_with("CREATE VIEW") {
+            conn.execute_batch("CREATE TEMP TABLE Verified (N INTEGER CHECK(N=0)); INSERT INTO Verified SELECT COUNT(*) FROM GeneratedRecords;").await?;
+        }
+    }
+    let db = fixture().await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    conn.execute_batch("CREATE TEMP VIEW GeneratedRecords AS SELECT * FROM main.GeneratedRecords;").await?;
+    let conn = conn.clone();
+    let repo = GenericRepository::<GeneratedRecord>::new(db);
+    let input = GeneratedRecord { id: -1, label: "Ordinary".into(), quantity: 1 };
+    assert!(matches!(repo.insert_returning_id_async(&input).await.unwrap_err().downcast_ref::<SqliteInsertError>(), Some(SqliteInsertError::GeneratedKeyRequired)));
+    conn.execute_batch("DROP VIEW temp.GeneratedRecords; CREATE TEMP TABLE GeneratedRecords (Id INTEGER PRIMARY KEY AUTOINCREMENT, Label TEXT, Quantity INTEGER);").await?;
+    assert_eq!(repo.insert_returning_id_async(&input).await?, 1);
+    conn.execute_batch("CREATE TEMP TABLE Verified (N INTEGER CHECK(N=1)); INSERT INTO Verified SELECT COUNT(*) FROM temp.GeneratedRecords WHERE Id=1 AND Label='Ordinary'; INSERT INTO Verified SELECT COUNT(*) FROM main.GeneratedRecords; INSERT INTO Verified SELECT COUNT(*) FROM main.GeneratedRecords WHERE Id=3000000000; DROP TABLE temp.GeneratedRecords;").await?;
+    assert_eq!(repo.insert_returning_id_async(&input).await?, 3_000_000_001);
+    Ok(())
+}
+
+#[derive(Debug)]
+struct ManualMode<const MODE: u8>;
+impl<const MODE: u8> Entity for ManualMode<MODE> {
+    fn table() -> &'static rquery_orm::TableMeta { GeneratedRecord::table() }
+}
+impl<const MODE: u8> FromRowNamed for ManualMode<MODE> {
+    fn from_row_ms(_: &tiberius::Row) -> anyhow::Result<Self> { anyhow::bail!("not used") }
+    fn from_row_pg(_: &tokio_postgres::Row) -> anyhow::Result<Self> { anyhow::bail!("not used") }
+    fn supports_sqlite() -> bool { MODE != 3 }
+}
+impl<const MODE: u8> Validatable for ManualMode<MODE> {
+    fn validate(&self) -> Result<(), Vec<String>> { if MODE == 4 { Err(vec!["private fixture".into()]) } else { Ok(()) } }
+}
+impl<const MODE: u8> Persistable for ManualMode<MODE> {
+    fn sqlite_insert_values(&self) -> Option<Vec<(&'static str, SqlParam)>> {
+        match MODE {
+            0 => None,
+            1 => Some(vec![("Label", SqlParam::Text("One".into())), ("label", SqlParam::Text("Two".into()))]),
+            2 => Some(vec![("MissingColumn", SqlParam::I64(1))]),
+            _ => panic!("not used"),
+        }
+    }
+    fn build_insert(&self, _: PlaceholderStyle) -> (String, Vec<SqlParam>, bool) { panic!("not used") }
+    fn build_update(&self, _: PlaceholderStyle) -> (String, Vec<SqlParam>) { panic!("not used") }
+    fn build_delete(&self, _: PlaceholderStyle) -> (String, Vec<SqlParam>) { panic!("not used") }
+    fn build_delete_by_key(_: SqlParam, _: PlaceholderStyle) -> (String, Vec<SqlParam>) { panic!("not used") }
+}
+
+#[tokio::test]
+async fn sqlite_generated_insert_manual_errors_are_redacted() -> anyhow::Result<()> {
+    let db = fixture().await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    let reader = GenericRepository::<GeneratedRecord>::new(DatabaseRef::Sqlite(conn.clone()));
+    macro_rules! reject {
+        ($n:literal,$variant:ident,$msg:literal) => {{
+            let error = GenericRepository::<ManualMode<$n>>::new(DatabaseRef::Sqlite(conn.clone())).insert_returning_id_async(&ManualMode::<$n>).await.unwrap_err();
+            assert!(matches!(error.downcast_ref::<SqliteInsertError>(), Some(SqliteInsertError::$variant)));
+            assert_eq!(error.to_string(), $msg);
+            assert_eq!(reader.Select().to_list_async().await?, vec![seed()]);
+        }}
+    }
+    reject!(0,MappingNotEnabled,"SQLite entity INSERT mapping is not enabled");
+    reject!(1,DuplicateColumn,"SQLite INSERT contains a duplicate column");
+    reject!(2,Prepare,"SQLite INSERT preparation failed");
+    reject!(3,MappingNotEnabled,"SQLite entity INSERT mapping is not enabled");
+    reject!(4,Validation,"SQLite generated-key INSERT validation failed");
+    conn.close().await?;
+    let error = reader.insert_returning_id_async(&GeneratedRecord { id: -1, label: "Ordinary".into(), quantity: 1 }).await.unwrap_err();
+    assert!(matches!(error.downcast_ref::<rquery_orm::SqliteBatchError>(), Some(rquery_orm::SqliteBatchError::Unusable)));
+    Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_generated_insert_concurrent_clones_and_file_reopen() -> anyhow::Result<()> {
+    let dir = std::env::temp_dir().join(format!("rquery-generated-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()));
+    std::fs::create_dir(&dir)?;
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+    let _cleanup = Cleanup(dir.clone());
+    let path = dir.join("records.sqlite");
+    let db = connect_sqlite(&path).await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    conn.execute_batch("CREATE TABLE GeneratedRecords (Id INTEGER PRIMARY KEY, Label TEXT UNIQUE, Quantity INTEGER);").await?;
+    let conn = conn.clone();
+    let repo = GenericRepository::<GeneratedRecord>::new(db);
+    let mut tasks = Vec::new();
+    for n in 1..=8 {
+        let repo = repo.clone();
+        tasks.push(tokio::spawn(async move {
+            let label = format!("Record {n}");
+            let id = repo.insert_returning_id_async(&GeneratedRecord { id: -1, label: label.clone(), quantity: n }).await?;
+            Ok::<_, anyhow::Error>(GeneratedRecord { id, label, quantity: n })
+        }));
+    }
+    let mut expected = Vec::new();
+    for task in tasks { expected.push(task.await??); }
+    expected.sort_by_key(|row| row.id);
+    assert_eq!(repo.Select().OrderBy("Id").to_list_async().await?, expected);
+    conn.close().await?;
+    let db = connect_sqlite(&path).await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    let conn = conn.clone();
+    assert_eq!(GenericRepository::<GeneratedRecord>::new(db).Select().OrderBy("Id").to_list_async().await?, expected);
+    conn.close().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_generated_insert_direct_returning_and_after_triggers() -> anyhow::Result<()> {
+    let db = fixture().await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    conn.execute_batch("CREATE TABLE Audit (Id INTEGER PRIMARY KEY, ParentId INTEGER); INSERT INTO Audit VALUES(90,0);
+        CREATE TRIGGER audit_insert AFTER INSERT ON GeneratedRecords BEGIN INSERT INTO Audit(ParentId) VALUES(NEW.Id); END;
+        CREATE TRIGGER remove_insert AFTER INSERT ON GeneratedRecords WHEN NEW.Label='Removed' BEGIN DELETE FROM GeneratedRecords WHERE Id=NEW.Id; END;").await?;
+    let conn = conn.clone();
+    let repo = GenericRepository::<GeneratedRecord>::new(db);
+    let id = repo.insert_returning_id_async(&GeneratedRecord { id: -1, label: "Ordinary".into(), quantity: 1 }).await?;
+    assert_eq!(id, 3_000_000_001);
+    let removed = repo.insert_returning_id_async(&GeneratedRecord { id: -1, label: "Removed".into(), quantity: 1 }).await?;
+    assert_eq!(removed, 3_000_000_002);
+    assert_eq!(repo.get_by_key_async(SqlParam::I64(removed)).await?, None);
+    assert_eq!(repo.Select().OrderBy("Id").to_list_async().await?, vec![seed(), GeneratedRecord { id, label: "Ordinary".into(), quantity: 1 }]);
+    conn.execute_batch("CREATE TEMP TABLE Verified (N INTEGER CHECK(N=2)); INSERT INTO Verified SELECT COUNT(*) FROM Audit WHERE ParentId IN (3000000001,3000000002);").await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_generated_insert_overrides_conflict_policies_and_fk() -> anyhow::Result<()> {
+    for policy in ["REPLACE", "IGNORE"] {
+        let db = connect_sqlite(":memory:").await?;
+        let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+        conn.execute_batch(&format!("CREATE TABLE Allowed (N INTEGER PRIMARY KEY); INSERT INTO Allowed VALUES(3),(9);
+            CREATE TABLE GeneratedRecords (Id INTEGER PRIMARY KEY, Label TEXT UNIQUE ON CONFLICT {policy}, Quantity INTEGER REFERENCES Allowed(N));
+            INSERT INTO GeneratedRecords VALUES(3000000000,'Seed',3);")).await?;
+        let repo = GenericRepository::<GeneratedRecord>::new(db);
+        for (label, quantity) in [("Seed",9),("Other",99)] {
+            let error = repo.insert_returning_id_async(&GeneratedRecord { id:-1,label:label.into(),quantity }).await.unwrap_err();
+            assert!(matches!(error.downcast_ref::<SqliteInsertError>(),Some(SqliteInsertError::Execute)));
+            assert_eq!(error.to_string(),"SQLite INSERT execution failed");
+            assert_eq!(repo.Select().to_list_async().await?,vec![seed()]);
+        }
+        assert_eq!(repo.insert_returning_id_async(&GeneratedRecord { id:-1,label:"Other".into(),quantity:9 }).await?,3_000_000_001);
+    }
+    Ok(())
+}
+
+#[derive(Entity, Debug)]
+#[table(name = "GeneratedRecords", sqlite)]
+struct KeylessGenerated {
+    #[column(name = "Label")]
+    label: String,
+}
+#[derive(Entity, Debug)]
+#[table(name = "GeneratedRecords", sqlite)]
+struct CompositeGenerated {
+    #[key(name = "Id", is_identity = true)]
+    id: i64,
+    #[key(name = "Quantity")]
+    quantity: i64,
+}
+#[tokio::test]
+async fn sqlite_generated_insert_rejects_keyless_and_composite_metadata() -> anyhow::Result<()> {
+    let db = fixture().await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    let reader = GenericRepository::<GeneratedRecord>::new(DatabaseRef::Sqlite(conn.clone()));
+    let error = GenericRepository::<KeylessGenerated>::new(DatabaseRef::Sqlite(conn.clone())).insert_returning_id_async(&KeylessGenerated { label:"Ordinary".into() }).await.unwrap_err();
+    assert!(matches!(error.downcast_ref::<SqliteInsertError>(),Some(SqliteInsertError::GeneratedKeyRequired)));
+    assert_eq!(reader.Select().to_list_async().await?,vec![seed()]);
+    let error = GenericRepository::<CompositeGenerated>::new(db).insert_returning_id_async(&CompositeGenerated { id:-1,quantity:1 }).await.unwrap_err();
+    assert!(matches!(error.downcast_ref::<SqliteInsertError>(),Some(SqliteInsertError::GeneratedKeyRequired)));
+    assert_eq!(reader.Select().to_list_async().await?,vec![seed()]);
+    Ok(())
+}
+
+#[derive(Debug)]
+struct QuotedGenerated<const EMPTY: bool>;
+impl<const EMPTY: bool> Entity for QuotedGenerated<EMPTY> {
+    fn table() -> &'static rquery_orm::TableMeta {
+        static META: rquery_orm::TableMeta = rquery_orm::TableMeta {
+            name: "Generated \" Records", schema: None, columns: &[], relations: &[],
+            keys: &[rquery_orm::KeyMeta { column: "Record \" Id", is_identity: true, ignore_in_update: false, ignore_in_insert: false }],
+        };
+        &META
+    }
+}
+impl<const EMPTY: bool> FromRowNamed for QuotedGenerated<EMPTY> {
+    fn from_row_ms(_: &tiberius::Row) -> anyhow::Result<Self> { anyhow::bail!("not used") }
+    fn from_row_pg(_: &tokio_postgres::Row) -> anyhow::Result<Self> { anyhow::bail!("not used") }
+    fn supports_sqlite() -> bool { true }
+}
+impl<const EMPTY: bool> Validatable for QuotedGenerated<EMPTY> {
+    fn validate(&self) -> Result<(), Vec<String>> { Ok(()) }
+}
+impl<const EMPTY: bool> Persistable for QuotedGenerated<EMPTY> {
+    fn sqlite_insert_values(&self) -> Option<Vec<(&'static str, SqlParam)>> {
+        if EMPTY { return Some(vec![]); }
+        Some(vec![
+            ("Amount", SqlParam::Decimal("12345678901234567890.123400".parse().unwrap())),
+            ("Guid", SqlParam::Uuid(uuid::Uuid::parse_str("12345678-1234-5678-9abc-def012345678").unwrap())),
+            ("Binary\" Data", SqlParam::Bytes(vec![0,255,42])),
+            ("Stamp", SqlParam::DateTime(chrono::NaiveDateTime::parse_from_str("2025-01-02 03:04:05.123456789","%Y-%m-%d %H:%M:%S%.f").unwrap())),
+        ])
+    }
+    fn build_insert(&self, _: PlaceholderStyle) -> (String, Vec<SqlParam>, bool) { panic!("not used") }
+    fn build_update(&self, _: PlaceholderStyle) -> (String, Vec<SqlParam>) { panic!("not used") }
+    fn build_delete(&self, _: PlaceholderStyle) -> (String, Vec<SqlParam>) { panic!("not used") }
+    fn build_delete_by_key(_: SqlParam, _: PlaceholderStyle) -> (String, Vec<SqlParam>) { panic!("not used") }
+}
+#[tokio::test]
+async fn sqlite_generated_insert_manual_quoted_typed_and_default_values() -> anyhow::Result<()> {
+    let db = connect_sqlite(":memory:").await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    conn.execute_batch(r#"CREATE TABLE "Generated "" Records" ("Record "" Id" INTEGER PRIMARY KEY AUTOINCREMENT, Amount TEXT, Guid TEXT, "Binary"" Data" BLOB, Stamp TEXT, Label TEXT DEFAULT 'Default');"#).await?;
+    let conn = conn.clone();
+    let repo = GenericRepository::<QuotedGenerated<false>>::new(db);
+    assert_eq!(repo.insert_returning_id_async(&QuotedGenerated::<false>).await?,1);
+    let repo = GenericRepository::<QuotedGenerated<true>>::new(DatabaseRef::Sqlite(conn.clone()));
+    assert_eq!(repo.insert_returning_id_async(&QuotedGenerated::<true>).await?,2);
+    conn.execute_batch(r#"CREATE TEMP TABLE Verified (N INTEGER CHECK(N=1));
+        INSERT INTO Verified SELECT COUNT(*) FROM "Generated "" Records" WHERE "Record "" Id"=1 AND Amount='12345678901234567890.123400' AND typeof(Amount)='text' AND Guid='12345678-1234-5678-9abc-def012345678' AND "Binary"" Data"=X'00FF2A' AND Stamp='2025-01-02 03:04:05.123456789' AND Label='Default';
+        INSERT INTO Verified SELECT COUNT(*) FROM "Generated "" Records" WHERE "Record "" Id"=2 AND Amount IS NULL AND Guid IS NULL AND "Binary"" Data" IS NULL AND Stamp IS NULL AND Label='Default';
+        INSERT INTO Verified SELECT COUNT(*)-1 FROM "Generated "" Records";"#).await?;
+    Ok(())
+}

@@ -19,3 +19,7 @@ INSERT INTO EntityDeleteLegacy VALUES (7, 'First'), (17, 'Second'), (71, 'Third'
 CREATE TABLE EntityDeleteLegacyPairs (PartA INT NOT NULL, PartB INT NOT NULL, Label NVARCHAR(50) NOT NULL, PRIMARY KEY (PartA, PartB));
 INSERT INTO EntityDeleteLegacyPairs VALUES (4, 1, 'North'), (4, 2, 'South'), (5, 1, 'East');
 GO
+
+IF OBJECT_ID('GeneratedLegacy','U') IS NOT NULL DROP TABLE GeneratedLegacy;
+CREATE TABLE GeneratedLegacy (Id INT PRIMARY KEY, Label NVARCHAR(50) NOT NULL);
+GO

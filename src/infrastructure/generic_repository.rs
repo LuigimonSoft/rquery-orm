@@ -112,6 +112,44 @@ fn sqlite_entity_delete_key<T: Entity + FromRowNamed>(entity: &T) -> Result<SqlP
     }
 }
 
+// The generated-key terminal never consumes a supplied key value.
+fn sqlite_generated_insert_statement<T: Entity + FromRowNamed + Persistable>(entity: &T) -> Result<(String, Vec<SqlParam>, &'static str, &'static str, Vec<&'static str>)> {
+    use crate::SqliteInsertError;
+    if !T::supports_sqlite() {
+        return Err(SqliteInsertError::MappingNotEnabled.into());
+    }
+    let table = T::table();
+    let [key] = table.keys else {
+        return Err(SqliteInsertError::GeneratedKeyRequired.into());
+    };
+    if !key.is_identity {
+        return Err(SqliteInsertError::GeneratedKeyRequired.into());
+    }
+    let values = entity.sqlite_insert_values().ok_or(SqliteInsertError::MappingNotEnabled)?;
+    let mut names = std::collections::HashSet::with_capacity(values.len());
+    for (name, _) in &values {
+        if !names.insert(name.to_ascii_lowercase()) {
+            return Err(SqliteInsertError::DuplicateColumn.into());
+        }
+        if name.eq_ignore_ascii_case(key.column) {
+            return Err(SqliteInsertError::GeneratedKeyRequired.into());
+        }
+    }
+    let quote = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
+    let sql = if values.is_empty() {
+        format!("INSERT OR ABORT INTO {} DEFAULT VALUES RETURNING {}", quote(table.name), quote(key.column))
+    } else {
+        let columns = values.iter().map(|(name, _)| quote(name)).collect::<Vec<_>>();
+        let placeholders = (1..=values.len()).map(|index| format!("?{index}")).collect::<Vec<_>>();
+        format!("INSERT OR ABORT INTO {} ({}) VALUES ({}) RETURNING {}",
+            quote(table.name), columns.join(", "), placeholders.join(", "), quote(key.column))
+    };
+    let aliases = values.iter().filter_map(|(name, _)| {
+        ["rowid", "_rowid_", "oid"].iter().any(|alias| name.eq_ignore_ascii_case(alias)).then_some(*name)
+    }).collect();
+    Ok((sql, values.into_iter().map(|(_, value)| value).collect(), table.name, key.column, aliases))
+}
+
 pub struct GenericRepository<T> {
     db: Arc<DatabaseRef>,
     _t: PhantomData<T>,
@@ -123,6 +161,22 @@ impl<T> GenericRepository<T> {
             db: Arc::new(db),
             _t: PhantomData,
         }
+    }
+}
+
+impl<T> GenericRepository<T>
+where
+    T: Entity + FromRowNamed + Validatable + Persistable + Send + Sync,
+{
+    /// Insert a SQLite entity with one database-generated integer key and
+    /// return the generated identifier. Other backends are not supported.
+    pub async fn insert_returning_id_async(&self, entity: &T) -> Result<i64> {
+        let DatabaseRef::Sqlite(conn) = self.db.as_ref() else {
+            return Err(crate::SqliteInsertError::BackendUnsupported.into());
+        };
+        entity.validate().map_err(|_| crate::SqliteInsertError::Validation)?;
+        let (sql, params, table, key, aliases) = sqlite_generated_insert_statement(entity)?;
+        conn.insert_returning_id(sql, params, table, key, aliases).await
     }
 }
 

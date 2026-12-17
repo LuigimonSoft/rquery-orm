@@ -54,7 +54,7 @@ pub enum SqliteQueryError {
     Worker,
 }
 
-/// Failures specific to the explicit-key SQLite INSERT milestone.
+/// Failures from SQLite INSERT terminals.
 /// SQL, bound values and raw driver diagnostics are not exposed.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -63,6 +63,12 @@ pub enum SqliteInsertError {
     MappingNotEnabled,
     #[error("SQLite INSERT requires exactly one explicit non-identity key")]
     ExplicitKeyRequired,
+    #[error("Generated-key INSERT is supported only on SQLite")]
+    BackendUnsupported,
+    #[error("SQLite generated-key INSERT requires one generated INTEGER PRIMARY KEY")]
+    GeneratedKeyRequired,
+    #[error("SQLite generated-key INSERT validation failed")]
+    Validation,
     #[error("SQLite INSERT requires a non-NULL bound key")]
     MissingKeyValue,
     #[error("SQLite INSERT contains a duplicate column")]
@@ -258,6 +264,54 @@ impl SqliteConnection {
                 return Err(SqliteInsertError::AffectedRows.into());
             }
             Ok(())
+        }).await.map_err(|_| SqliteInsertError::Worker)?
+    }
+
+    /// Insert and consume RETURNING on the same serialized connection.
+    /// Require an ordinary rowid table whose sole primary key aliases rowid.
+    /// RETURNING reports the direct insert, not subsequent AFTER trigger changes.
+    pub(crate) async fn insert_returning_id(&self, sql: String, params: Vec<SqlParam>, table: &'static str, key: &'static str, aliases: Vec<&'static str>) -> Result<i64> {
+        let guard = self.inner.clone().lock_owned().await;
+        let permit = BLOCKING_JOBS.acquire().await.map_err(|_| SqliteInsertError::WorkerUnavailable)?;
+        tokio::task::spawn_blocking(move || -> Result<i64> {
+            let _permit = permit;
+            let connection = guard.0.as_ref().ok_or(SqliteBatchError::Unusable)?;
+            // Resolve the same unqualified table name as INSERT (temp before main).
+            // An INTEGER PRIMARY KEY DESC or WITHOUT ROWID has a pk index;
+            // an actual rowid alias does not. Reject non-table and virtual targets.
+            let schema: String = connection.query_row(
+                "SELECT schema FROM (SELECT schema, type, wr FROM pragma_table_list WHERE name = ?1 COLLATE NOCASE AND schema IN ('temp','main') ORDER BY CASE schema WHEN 'temp' THEN 0 ELSE 1 END LIMIT 1) WHERE type = 'table' AND wr = 0",
+                [table], |row| row.get(0)
+            ).map_err(|_| SqliteInsertError::GeneratedKeyRequired)?;
+            let valid: i64 = connection.query_row(
+                "SELECT (SELECT count(*) FROM pragma_table_info(?1, ?2) WHERE pk > 0) = 1 AND EXISTS (SELECT 1 FROM pragma_table_info(?1, ?2) WHERE name = ?3 COLLATE NOCASE AND type = 'INTEGER' COLLATE NOCASE AND pk = 1) AND NOT EXISTS (SELECT 1 FROM pragma_index_list(?1, ?2) WHERE origin = 'pk')",
+                rusqlite::params![table, schema, key], |row| row.get(0)
+            ).map_err(|_| SqliteInsertError::GeneratedKeyRequired)?;
+            if valid != 1 {
+                return Err(SqliteInsertError::GeneratedKeyRequired.into());
+            }
+            // A real column shadows its rowid alias. Otherwise even NULL
+            // supplies the identity; reject before preparing the INSERT.
+            for alias in aliases {
+                let physical: i64 = connection.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM pragma_table_xinfo(?1, ?2) WHERE name = ?3 COLLATE NOCASE)",
+                    rusqlite::params![table, schema, alias], |row| row.get(0)
+                ).map_err(|_| SqliteInsertError::GeneratedKeyRequired)?;
+                if physical != 1 {
+                    return Err(SqliteInsertError::GeneratedKeyRequired.into());
+                }
+            }
+            let mut statement = connection.prepare(&sql).map_err(|_| SqliteInsertError::Prepare)?;
+            let values = params.into_iter().map(bind_value).collect::<Vec<_>>();
+            let mut rows = statement.query(params_from_iter(values.iter())).map_err(|_| SqliteInsertError::Execute)?;
+            let id: i64 = rows.next().map_err(|_| SqliteInsertError::Execute)?
+                .ok_or(SqliteInsertError::AffectedRows)?
+                .get(0).map_err(|_| SqliteInsertError::Execute)?;
+            // Step through completion, not just the first returned row.
+            if rows.next().map_err(|_| SqliteInsertError::Execute)?.is_some() {
+                return Err(SqliteInsertError::AffectedRows.into());
+            }
+            Ok(id)
         }).await.map_err(|_| SqliteInsertError::Worker)?
     }
 

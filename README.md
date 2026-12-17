@@ -140,6 +140,30 @@ the default remains unsupported. Hook column names must be unique using
 ASCII case-insensitive comparison; duplicates return DuplicateColumn before
 SQL is constructed.
 
+### SQLite generated integer-key INSERT
+
+The separate inherent method `GenericRepository::insert_returning_id_async(&entity)`
+returns `anyhow::Result<i64>` and is SQLite-only. It does not alter
+`Crud::insert_async`, which still rejects SQLite identity metadata.
+Use SQLite opt-in metadata with exactly one identity key and an ordinary
+main or temp ROWID table with a sole INTEGER PRIMARY KEY rowid alias
+(i64 entity key is recommended to represent the full returned range).
+The existing INSERT values hook must omit the identity column and all
+unshadowed rowid/_rowid_/oid aliases, even if supplied as NULL. Real
+non-key columns with those names remain writable. An empty hook uses
+DEFAULT VALUES. Attached schemas are unsupported. Entity validation runs before execution and
+failures are redacted. Values are bound, identifiers quoted, and
+INSERT OR ABORT ... RETURNING returns the direct inserted key only
+after the statement finishes on the serialized connection. No
+last_insert_rowid fallback is used. Constraint failures and suppressed
+inserts return errors, never a previous ID. The input entity is unchanged.
+Physical schema validation rejects non-rowid keys, views and virtual
+tables. Triggers that change or delete the inserted key after insertion
+are outside the returned-key guarantee (RETURNING precedes AFTER trigger
+effects); a dispatched write may finish after cancellation. No transaction
+or migration API is introduced. MSSQL/PostgreSQL reject this new terminal
+without executing SQL; their existing INSERT behavior is unchanged.
+
 ### SQLite explicit-key UPDATE
 
 The existing `Crud::update_async(&entity)` supports SQLite opt-in entities
