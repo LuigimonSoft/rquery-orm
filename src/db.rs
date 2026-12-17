@@ -10,11 +10,13 @@ use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
 pub enum DbKind {
     Mssql,
     Postgres,
+    Sqlite,
 }
 
 pub enum DatabaseRef {
     Mssql(Arc<Mutex<tiberius::Client<Compat<TcpStream>>>>),
     Postgres(Arc<tokio_postgres::Client>),
+    Sqlite(Arc<crate::sqlite::SqliteConnection>),
 }
 
 impl DatabaseRef {
@@ -22,6 +24,7 @@ impl DatabaseRef {
         match self {
             DatabaseRef::Mssql(_) => DbKind::Mssql,
             DatabaseRef::Postgres(_) => DbKind::Postgres,
+            DatabaseRef::Sqlite(_) => DbKind::Sqlite,
         }
     }
 }
@@ -86,4 +89,10 @@ pub async fn connect_postgres(
         }
         Err(e) => Err(e.into()),
     }
+}
+
+/** Open or create a SQLite database, or use ":memory:" for an isolated database. */
+pub async fn connect_sqlite(path: impl AsRef<std::path::Path>) -> Result<DatabaseRef> {
+    let connection = crate::sqlite::SqliteConnection::open(path.as_ref()).await?;
+    Ok(DatabaseRef::Sqlite(Arc::new(connection)))
 }

@@ -23,6 +23,9 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time"]
 tokio-util = { version = "0.7", features = ["compat"] }
 regex = "1"
 
+# SQLite (bundled engine for portable builds)
+rusqlite = { version = "0.32.1", features = ["bundled"] }
+
 # SQL Server
 tiberius = { version = "0.12.3", default-features = false, features = ["native-tls", "tds73", "chrono", "rust_decimal"] }
 

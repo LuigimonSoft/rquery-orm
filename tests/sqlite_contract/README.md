@@ -11,8 +11,8 @@ are implemented. They are not counted as passing tests.
 Use Query::with_dialect(table, SqlDialect::Sqlite).try_to_sql() for checked
 SELECT generation. Numbered parameters use ?1, ?2, etc. RIGHT/FULL JOIN
 are deliberately unsupported in this initial milestone; use INNER/LEFT JOIN.
-The legacy infallible to_sql API is unchecked. No SQLite connection or
-execution is available yet. DualQuery and DML generation are future work.
+The legacy infallible to_sql API is unchecked. SQLite connection support is available; ORM query
+execution is not available yet. DualQuery and DML generation are future work.
 
 The table name, column names and OrderBy strings are trusted SQL fragments;
 only values passed as parameters are bound.
@@ -23,10 +23,13 @@ The new executable Rust target tests/it_sqlite_connection.rs is named
 it_sqlite_connection in Cargo. It covers the backend kind, in-memory isolation,
 file persistence, failed opens, default foreign key enforcement and bounded
 busy waits. The CI runs it independently after the dialect contracts.
-The intended API accepts paths (including ":memory:") and exposes an async
+The API accepts paths (including ":memory:") and exposes an async
 execute_batch on the SQLite handle for trusted SQL fixture/DDL only.
 ORM mapping, CRUD, read-only/open-existing options, cancellation guarantees
 and transaction APIs are separate milestones; no contract is waived.
+The driver uses bundled rusqlite 0.32.1, an eight-job global blocking limit,
+one serialized connection per handle and a two-second SQLite busy timeout.
+Started batches may finish after caller cancellation. SQL batches are trusted input only.
 
 ## Acceptance matrix
 

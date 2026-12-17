@@ -478,6 +478,7 @@ where
         let db = self.db.clone().expect("database reference not set");
         let (sql, params) = self.to_sql();
         match db.as_ref() {
+            DatabaseRef::Sqlite(_) => anyhow::bail!("SQLite query execution is not implemented yet"),
             DatabaseRef::Mssql(conn) => {
                 let mut guard = conn.lock().await;
                 let mut boxed: Vec<Box<dyn tiberius::ToSql + Send + Sync>> = Vec::new();
@@ -686,6 +687,7 @@ where
         let db = self.db.clone().ok_or_else(|| anyhow::anyhow!("database reference not set"))?;
         let (sql, params) = self.to_sql();
         match db.as_ref() {
+            DatabaseRef::Sqlite(_) => anyhow::bail!("SQLite query execution is not implemented yet"),
             DatabaseRef::Mssql(conn) => {
                 let mut guard = conn.lock().await;
                 let mut boxed: Vec<Box<dyn tiberius::ToSql + Send + Sync>> = Vec::new();
