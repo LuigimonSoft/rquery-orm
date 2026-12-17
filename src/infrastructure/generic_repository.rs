@@ -23,6 +23,48 @@ fn lookup_key(table: &TableMeta, kind: DbKind) -> Result<&KeyMeta> {
     }
 }
 
+// Build only SQLite UPDATE statements; the server builders remain unchanged.
+fn sqlite_update_statement<T: Entity + FromRowNamed + Persistable>(entity: &T) -> Result<(String, Vec<SqlParam>)> {
+    use crate::SqliteUpdateError;
+    if !T::supports_sqlite() {
+        return Err(SqliteUpdateError::MappingNotEnabled.into());
+    }
+    let table = T::table();
+    let [key] = table.keys else {
+        return Err(SqliteUpdateError::ExplicitKeyRequired.into());
+    };
+    if key.is_identity || key.ignore_in_update {
+        return Err(SqliteUpdateError::ExplicitKeyRequired.into());
+    }
+    let values = entity.sqlite_update_values().ok_or(SqliteUpdateError::MappingNotEnabled)?;
+    let mut names = std::collections::HashSet::with_capacity(values.len());
+    let mut key_value = None;
+    let mut sets = Vec::new();
+    let mut params = Vec::new();
+    let quote = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
+    for (name, value) in values {
+        if !names.insert(name.to_ascii_lowercase()) {
+            return Err(SqliteUpdateError::DuplicateColumn.into());
+        }
+        if name.eq_ignore_ascii_case(key.column) {
+            if !matches!(value, SqlParam::Null) {
+                key_value = Some(value);
+            }
+        } else {
+            sets.push(format!("{} = ?{}", quote(name), params.len() + 1));
+            params.push(value);
+        }
+    }
+    let key_value = key_value.ok_or(SqliteUpdateError::MissingKeyValue)?;
+    if sets.is_empty() {
+        return Err(SqliteUpdateError::NoUpdateColumns.into());
+    }
+    params.push(key_value);
+    let sql = format!("UPDATE OR ABORT {} SET {} WHERE {} = ?{}",
+        quote(table.name), sets.join(", "), quote(key.column), params.len());
+    Ok((sql, params))
+}
+
 pub struct GenericRepository<T> {
     db: Arc<DatabaseRef>,
     _t: PhantomData<T>,
@@ -136,6 +178,10 @@ where
 
     async fn update_async(&self, entity: &T) -> Result<()> {
         entity.validate().map_err(|e| anyhow!(e.join(", ")))?;
+        if let DatabaseRef::Sqlite(conn) = self.db.as_ref() {
+            let (sql, params) = sqlite_update_statement(entity)?;
+            return conn.update_row(sql, params).await;
+        }
         let style = match self.db.as_ref().kind() {
             DbKind::Mssql => PlaceholderStyle::AtP,
             DbKind::Postgres => PlaceholderStyle::Dollar,

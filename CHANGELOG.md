@@ -40,7 +40,10 @@
   rejecting keyless and composite metadata before execution while preserving
   server behavior.
 
+- SQLite explicit-key UPDATE through the existing Crud API, with bound
+  non-key assignments, a successful missing-row no-op and redacted errors.
+
 ### Limitations
 
-- SQLite generated keys, UPDATE, DELETE and explicit transaction APIs
+- SQLite generated keys, DELETE and explicit transaction APIs
   are not yet supported. This is an incremental development milestone.

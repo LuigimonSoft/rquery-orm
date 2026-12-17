@@ -272,7 +272,7 @@ writes, new composite-key API, generated keys, transactions or migrations
 are included.
 Linux uses existing LCOV instrumentation and Sonar remains GREEN-only.
 
-## Explicit-key UPDATE milestone (RED)
+## Explicit-key UPDATE milestone
 
 The existing Crud::update_async(&entity) -> anyhow::Result<()> is the only
 write operation under test. A SQLite opt-in entity with one explicit i32
@@ -282,16 +282,23 @@ The fixture has a physical primary key and a BEFORE UPDATE OF Id trigger
 that rejects even an assignment of the key to itself; the key belongs in
 the predicate, not SET. Constant DDL/DML is fixture setup only.
 
-Proposed missing-row contract for this increment: zero matches is a successful
+Missing-row contract for this increment: zero matches is a successful
 no-op, consistent with the existing server update path which discards the
 affected-row count. No insert/upsert is implied. Updating identical values
 also succeeds. The issue requires defining not-found semantics but does not
 prescribe an error for zero matches. Existing API and legacy behavior remain
 unchanged. No DELETE, composite-key API, transactions or migrations.
 
-Expected RED: all three tests compile and fail at runtime at the existing
-SQLite CRUD guard. No production changes. Linux uses existing LCOV
-instrumentation and Sonar remains GREEN-only.
+RED run 50045551806 confirmed all three runtime failures at the existing
+SQLite CRUD guard. GREEN uses a default opt-in update values hook, private
+statement builder and existing serialized blocking worker. The key is
+separated from SET, names are quoted and values bound. Zero direct changes
+is success, including missing rows; more than one is an error after execution
+(not rollback). A physical unique key is a schema precondition; trigger
+effects are outside direct-row guarantees. Additional contracts cover
+unsupported metadata, empty SET, exclusions, prepare/constraint errors and
+closed handles. No legacy builders, dependencies or CI gates change.
+Linux uses existing LCOV instrumentation and Sonar remains GREEN-only.
 
 ## Acceptance matrix
 

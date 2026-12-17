@@ -48,6 +48,7 @@ pub fn entity(input: TokenStream) -> TokenStream {
     let mut assoc_consts = Vec::new();
     let mut insert_stmts = Vec::new();
     let mut sqlite_insert_stmts = Vec::new();
+    let mut sqlite_update_stmts = Vec::new();
     let mut update_set_stmts = Vec::new();
     let mut update_where_stmts = Vec::new();
     let mut delete_where_stmts = Vec::new();
@@ -387,6 +388,9 @@ pub fn entity(input: TokenStream) -> TokenStream {
 
                 if !is_key {
                     if !ignore && !ignore_in_update {
+                        sqlite_update_stmts.push(quote! {
+                            values.push((#col_name, self.#ident.clone().to_param()));
+                        });
                         update_set_stmts.push(quote! {
                             sets.push(format!("{} = {}", #col_name, match style {
                                 ::rquery_orm::query::PlaceholderStyle::AtP => format!("@P{}", idx),
@@ -397,6 +401,11 @@ pub fn entity(input: TokenStream) -> TokenStream {
                         });
                     }
                 } else if !key_ignore_in_update {
+                    if !ignore && !ignore_in_update && !is_identity {
+                        sqlite_update_stmts.push(quote! {
+                            values.push((#col_name, self.#ident.clone().to_param()));
+                        });
+                    }
                     update_where_stmts.push(quote! {
                         wheres.push(format!("{} = {}", #col_name, match style {
                             ::rquery_orm::query::PlaceholderStyle::AtP => format!("@P{}", idx),
@@ -578,6 +587,12 @@ pub fn entity(input: TokenStream) -> TokenStream {
                 use ::rquery_orm::query::ToParam;
                 let mut values = Vec::new();
                 #(#sqlite_insert_stmts)*
+                Some(values)
+            }
+            fn sqlite_update_values(&self) -> Option<Vec<(&'static str, ::rquery_orm::SqlParam)>> {
+                use ::rquery_orm::query::ToParam;
+                let mut values = Vec::new();
+                #(#sqlite_update_stmts)*
                 Some(values)
             }
         }
