@@ -37,8 +37,9 @@ connection. Native handle destruction is dispatched off the async executor.
 
 Compatibility: adding Sqlite to the public DbKind and DatabaseRef enums
 requires downstream exhaustive matches to add a Sqlite arm (or wildcard).
-This breaking API change must be recorded in release notes and reflected in
-appropriate pre-1.0 versioning before publishing.
+This breaking API change is recorded in the root [CHANGELOG.md](../../CHANGELOG.md)
+under Unreleased; the next release containing it requires at least 0.2.0.
+Publishing and the actual version bump are reserved for the release milestone.
 
 ## Acceptance matrix
 

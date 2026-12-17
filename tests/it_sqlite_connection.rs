@@ -157,3 +157,56 @@ async fn sqlite_file_prefix_is_literal() -> anyhow::Result<()> {
     assert!(matches!(connect_sqlite(uri).await, Err(SqliteConnectionError::Open(_))));
     Ok(())
 }
+
+#[tokio::test]
+async fn sqlite_explicit_close_releases_file_and_invalidates_shared_handle() -> anyhow::Result<()> {
+    let directory = TempDirectory::new()?;
+    let path = directory.0.join("close.sqlite");
+    let DatabaseRef::Sqlite(conn) = connect_sqlite(&path).await? else {
+        anyhow::bail!("expected a SQLite connection");
+    };
+    let shared = conn.clone();
+    conn.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE Probe (Id INTEGER PRIMARY KEY); INSERT INTO Probe VALUES (1);").await?;
+    conn.close().await?;
+    assert!(matches!(
+        shared.execute_batch("INSERT INTO Probe VALUES (2);").await
+            .expect_err("closed handle must reject work").downcast_ref::<SqliteBatchError>(),
+        Some(SqliteBatchError::Unusable)
+    ));
+    // Close is idempotent across shared handles.
+    shared.close().await?;
+    let reopened = rusqlite::Connection::open(&path)?;
+    let count: i64 = reopened.query_row("SELECT COUNT(*) FROM Probe WHERE Id = 1", [], |row| row.get(0))?;
+    assert_eq!(count, 1);
+    reopened.close().map_err(|(_, error)| error)?;
+    // On Windows this also detects a lingering native file handle.
+    std::fs::remove_file(&path)?;
+    Ok(())
+}
+
+#[test]
+fn sqlite_last_handle_can_outlive_runtime() -> anyhow::Result<()> {
+    let directory = TempDirectory::new()?;
+    let path = directory.0.join("shutdown.sqlite");
+    let wal = directory.0.join("shutdown.sqlite-wal");
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    let conn = runtime.block_on(async {
+        let DatabaseRef::Sqlite(conn) = connect_sqlite(&path).await? else {
+            anyhow::bail!("expected a SQLite connection");
+        };
+        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE Probe (Id INTEGER PRIMARY KEY); INSERT INTO Probe VALUES (1);").await?;
+        Ok::<_, anyhow::Error>(conn)
+    })?;
+    assert!(wal.is_file(), "WAL must exist while the native handle is open");
+    drop(runtime);
+    drop(conn);
+    let start = Instant::now();
+    while wal.exists() && start.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!wal.exists(), "last-handle drop must close SQLite after runtime shutdown");
+    let reopened = rusqlite::Connection::open(&path)?;
+    let count: i64 = reopened.query_row("SELECT COUNT(*) FROM Probe WHERE Id = 1", [], |row| row.get(0))?;
+    assert_eq!(count, 1);
+    Ok(())
+}

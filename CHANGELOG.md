@@ -1,0 +1,24 @@
+# Changelog
+
+## Unreleased
+
+### Breaking changes
+
+- `DbKind` and `DatabaseRef` now include a `Sqlite` variant. Downstream
+  exhaustive matches must add the SQLite arm or a wildcard, even when only
+  SQL Server or PostgreSQL are used. Under pre-1.0 SemVer, the next release
+  containing this change should be at least 0.2.0 (current version: 0.1.0).
+  No release or package publication is performed by this milestone.
+
+### Added
+
+- Checked SQLite SELECT dialect and numbered bound parameters.
+- Async SQLite connection lifecycle for files and isolated in-memory databases,
+  with typed connection errors, foreign keys enabled by default and bounded
+  lock contention.
+- SQLite connection and dialect contracts on Linux, macOS and Windows.
+
+### Limitations
+
+- SQLite ORM mapping, query execution, CRUD and explicit transaction APIs
+  are not yet supported. This is an incremental development milestone.
