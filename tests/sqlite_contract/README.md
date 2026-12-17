@@ -17,6 +17,17 @@ execution is available yet. DualQuery and DML generation are future work.
 The table name, column names and OrderBy strings are trusted SQL fragments;
 only values passed as parameters are bound.
 
+## Connection milestone
+
+The new executable Rust target tests/it_sqlite_connection.rs is named
+it_sqlite_connection in Cargo. It covers the backend kind, in-memory isolation,
+file persistence, failed opens, default foreign key enforcement and bounded
+busy waits. The CI runs it independently after the dialect contracts.
+The intended API accepts paths (including ":memory:") and exposes an async
+execute_batch on the SQLite handle for trusted SQL fixture/DDL only.
+ORM mapping, CRUD, read-only/open-existing options, cancellation guarantees
+and transaction APIs are separate milestones; no contract is waived.
+
 ## Acceptance matrix
 
 | Contract | Required executable coverage |

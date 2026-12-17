@@ -76,6 +76,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Run SQLite dialect contracts
         run: cargo test --locked --test unit_sqlite_query
+      - name: Run SQLite connection contracts
+        run: cargo test --locked --test it_sqlite_connection
 
   sonar:
     name: SonarQube Cloud

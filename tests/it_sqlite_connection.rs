@@ -1,0 +1,110 @@
+use rquery_orm::{connect_sqlite, DatabaseRef, DbKind};
+use std::path::PathBuf;
+use std::time::Duration;
+
+struct TempDirectory(PathBuf);
+
+impl TempDirectory {
+    fn new() -> anyhow::Result<Self> {
+        let path = std::env::temp_dir().join(format!(
+            "rquery-sqlite-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()
+        ));
+        std::fs::create_dir(&path)?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for TempDirectory {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[tokio::test]
+async fn sqlite_connection_reports_kind_and_executes_schema() -> anyhow::Result<()> {
+    let db = connect_sqlite(":memory:").await?;
+    assert!(matches!(db.kind(), DbKind::Sqlite));
+    let DatabaseRef::Sqlite(conn) = db else {
+        anyhow::bail!("expected a SQLite connection");
+    };
+    conn.execute_batch("CREATE TABLE Probe (Id INTEGER PRIMARY KEY); INSERT INTO Probe VALUES (1);").await?;
+    assert!(conn.execute_batch("INSERT INTO Probe VALUES (1);").await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_memory_connections_are_isolated() -> anyhow::Result<()> {
+    let DatabaseRef::Sqlite(first) = connect_sqlite(":memory:").await? else {
+        anyhow::bail!("expected a SQLite connection");
+    };
+    let DatabaseRef::Sqlite(second) = connect_sqlite(":memory:").await? else {
+        anyhow::bail!("expected a SQLite connection");
+    };
+    first.execute_batch("CREATE TABLE Probe (Id INTEGER PRIMARY KEY);").await?;
+    assert!(second.execute_batch("INSERT INTO Probe VALUES (1);").await.is_err());
+    second.execute_batch("CREATE TABLE Probe (Id INTEGER PRIMARY KEY); INSERT INTO Probe VALUES (1);").await?;
+    first.execute_batch("INSERT INTO Probe VALUES (1);").await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_file_persists_across_reopen() -> anyhow::Result<()> {
+    let directory = TempDirectory::new()?;
+    let path = directory.0.join("database.sqlite");
+    {
+        let DatabaseRef::Sqlite(conn) = connect_sqlite(&path).await? else {
+            anyhow::bail!("expected a SQLite connection");
+        };
+        conn.execute_batch("CREATE TABLE Probe (Id INTEGER PRIMARY KEY); INSERT INTO Probe VALUES (1);").await?;
+    }
+    assert!(path.is_file());
+    {
+        let DatabaseRef::Sqlite(conn) = connect_sqlite(&path).await? else {
+            anyhow::bail!("expected a SQLite connection");
+        };
+        assert!(conn.execute_batch("INSERT INTO Probe VALUES (1);").await.is_err());
+        conn.execute_batch("INSERT INTO Probe VALUES (2);").await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_open_invalid_parent_returns_error() -> anyhow::Result<()> {
+    let directory = TempDirectory::new()?;
+    assert!(connect_sqlite(directory.0.join("missing").join("database.sqlite")).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_foreign_keys_enabled_by_default() -> anyhow::Result<()> {
+    let DatabaseRef::Sqlite(conn) = connect_sqlite(":memory:").await? else {
+        anyhow::bail!("expected a SQLite connection");
+    };
+    conn.execute_batch("CREATE TABLE Parent (Id INTEGER PRIMARY KEY); CREATE TABLE Child (ParentId INTEGER REFERENCES Parent(Id));").await?;
+    assert!(conn.execute_batch("INSERT INTO Child VALUES (1);").await.is_err());
+    conn.execute_batch("INSERT INTO Parent VALUES (1); INSERT INTO Child VALUES (1);").await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_busy_wait_is_bounded() -> anyhow::Result<()> {
+    let directory = TempDirectory::new()?;
+    let path = directory.0.join("busy.sqlite");
+    let DatabaseRef::Sqlite(first) = connect_sqlite(&path).await? else {
+        anyhow::bail!("expected a SQLite connection");
+    };
+    let DatabaseRef::Sqlite(second) = connect_sqlite(&path).await? else {
+        anyhow::bail!("expected a SQLite connection");
+    };
+    first.execute_batch("CREATE TABLE Probe (Id INTEGER PRIMARY KEY); BEGIN IMMEDIATE; INSERT INTO Probe VALUES (1);").await?;
+    let result = tokio::time::timeout(
+        Duration::from_secs(10),
+        second.execute_batch("INSERT INTO Probe VALUES (2);"),
+    ).await;
+    first.execute_batch("ROLLBACK;").await?;
+    assert!(result?.is_err(), "a contended write must fail within the timeout");
+    second.execute_batch("INSERT INTO Probe VALUES (2);").await?;
+    Ok(())
+}
