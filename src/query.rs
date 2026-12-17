@@ -1,4 +1,7 @@
 use std::marker::PhantomData;
+use std::collections::{HashMap, hash_map::Entry};
+use std::hash::Hash;
+use crate::mapping::{DictionaryKey, DictionaryKeyKind};
 
 use std::sync::Arc;
 
@@ -88,6 +91,20 @@ pub enum DualQueryError {
     BackendMismatch,
     #[error("database reference not set")]
     MissingDatabase,
+}
+
+/// SQLite dictionary errors. Key values are deliberately not included.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum DictionaryError {
+    #[error("dictionary requires exactly one entity key")]
+    KeyCount,
+    #[error("dictionary key type does not match the terminal")]
+    KeyType,
+    #[error("dictionary entity key extraction failed")]
+    KeyExtraction,
+    #[error("duplicate dictionary key")]
+    DuplicateKey,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -874,21 +891,61 @@ where
         Ok(list.pop())
     }
 
+    async fn sqlite_dictionary<K: Eq + Hash>(
+        self, kind: DictionaryKeyKind, extract: impl Fn(DictionaryKey) -> Option<K>,
+    ) -> Result<HashMap<K, T>> {
+        // Preserve the server terminals' historical unimplemented behavior.
+        if self.dialect != SqlDialect::Sqlite {
+            unimplemented!("execution not implemented");
+        }
+        // Validate even when LIMIT 0 would return no rows.
+        self.try_to_sql()?;
+        if !T::supports_sqlite() {
+            return Err(crate::SqliteQueryError::MappingNotEnabled.into());
+        }
+        if T::table().keys.len() != 1 {
+            return Err(DictionaryError::KeyCount.into());
+        }
+        if T::sqlite_dictionary_key_kind() != Some(kind) {
+            return Err(DictionaryError::KeyType.into());
+        }
+        let rows = self.to_list_async().await?;
+        let mut result = HashMap::with_capacity(rows.len());
+        for entity in rows {
+            let key = entity.sqlite_dictionary_key().and_then(&extract)
+                .ok_or(DictionaryError::KeyExtraction)?;
+            match result.entry(key) {
+                Entry::Vacant(entry) => { entry.insert(entity); }
+                Entry::Occupied(_) => return Err(DictionaryError::DuplicateKey.into()),
+            }
+        }
+        Ok(result)
+    }
+
     pub async fn ToDictionaryKeyIntAsync(
         self,
     ) -> anyhow::Result<std::collections::HashMap<i32, T>> {
-        unimplemented!("execution not implemented");
+        self.sqlite_dictionary(DictionaryKeyKind::Int, |key| match key {
+            DictionaryKey::Int(value) => Some(value),
+            _ => None,
+        }).await
     }
 
     pub async fn ToDictionaryKeyGuidAsync(
         self,
     ) -> anyhow::Result<std::collections::HashMap<uuid::Uuid, T>> {
-        unimplemented!("execution not implemented");
+        self.sqlite_dictionary(DictionaryKeyKind::Guid, |key| match key {
+            DictionaryKey::Guid(value) => Some(value),
+            _ => None,
+        }).await
     }
 
     pub async fn ToDictionaryKeyStringAsync(
         self,
     ) -> anyhow::Result<std::collections::HashMap<String, T>> {
-        unimplemented!("execution not implemented");
+        self.sqlite_dictionary(DictionaryKeyKind::String, |key| match key {
+            DictionaryKey::String(value) => Some(value),
+            _ => None,
+        }).await
     }
 }

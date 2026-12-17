@@ -109,7 +109,7 @@ materializes the result set in memory. Opt-in Entity derives override a new
 default FromRowNamed SQLite hook; server-only implementations remain valid.
 SQLite execution requires the matching dialect and an attached database.
 Only read-only statements are accepted; query driver errors are redacted.
-Dictionary terminals, key lookup contracts, CRUD, transactions
+Key lookup contracts, CRUD, transactions
 and migration remain separate increments. Linux coverage includes this
 target on GREEN; SonarQube is skipped if any matrix test fails.
 
@@ -155,6 +155,10 @@ an invalid present row is a typed error. Composite/partial-key detection is
 already covered by the entity mapping target. The legacy required-pair signature is unchanged. The optional terminal is isolated in its own target. RED run 50003709798
 confirmed five runtime/dialect failures and the expected missing-method E0599. Both targets are mandatory on each OS; the optional step
 runs even if the required target fails, and Sonar remains GREEN-only.
+Review RED 50016743902 isolated qualified/aliased integer recognition.
+Review coverage includes manual hooks, malformed keys, case-sensitive text,
+limits before duplicates, six legacy panic contracts, and a real PostgreSQL
+backend mismatch at Top(0) in it_pg.
 DualQuery::new(PlaceholderStyle) retains legacy SQL; with_dialect and try_to_sql
 provide explicit SQLite generation and validation. SQLite requires an explicit
 INNER or LEFT JOIN, rejects negative limits, and binds ON before WHERE.
@@ -171,7 +175,36 @@ PartialEntityKey; the standalone key-only mapper retains its previous contract.
 DualQueryError carries new validation variants; QueryBuildError and
 SqliteQueryError retain their pre-PR variants. All validations apply with Top(0).
 Self joins with table aliases are not introduced in this increment.
-Dictionary terminals, CRUD and key operations remain out of scope.
+CRUD and key operations remain out of scope.
+
+## Dictionary terminals milestone
+
+The existing Query<T> terminals ToDictionaryKeyIntAsync,
+ToDictionaryKeyGuidAsync and ToDictionaryKeyStringAsync now execute on SQLite only, preserving existing signatures and the
+unimplemented server behavior; no new trait bounds are imposed.
+The functional target it_sqlite_dictionary uses actual in-memory SQLite
+and trusted fixture DDL/DML. It checks typed keys, filtered/limited results,
+bound text, empty results, duplicate keys (including duplicate decoded UUIDs),
+mapping failures, and negative limits. Semantics: reject duplicate
+keys instead of overwriting, without exposing key values in errors; require
+exactly one key of the terminal's requested Rust type, even for Top(0).
+Reject composite keys rather than silently using their first component.
+DictionaryError is additive; existing public enums are unchanged.
+The derive emits default-compatible FromRowNamed hooks for key kind and
+extraction from mapped entities, resolving the actual first-key Rust type
+with TypeId and safe Any downcasts. This recognizes qualified types and
+aliases independently of the legacy KeyAs* trait generation. The opt-in
+derive additionally recognizes qualified std::string::String (and
+alloc::string::String) for the generated server string decoder; arbitrary
+String aliases may still fail to compile in that legacy decoder. No new
+bounds are placed on Query or Entity.
+Manual implementations may opt in to these hooks. Key count is checked before
+extraction, so composite metadata is never reduced to its first component.
+HashMap iteration order is unspecified. Dictionary key extraction
+is not CRUD or key lookup. Those, transactions and releases remain separate.
+RED run 50013230972 confirmed all nine tests failed at the unimplemented stub.
+CI runs this target on all three OS; Linux includes it in existing LCOV and
+Sonar remains GREEN-only.
 
 ## Acceptance matrix
 

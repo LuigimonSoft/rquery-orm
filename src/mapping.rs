@@ -48,6 +48,54 @@ pub trait Entity {
     fn table() -> &'static TableMeta;
 }
 
+/// Supported dictionary key kinds for SQLite named entities.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DictionaryKeyKind {
+    Int,
+    Guid,
+    String,
+}
+
+/// A decoded key from an entity, not an SQL parameter.
+#[non_exhaustive]
+pub enum DictionaryKey {
+    Int(i32),
+    Guid(uuid::Uuid),
+    String(String),
+}
+
+impl DictionaryKey {
+    /// Resolve the actual Rust type, including aliases, without adding bounds
+    /// to entity or query types. Used by SQLite opt-in derives.
+    #[doc(hidden)]
+    pub fn kind_of<K: 'static>() -> Option<DictionaryKeyKind> {
+        use std::any::TypeId;
+        let ty = TypeId::of::<K>();
+        if ty == TypeId::of::<i32>() {
+            Some(DictionaryKeyKind::Int)
+        } else if ty == TypeId::of::<uuid::Uuid>() {
+            Some(DictionaryKeyKind::Guid)
+        } else if ty == TypeId::of::<String>() {
+            Some(DictionaryKeyKind::String)
+        } else {
+            None
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn from_key<K: 'static>(key: &K) -> Option<Self> {
+        let key = key as &dyn std::any::Any;
+        if let Some(value) = key.downcast_ref::<i32>() {
+            Some(Self::Int(*value))
+        } else if let Some(value) = key.downcast_ref::<uuid::Uuid>() {
+            Some(Self::Guid(*value))
+        } else {
+            key.downcast_ref::<String>().map(|value| Self::String(value.clone()))
+        }
+    }
+}
+
 pub trait FromRowNamed: Sized {
     fn from_row_ms(row: &tiberius::Row) -> anyhow::Result<Self>;
     fn from_row_pg(row: &tokio_postgres::Row) -> anyhow::Result<Self>;
@@ -60,6 +108,17 @@ pub trait FromRowNamed: Sized {
     /// Whether this implementation provides SQLite row mapping.
     fn supports_sqlite() -> bool {
         false
+    }
+
+    /// Opt-in metadata for the dictionary terminal. Unsupported key types
+    /// and existing manual implementations return None by default.
+    fn sqlite_dictionary_key_kind() -> Option<DictionaryKeyKind> {
+        None
+    }
+
+    /// Extract the key from the mapped entity.
+    fn sqlite_dictionary_key(&self) -> Option<DictionaryKey> {
+        None
     }
 }
 
