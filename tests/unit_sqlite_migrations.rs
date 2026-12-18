@@ -407,3 +407,35 @@ INSERT INTO main."BEGIN; records" VALUES(2, 'O''Brien; ATTACH DATABASE; -- ROLLB
         assert_eq!(totals, vec![(1, 3)]);
     })).await.unwrap().unwrap();
 }
+
+#[tokio::test]
+async fn ordinary_batch_recovers_on_same_handle_after_migration_apply_failure() {
+    use rquery_orm::SqliteMigrationError;
+    use std::time::Duration;
+    let fixture = Fixture::new();
+    let DatabaseRef::Sqlite(db) = connect_sqlite(&fixture.0).await.unwrap() else { panic!() };
+    const BAD_SECOND: &str = "CREATE TABLE extra(id INTEGER PRIMARY KEY); INSERT INTO records VALUES(2); INSERT INTO missing_recovery_fixture VALUES(3);";
+    tokio::time::timeout(Duration::from_secs(10), async {
+        db.migrate(&[(1, FIRST)]).await.unwrap();
+        let error = db.migrate(&[(1, FIRST), (2, BAD_SECOND)]).await.unwrap_err();
+        assert!(matches!(error.downcast_ref::<SqliteMigrationError>(),
+            Some(SqliteMigrationError::Apply { version: 2, code: Some(rusqlite::ErrorCode::Unknown) })),
+            "expected a normal SQLite missing-table Apply failure: {error:?}");
+        // This is the original handle, without reconnecting or retrying migration.
+        // PRAGMA and explicit transaction control are ordinary batch operations,
+        // but would be rejected by the migration authorizer if it leaked.
+        db.execute_batch("PRAGMA foreign_keys; BEGIN IMMEDIATE; INSERT INTO main.records VALUES(3); COMMIT;").await.unwrap();
+        db.close().await.unwrap();
+    }).await.unwrap();
+    let path = fixture.0.clone();
+    tokio::time::timeout(Duration::from_secs(10), tokio::task::spawn_blocking(move || {
+        let native = rusqlite::Connection::open(path).unwrap();
+        assert_eq!(native.query_row("PRAGMA main.user_version", [], |r| r.get::<_, i32>(0)).unwrap(), 1);
+        let mut stmt = native.prepare("SELECT type, name, tbl_name, sql FROM main.sqlite_schema ORDER BY type, name").unwrap();
+        let schema = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?))).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap();
+        assert_eq!(schema, vec![("table".to_owned(), "records".to_owned(), "records".to_owned(), "CREATE TABLE records(id INTEGER PRIMARY KEY)".to_owned())]);
+        let mut stmt = native.prepare("SELECT id FROM main.records ORDER BY id").unwrap();
+        let rows = stmt.query_map([], |r| r.get::<_, i64>(0)).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap();
+        assert_eq!(rows, vec![1, 3]);
+    })).await.unwrap().unwrap();
+}
