@@ -217,3 +217,52 @@ async fn invalid_sequences_are_rejected_before_any_write() {
     db.close().await.unwrap();
     assert_ledger_state(&fixture, 1, false).await;
 }
+
+#[tokio::test]
+async fn independent_migrators_recheck_ledger_after_bounded_writer_contention() {
+    use rquery_orm::SqliteMigrationError;
+    use std::time::Duration;
+    let fixture = Fixture::new();
+    let DatabaseRef::Sqlite(first) = connect_sqlite(&fixture.0).await.unwrap() else { panic!() };
+    let DatabaseRef::Sqlite(second) = connect_sqlite(&fixture.0).await.unwrap() else { panic!() };
+    // A native independent connection holds the writer lock until the contender
+    // has actually returned. Channels establish ordering, not scheduler sleeps.
+    let (locked_tx, locked_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let path = fixture.0.clone();
+    let holder = tokio::task::spawn_blocking(move || {
+        let db = rusqlite::Connection::open(path).unwrap();
+        db.execute_batch("BEGIN IMMEDIATE").unwrap();
+        locked_tx.send(()).unwrap();
+        release_rx.recv_timeout(Duration::from_secs(20)).unwrap();
+        db.execute_batch("ROLLBACK").unwrap();
+    });
+    tokio::time::timeout(Duration::from_secs(10), locked_rx).await.unwrap().unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(10), second.migrate(&[(1, FIRST), (2, SECOND)])).await;
+    release_tx.send(()).unwrap();
+    holder.await.unwrap();
+    let error = result.expect("writer contention must be bounded").unwrap_err();
+    assert!(matches!(error.downcast_ref::<SqliteMigrationError>(), Some(SqliteMigrationError::Begin(Some(rusqlite::ErrorCode::DatabaseBusy)))));
+    // Neither migration may have written anything before acquiring the lock.
+    let path = fixture.0.clone();
+    tokio::task::spawn_blocking(move || {
+        let db = rusqlite::Connection::open(path).unwrap();
+        assert_eq!(db.query_row("PRAGMA main.user_version", [], |r| r.get::<_, i32>(0)).unwrap(), 0);
+        assert_eq!(db.query_row("SELECT count(*) FROM main.sqlite_schema", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    }).await.unwrap();
+    // Both ORM handles compete on the same complete list after release.
+    // The previously busy handle explicitly retries; neither may duplicate DDL/DML.
+    let migrations = [(1, FIRST), (2, SECOND)];
+    let barrier = tokio::sync::Barrier::new(2);
+    let (a, b) = tokio::time::timeout(Duration::from_secs(15), async {
+        tokio::join!(
+            async { barrier.wait().await; first.migrate(&migrations).await },
+            async { barrier.wait().await; second.migrate(&migrations).await }
+        )
+    }).await.unwrap();
+    a.unwrap();
+    b.unwrap();
+    first.close().await.unwrap();
+    second.close().await.unwrap();
+    assert_ledger_state(&fixture, 2, true).await;
+}
