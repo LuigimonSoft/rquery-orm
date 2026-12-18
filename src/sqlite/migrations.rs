@@ -387,8 +387,16 @@ mod test_support {
         }).await.unwrap();
     }
 
+    // Preserve the original fixture metadata to reproduce the early return.
     #[derive(crate::Entity, Debug)]
     #[table(name = "records")]
+    struct LegacyCleanupRecord {
+        #[key(name = "id")]
+        id: i32,
+    }
+
+    #[derive(crate::Entity, Debug)]
+    #[table(name = "records", sqlite)]
     struct CleanupRecord {
         #[key(name = "id")]
         id: i32,
@@ -400,6 +408,26 @@ mod test_support {
         let fixture = cancellation_fixture();
         let db = Arc::new(SqliteConnection::open(&fixture.0).await.unwrap());
         let repo = GenericRepository::<CleanupRecord>::new(DatabaseRef::Sqlite(db.clone()));
+        use crate::{Entity, FromRowNamed, Persistable};
+        let table = CleanupRecord::table();
+        assert_eq!(table.name, "records");
+        assert_eq!(table.keys.len(), 1);
+        assert_eq!(table.keys[0].column, "id");
+        assert!(!table.keys[0].is_identity);
+        assert!(CleanupRecord::supports_sqlite());
+        assert_eq!(CleanupRecord { id: 3 }.sqlite_insert_values(), Some(vec![("id", SqlParam::I32(3))]));
+        assert!(!LegacyCleanupRecord::supports_sqlite());
+        let legacy = GenericRepository::<LegacyCleanupRecord>::new(DatabaseRef::Sqlite(db.clone()));
+        // Confirm the actual typed read/write paths on the same file and handle
+        // before testing their behavior while the migration owns the reservation.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            db.migrate(&[(1, CANCEL_FIRST)]).await.unwrap();
+            assert_eq!(repo.get_by_key_async(SqlParam::I32(1)).await.unwrap().unwrap().id, 1);
+            assert!(repo.get_by_key_async(SqlParam::I32(2)).await.unwrap().is_none());
+            repo.insert_async(&CleanupRecord { id: 5 }).await.unwrap();
+            assert_eq!(repo.get_by_key_async(SqlParam::I32(5)).await.unwrap().unwrap().id, 5);
+            db.execute_batch("DELETE FROM records WHERE id=5").await.unwrap();
+        }).await.unwrap();
         let reader = repo.clone();
         let writer = repo.clone();
         let later = repo.clone();
@@ -434,8 +462,16 @@ mod test_support {
         let mut read = Box::pin(reader.get_by_key_async(SqlParam::I32(2)));
         let mut write = Box::pin(writer.insert_async(&entity));
         let mut close = Box::pin(db.close());
-        assert!(poll_fn(|cx| Poll::Ready(matches!(read.as_mut().poll(cx), Poll::Pending))).await);
-        assert!(poll_fn(|cx| Poll::Ready(matches!(write.as_mut().poll(cx), Poll::Pending))).await);
+        // Reproduce the CI #279 early return with the original non-opt-in
+        // metadata, while the same migration reservation is still held.
+        let mut legacy_read = Box::pin(legacy.get_by_key_async(SqlParam::I32(2)));
+        let early = poll_fn(|cx| Poll::Ready(legacy_read.as_mut().poll(cx))).await;
+        eprintln!("CI #279 original fixture read poll: {early:?}");
+        assert!(matches!(early, Poll::Ready(Err(ref error)) if matches!(error.downcast_ref::<crate::SqliteQueryError>(), Some(crate::SqliteQueryError::MappingNotEnabled))));
+        let read_poll = poll_fn(|cx| Poll::Ready(read.as_mut().poll(cx))).await;
+        assert!(matches!(read_poll, Poll::Pending), "typed read completed before cleanup: {read_poll:?}");
+        let write_poll = poll_fn(|cx| Poll::Ready(write.as_mut().poll(cx))).await;
+        assert!(matches!(write_poll, Poll::Pending), "typed write completed before cleanup: {write_poll:?}");
         // Close is queued only in the discard case; the positive control must
         // leave the handle open for a subsequent repository operation.
         if discard {
