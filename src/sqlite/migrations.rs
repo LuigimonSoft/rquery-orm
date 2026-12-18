@@ -197,4 +197,90 @@ mod test_support {
             assert_eq!(rows, vec![1, 2]);
         }).await.unwrap();
     }
+
+    fn cancellation_fixture() -> Fixture {
+        Fixture(std::env::temp_dir().join(format!(
+            "rquery-migration-cancel-{}-{}-{}.db", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        )))
+    }
+
+    const CANCEL_FIRST: &str = "CREATE TABLE records(id INTEGER PRIMARY KEY); INSERT INTO records VALUES(1);";
+    const CANCEL_SECOND: &str = "CREATE TABLE extra(id INTEGER PRIMARY KEY); INSERT INTO extra VALUES(2);";
+
+    async fn assert_cancel_state(fixture: &Fixture, committed: bool) {
+        let path = fixture.0.clone();
+        tokio::task::spawn_blocking(move || {
+            let native = Connection::open(path).unwrap();
+            assert_eq!(native.query_row("PRAGMA main.user_version", [], |r| r.get::<_, i32>(0)).unwrap(), if committed { 2 } else { 0 });
+            let mut stmt = native.prepare("SELECT name, sql FROM main.sqlite_schema ORDER BY name").unwrap();
+            let schema = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap();
+            if committed {
+                assert_eq!(schema, vec![
+                    ("extra".to_owned(), "CREATE TABLE extra(id INTEGER PRIMARY KEY)".to_owned()),
+                    ("records".to_owned(), "CREATE TABLE records(id INTEGER PRIMARY KEY)".to_owned()),
+                ]);
+                let mut stmt = native.prepare("SELECT id FROM records ORDER BY id").unwrap();
+                assert_eq!(stmt.query_map([], |r| r.get::<_, i64>(0)).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap(), vec![1, 3]);
+                let mut stmt = native.prepare("SELECT id FROM extra ORDER BY id").unwrap();
+                assert_eq!(stmt.query_map([], |r| r.get::<_, i64>(0)).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap(), vec![2]);
+            } else {
+                assert!(schema.is_empty());
+            }
+        }).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn cancellation_before_native_reservation_has_no_effect() {
+        let fixture = cancellation_fixture();
+        let db = SqliteConnection::open(&fixture.0).await.unwrap();
+        let guard = db.inner.lock().await;
+        let migrations = [(1, CANCEL_FIRST), (2, CANCEL_SECOND)];
+        let mut migration = Box::pin(db.migrate(&migrations));
+        assert!(poll_fn(|cx| Poll::Ready(matches!(migration.as_mut().poll(cx), Poll::Pending))).await);
+        drop(migration);
+        drop(guard);
+        tokio::time::timeout(Duration::from_secs(10), db.execute_batch("SELECT 1")).await.unwrap().unwrap();
+        db.close().await.unwrap();
+        assert_cancel_state(&fixture, false).await;
+    }
+
+    #[tokio::test]
+    async fn cancellation_after_dispatch_retains_worker_and_finishes_pending_versions() {
+        let fixture = cancellation_fixture();
+        let db = SqliteConnection::open(&fixture.0).await.unwrap();
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        {
+            let guard = db.inner.lock().await;
+            let mut entered = Some(entered_tx);
+            guard.0.as_ref().unwrap().commit_hook(Some(move || {
+                if let Some(tx) = entered.take() {
+                    if tx.send(()).is_err() { return true; }
+                    return release_rx.recv_timeout(Duration::from_secs(20)).is_err();
+                }
+                false
+            }));
+        }
+        let migrations = [(1, CANCEL_FIRST), (2, CANCEL_SECOND)];
+        let mut migration = Box::pin(db.migrate(&migrations));
+        tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::select! {
+                signal = entered_rx => signal.unwrap(),
+                result = &mut migration => panic!("migration completed before cancellation gate: {result:?}"),
+            }
+        }).await.unwrap();
+        drop(migration);
+        // The awaiting future is gone, but the dispatched native worker owns the reservation.
+        let mut ordinary = Box::pin(db.execute_batch("INSERT INTO records SELECT 3 FROM extra WHERE id=2"));
+        assert!(poll_fn(|cx| Poll::Ready(matches!(ordinary.as_mut().poll(cx), Poll::Pending))).await);
+        assert!(db.inner.try_lock().is_err());
+        release_tx.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), ordinary).await.unwrap().unwrap();
+        // Explicit retry is a no-op after the detached worker has finished both versions.
+        tokio::time::timeout(Duration::from_secs(10), db.migrate(&migrations)).await.unwrap().unwrap();
+        db.close().await.unwrap();
+        assert_cancel_state(&fixture, true).await;
+    }
 }
