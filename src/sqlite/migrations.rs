@@ -1,0 +1,116 @@
+//! Explicit, versioned migrations on the serialized SQLite worker.
+use super::{SqliteBatchError, SqliteConnection, BLOCKING_JOBS};
+use anyhow::Result;
+use rusqlite::{hooks::{AuthAction, AuthContext, Authorization}, Connection, ErrorCode};
+
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum SqliteMigrationError {
+    #[error("SQLite migrations must be numbered consecutively from one")]
+    InvalidSequence,
+    #[error("SQLite schema version {found} is outside supported range 0..={supported}")]
+    UnsupportedVersion { found: i32, supported: i32 },
+    #[error("SQLite migration worker unavailable")]
+    Worker,
+    #[error("SQLite migration BEGIN failed ({0:?})")]
+    Begin(Option<ErrorCode>),
+    #[error("SQLite migration version read failed ({0:?})")]
+    Version(Option<ErrorCode>),
+    #[error("SQLite migration {version} failed ({code:?})")]
+    Apply { version: i32, code: Option<ErrorCode> },
+    #[error("SQLite migration {version} COMMIT failed ({code:?})")]
+    Commit { version: i32, code: Option<ErrorCode> },
+    #[error("SQLite migration rollback failed ({code:?}); connection discarded")]
+    Cleanup { code: Option<ErrorCode>, #[source] primary: anyhow::Error },
+}
+
+fn authorize(ctx: AuthContext<'_>) -> Authorization {
+    if ctx.database_name.is_some_and(|name| name != "main") {
+        return Authorization::Deny;
+    }
+    match ctx.action {
+        AuthAction::CreateIndex { .. }
+        | AuthAction::CreateTable { .. }
+        | AuthAction::CreateTrigger { .. }
+        | AuthAction::CreateView { .. }
+        | AuthAction::DropIndex { .. }
+        | AuthAction::DropTable { .. }
+        | AuthAction::DropTrigger { .. }
+        | AuthAction::DropView { .. }
+        | AuthAction::Insert { .. }
+        | AuthAction::Update { .. }
+        | AuthAction::Delete { .. }
+        | AuthAction::Read { .. }
+        | AuthAction::Select
+        | AuthAction::Recursive => Authorization::Allow,
+        AuthAction::AlterTable { database_name, .. } if database_name == "main" => Authorization::Allow,
+        AuthAction::Function { function_name } if !function_name.eq_ignore_ascii_case("load_extension") => Authorization::Allow,
+        _ => Authorization::Deny,
+    }
+}
+
+fn step(connection: &Connection, migrations: &[(i32, String)], supported: i32) -> Result<bool> {
+    connection.execute_batch("BEGIN IMMEDIATE")
+        .map_err(|e| SqliteMigrationError::Begin(e.sqlite_error_code()))?;
+    let current: i32 = connection.pragma_query_value(Some(rusqlite::DatabaseName::Main), "user_version", |row| row.get(0))
+        .map_err(|e| SqliteMigrationError::Version(e.sqlite_error_code()))?;
+    if current < 0 || current > supported {
+        return Err(SqliteMigrationError::UnsupportedVersion { found: current, supported }.into());
+    }
+    if current == supported {
+        connection.execute_batch("COMMIT")
+            .map_err(|e| SqliteMigrationError::Commit { version: current, code: e.sqlite_error_code() })?;
+        return Ok(false);
+    }
+    let (version, sql) = &migrations[current as usize];
+    connection.authorizer(Some(authorize));
+    let result = connection.execute_batch(sql);
+    connection.authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
+    result.map_err(|e| SqliteMigrationError::Apply { version: *version, code: e.sqlite_error_code() })?;
+    if connection.is_autocommit() {
+        return Err(SqliteMigrationError::Apply { version: *version, code: None }.into());
+    }
+    connection.pragma_update(Some(rusqlite::DatabaseName::Main), "user_version", version)
+        .map_err(|e| SqliteMigrationError::Apply { version: *version, code: e.sqlite_error_code() })?;
+    connection.execute_batch("COMMIT")
+        .map_err(|e| SqliteMigrationError::Commit { version: *version, code: e.sqlite_error_code() })?;
+    Ok(true)
+}
+
+impl SqliteConnection {
+    /// Apply a complete ordered list of trusted immutable migrations.
+    /// Owns main.user_version; each version commits atomically. Earlier
+    /// versions remain committed if a later version fails. No automatic retry.
+    /// Once dispatched, cancellation may leave committed versions.
+    pub async fn migrate(&self, migrations: &[(i32, &str)]) -> Result<()> {
+        self.reject_reentry()?;
+        let supported = i32::try_from(migrations.len()).map_err(|_| SqliteMigrationError::InvalidSequence)?;
+        for (index, (version, _)) in migrations.iter().enumerate() {
+            if *version != (index + 1) as i32 {
+                return Err(SqliteMigrationError::InvalidSequence.into());
+            }
+        }
+        let migrations: Vec<_> = migrations.iter().map(|(v, sql)| (*v, (*sql).to_owned())).collect();
+        let mut guard = self.inner.clone().lock_owned().await;
+        let permit = BLOCKING_JOBS.acquire().await.map_err(|_| SqliteMigrationError::Worker)?;
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            let _permit = permit;
+            let connection = guard.0.as_ref().ok_or(SqliteBatchError::Unusable)?;
+            loop {
+                match step(connection, &migrations, supported) {
+                    Ok(true) => continue,
+                    Ok(false) => return Ok(()),
+                    Err(primary) => {
+                        if !connection.is_autocommit() {
+                            if let Err(error) = connection.execute_batch("ROLLBACK") {
+                                drop(guard.0.take());
+                                return Err(SqliteMigrationError::Cleanup { code: error.sqlite_error_code(), primary }.into());
+                            }
+                        }
+                        return Err(primary);
+                    }
+                }
+            }
+        }).await.map_err(|_| SqliteMigrationError::Worker)?
+    }
+}
