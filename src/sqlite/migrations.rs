@@ -106,6 +106,13 @@ impl SqliteConnection {
 
     // Private injection point: tests can use an isolated execution semaphore.
     async fn migrate_with_permits(&self, migrations: &[(i32, &str)], permits: &'static tokio::sync::Semaphore) -> Result<()> {
+        self.migrate_with_cleanup(migrations, permits, |connection| connection.execute_batch("ROLLBACK")).await
+    }
+
+    // Private injection point for exercising native rollback failures.
+    async fn migrate_with_cleanup<F>(&self, migrations: &[(i32, &str)], permits: &'static tokio::sync::Semaphore, rollback: F) -> Result<()>
+    where F: FnOnce(&Connection) -> rusqlite::Result<()> + Send + 'static,
+    {
         self.reject_reentry()?;
         let supported = i32::try_from(migrations.len()).map_err(|_| SqliteMigrationError::InvalidSequence)?;
         for (index, (version, _)) in migrations.iter().enumerate() {
@@ -125,7 +132,7 @@ impl SqliteConnection {
                     Ok(false) => return Ok(()),
                     Err(primary) => {
                         if !connection.is_autocommit() {
-                            if let Err(error) = connection.execute_batch("ROLLBACK") {
+                            if let Err(error) = rollback(connection) {
                                 drop(guard.0.take());
                                 return Err(SqliteMigrationError::Cleanup { code: error.sqlite_error_code(), primary }.into());
                             }
@@ -316,5 +323,67 @@ mod test_support {
         assert_eq!(PERMITS.available_permits(), 1);
         db.close().await.unwrap();
         assert_cancel_state(&fixture, false).await;
+    }
+
+    #[tokio::test]
+    async fn rollback_failure_discards_handle_and_preserves_redacted_primary_error() {
+        let fixture = cancellation_fixture();
+        let db = SqliteConnection::open(&fixture.0).await.unwrap();
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let migrations = [(1, CANCEL_FIRST), (2, "CREATE TABLE extra(id INTEGER PRIMARY KEY); INSERT INTO extra VALUES(2); INSERT INTO missing_private_table VALUES('private_fixture_literal');")];
+        let mut migration = Box::pin(db.migrate_with_cleanup(&migrations, &BLOCKING_JOBS, move |connection| {
+            assert!(!connection.is_autocommit(), "rollback must run inside the failed migration transaction");
+            entered_tx.send(()).unwrap();
+            release_rx.recv_timeout(Duration::from_secs(20)).unwrap();
+            // Obtain an actual driver error by denying the native rollback only
+            // on this synthetic connection, not by manufacturing an error value.
+            connection.authorizer(Some(|_: AuthContext<'_>| Authorization::Deny));
+            let result = connection.execute_batch("ROLLBACK");
+            connection.authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
+            assert!(result.is_err());
+            assert!(!connection.is_autocommit());
+            result
+        }));
+        tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::select! {
+                signal = entered_rx => signal.unwrap(),
+                result = &mut migration => panic!("migration completed before rollback gate: {result:?}"),
+            }
+        }).await.unwrap();
+        let mut batch = Box::pin(db.execute_batch("INSERT INTO records VALUES(99)"));
+        let mut query = Box::pin(db.query_rows("SELECT id FROM records".to_owned(), vec![]));
+        assert!(poll_fn(|cx| Poll::Ready(matches!(batch.as_mut().poll(cx), Poll::Pending))).await);
+        assert!(poll_fn(|cx| Poll::Ready(matches!(query.as_mut().poll(cx), Poll::Pending))).await);
+        assert!(db.inner.try_lock().is_err());
+        release_tx.send(()).unwrap();
+        let (migration_result, batch_result, query_result) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(migration, batch, query)
+        }).await.unwrap();
+        let error = migration_result.unwrap_err();
+        match error.downcast_ref::<SqliteMigrationError>() {
+            Some(SqliteMigrationError::Cleanup { code: Some(code), primary }) => {
+                assert_eq!(*code, rusqlite::ErrorCode::AuthorizationForStatementDenied);
+                assert!(matches!(primary.downcast_ref::<SqliteMigrationError>(), Some(SqliteMigrationError::Apply { version: 2, code: Some(_) })));
+            }
+            other => panic!("unexpected cleanup error: {other:?}"),
+        }
+        let diagnostic = format!("{error:#} {error:?}");
+        for secret in ["missing_private_table", "private_fixture_literal", "INSERT INTO", "not authorized", "no such table"] {
+            assert!(!diagnostic.contains(secret), "unredacted migration diagnostic");
+        }
+        assert!(matches!(batch_result.unwrap_err().downcast_ref::<SqliteBatchError>(), Some(SqliteBatchError::Unusable)));
+        assert!(matches!(query_result.err().expect("discarded query must fail").downcast_ref::<SqliteBatchError>(), Some(SqliteBatchError::Unusable)));
+        db.close().await.unwrap();
+        let path = fixture.0.clone();
+        tokio::task::spawn_blocking(move || {
+            let native = Connection::open(path).unwrap();
+            assert_eq!(native.query_row("PRAGMA main.user_version", [], |r| r.get::<_, i32>(0)).unwrap(), 1);
+            let mut stmt = native.prepare("SELECT name, sql FROM main.sqlite_schema ORDER BY name").unwrap();
+            let schema = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap();
+            assert_eq!(schema, vec![("records".to_owned(), "CREATE TABLE records(id INTEGER PRIMARY KEY)".to_owned())]);
+            let mut stmt = native.prepare("SELECT id FROM records ORDER BY id").unwrap();
+            assert_eq!(stmt.query_map([], |r| r.get::<_, i64>(0)).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap(), vec![1]);
+        }).await.unwrap();
     }
 }
