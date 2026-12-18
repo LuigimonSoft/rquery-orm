@@ -386,4 +386,103 @@ mod test_support {
             assert_eq!(stmt.query_map([], |r| r.get::<_, i64>(0)).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap(), vec![1]);
         }).await.unwrap();
     }
+
+    #[derive(crate::Entity, Debug)]
+    #[table(name = "records")]
+    struct CleanupRecord {
+        #[key(name = "id")]
+        id: i32,
+    }
+
+    async fn cleanup_waiters(discard: bool) {
+        use crate::{Crud, DatabaseRef, GenericRepository, QueryExecutor, SqlParam};
+        use std::sync::Arc;
+        let fixture = cancellation_fixture();
+        let db = Arc::new(SqliteConnection::open(&fixture.0).await.unwrap());
+        let repo = GenericRepository::<CleanupRecord>::new(DatabaseRef::Sqlite(db.clone()));
+        let reader = repo.clone();
+        let writer = repo.clone();
+        let later = repo.clone();
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let migrations = [(1, CANCEL_FIRST), (2, "CREATE TABLE extra(id INTEGER PRIMARY KEY); INSERT INTO records VALUES(2); INSERT INTO missing_private_table VALUES('private_fixture_literal');")];
+        let mut migration = Box::pin(db.migrate_with_cleanup(&migrations, &BLOCKING_JOBS, move |connection| {
+            assert!(!connection.is_autocommit());
+            entered_tx.send(()).unwrap();
+            release_rx.recv_timeout(Duration::from_secs(20)).unwrap();
+            if discard {
+                connection.authorizer(Some(|_: AuthContext<'_>| Authorization::Deny));
+            }
+            let result = connection.execute_batch("ROLLBACK");
+            if discard {
+                connection.authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
+                assert!(result.is_err());
+                assert!(!connection.is_autocommit());
+            } else {
+                assert!(result.is_ok());
+                assert!(connection.is_autocommit());
+            }
+            result
+        }));
+        tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::select! {
+                signal = entered_rx => signal.unwrap(),
+                result = &mut migration => panic!("migration completed before cleanup gate: {result:?}"),
+            }
+        }).await.unwrap();
+        let entity = CleanupRecord { id: 3 };
+        let mut read = Box::pin(reader.get_by_key_async(SqlParam::I32(2)));
+        let mut write = Box::pin(writer.insert_async(&entity));
+        let mut close = Box::pin(db.close());
+        assert!(poll_fn(|cx| Poll::Ready(matches!(read.as_mut().poll(cx), Poll::Pending))).await);
+        assert!(poll_fn(|cx| Poll::Ready(matches!(write.as_mut().poll(cx), Poll::Pending))).await);
+        // Close is queued only in the discard case; the positive control must
+        // leave the handle open for a subsequent repository operation.
+        if discard {
+            assert!(poll_fn(|cx| Poll::Ready(matches!(close.as_mut().poll(cx), Poll::Pending))).await);
+        }
+        assert!(db.inner.try_lock().is_err());
+        release_tx.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let (migrated, read_result, write_result) = tokio::join!(migration, read, write);
+            let error = migrated.unwrap_err();
+            if discard {
+                assert!(matches!(error.downcast_ref::<SqliteMigrationError>(), Some(SqliteMigrationError::Cleanup { primary, .. }) if matches!(primary.downcast_ref::<SqliteMigrationError>(), Some(SqliteMigrationError::Apply { version: 2, .. }))));
+                assert!(matches!(read_result.unwrap_err().downcast_ref::<SqliteBatchError>(), Some(SqliteBatchError::Unusable)));
+                assert!(matches!(write_result.unwrap_err().downcast_ref::<SqliteBatchError>(), Some(SqliteBatchError::Unusable)));
+                close.await.unwrap();
+                assert!(matches!(later.get_by_key_async(SqlParam::I32(1)).await.unwrap_err().downcast_ref::<SqliteBatchError>(), Some(SqliteBatchError::Unusable)));
+                assert!(matches!(later.insert_async(&CleanupRecord { id: 4 }).await.unwrap_err().downcast_ref::<SqliteBatchError>(), Some(SqliteBatchError::Unusable)));
+            } else {
+                assert!(matches!(error.downcast_ref::<SqliteMigrationError>(), Some(SqliteMigrationError::Apply { version: 2, .. })));
+                assert!(read_result.unwrap().is_none(), "typed read observed rolled-back data");
+                write_result.unwrap();
+                assert_eq!(later.get_by_key_async(SqlParam::I32(3)).await.unwrap().unwrap().id, 3);
+                later.insert_async(&CleanupRecord { id: 4 }).await.unwrap();
+                db.execute_batch("PRAGMA foreign_keys").await.unwrap();
+                close.await.unwrap();
+            }
+        }).await.unwrap();
+        let path = fixture.0.clone();
+        tokio::time::timeout(Duration::from_secs(10), tokio::task::spawn_blocking(move || {
+            let native = Connection::open(path).unwrap();
+            assert_eq!(native.query_row("PRAGMA main.user_version", [], |r| r.get::<_, i32>(0)).unwrap(), 1);
+            let mut stmt = native.prepare("SELECT name, sql FROM main.sqlite_schema ORDER BY name").unwrap();
+            let schema = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap();
+            assert_eq!(schema, vec![("records".to_owned(), "CREATE TABLE records(id INTEGER PRIMARY KEY)".to_owned())]);
+            let mut stmt = native.prepare("SELECT id FROM records ORDER BY id").unwrap();
+            let rows = stmt.query_map([], |r| r.get::<_, i64>(0)).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap();
+            assert_eq!(rows, if discard { vec![1] } else { vec![1, 3, 4] });
+        })).await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn failed_cleanup_releases_typed_waiters_and_close_without_reviving_clones() {
+        cleanup_waiters(true).await;
+    }
+
+    #[tokio::test]
+    async fn successful_rollback_releases_typed_waiters_and_preserves_clone_reuse() {
+        cleanup_waiters(false).await;
+    }
 }
