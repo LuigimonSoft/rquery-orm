@@ -1,6 +1,6 @@
 # SQLite versioned migrations (#6)
 
-Status: owner-approved design; not implemented or validated. Refs RQ-RF-010 and RQ-AC-007.
+Status: owner-approved design; initial atomicity increment GREEN on e20963118cd362a079eb88b29400ae36a7525ef5 (CI #259, 5/5). Full acceptance remains pending. Refs RQ-RF-010 and RQ-AC-007.
 
 ## Proposed contract
 
@@ -24,3 +24,9 @@ Use isolated file-backed databases, real SQLite statements and exact persisted s
 ## Delivery gate
 
 Owner review of version ledger, API and SQL restrictions before implementation. Establish a compilable functional RED, then GREEN without weakening assertions. Run the migration integration target explicitly on Ubuntu/macOS/Windows, existing SQLite contracts, server regressions and SonarQube. Record exact head/run evidence. Do not merge or close #6 based on this proposal.
+
+## Independent review follow-up
+
+Seven P2 threads remain open. Address each with executable evidence, exact-head CI and independent revalidation before resolution. Current increment: foreign-key enforcement must be enabled on the reserved handle before migration/ledger advancement; reject disabled enforcement without changing legacy batch behavior. Test immediate Apply and deferred Commit constraint failures, exact durable state and recovery. RED first, then await Dot's verification and authorization before GREEN.
+
+Remaining increments: main ALTER variants; durable ledger ownership and sequence; trusted SQL including triggers; independent writer contention; cancellation; cleanup/discard and error redaction. No merge or release until all acceptance gates are satisfied.

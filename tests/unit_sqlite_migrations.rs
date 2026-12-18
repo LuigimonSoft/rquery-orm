@@ -69,3 +69,74 @@ async fn invalid_sequence_and_transaction_escape_are_rejected() {
     }
     db.migrate(&[(1, FIRST)]).await.unwrap();
 }
+
+const FK_FIRST: &str = "CREATE TABLE parent(id INTEGER PRIMARY KEY); INSERT INTO parent VALUES(1);";
+const FK_VALID: &str = "CREATE TABLE child(id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parent(id)); INSERT INTO child VALUES(10, 1);";
+
+async fn assert_fk_state(fixture: &Fixture, version: i32) {
+    let path = fixture.0.clone();
+    tokio::task::spawn_blocking(move || {
+        let db = rusqlite::Connection::open(path).unwrap();
+        assert_eq!(db.query_row("PRAGMA main.user_version", [], |r| r.get::<_, i32>(0)).unwrap(), version);
+        let mut stmt = db.prepare("SELECT id FROM parent ORDER BY id").unwrap();
+        let rows = stmt.query_map([], |r| r.get::<_, i64>(0)).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(rows, vec![1]);
+        let mut stmt = db.prepare("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name").unwrap();
+        let tables = stmt.query_map([], |r| r.get::<_, String>(0)).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
+        if version == 1 {
+            assert_eq!(tables, vec!["parent"]);
+        } else {
+            assert_eq!(tables, vec!["child", "parent"]);
+            let mut stmt = db.prepare("SELECT id, parent_id FROM child ORDER BY id").unwrap();
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
+            assert_eq!(rows, vec![(10, 1)]);
+        }
+    }).await.unwrap();
+}
+
+#[tokio::test]
+async fn migration_requires_foreign_key_enforcement_before_ledger_advance() {
+    let fixture = Fixture::new();
+    let DatabaseRef::Sqlite(db) = connect_sqlite(&fixture.0).await.unwrap() else { panic!() };
+    db.migrate(&[(1, FK_FIRST)]).await.unwrap();
+    db.execute_batch("PRAGMA foreign_keys=OFF").await.unwrap();
+    let result = db.migrate(&[(1, FK_FIRST), (2, FK_VALID)]).await;
+    db.close().await.unwrap();
+    assert_fk_state(&fixture, 1).await;
+    assert!(result.is_err(), "migration must reject disabled foreign-key enforcement even for valid SQL");
+    let DatabaseRef::Sqlite(db) = connect_sqlite(&fixture.0).await.unwrap() else { panic!() };
+    db.migrate(&[(1, FK_FIRST), (2, FK_VALID)]).await.unwrap();
+    db.close().await.unwrap();
+    assert_fk_state(&fixture, 2).await;
+}
+
+async fn foreign_key_failure(deferred: bool) {
+    use rquery_orm::SqliteMigrationError;
+    let fixture = Fixture::new();
+    let DatabaseRef::Sqlite(db) = connect_sqlite(&fixture.0).await.unwrap() else { panic!() };
+    db.migrate(&[(1, FK_FIRST)]).await.unwrap();
+    let clause = if deferred { "DEFERRABLE INITIALLY DEFERRED" } else { "" };
+    let sql = format!("CREATE TABLE child(id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parent(id) {clause}); INSERT INTO child VALUES(10, 1); INSERT INTO child VALUES(11, 999);");
+    let error = db.migrate(&[(1, FK_FIRST), (2, &sql)]).await.unwrap_err();
+    let typed = error.downcast_ref::<SqliteMigrationError>().unwrap();
+    if deferred {
+        assert!(matches!(typed, SqliteMigrationError::Commit { version: 2, code: Some(rusqlite::ErrorCode::ConstraintViolation) }), "{typed:?}");
+    } else {
+        assert!(matches!(typed, SqliteMigrationError::Apply { version: 2, code: Some(rusqlite::ErrorCode::ConstraintViolation) }), "{typed:?}");
+    }
+    // Reopen independently while the original handle remains available for reuse.
+    assert_fk_state(&fixture, 1).await;
+    db.migrate(&[(1, FK_FIRST), (2, FK_VALID)]).await.unwrap();
+    db.close().await.unwrap();
+    assert_fk_state(&fixture, 2).await;
+}
+
+#[tokio::test]
+async fn immediate_foreign_key_failure_is_apply_and_rolls_back() {
+    foreign_key_failure(false).await;
+}
+
+#[tokio::test]
+async fn deferred_foreign_key_failure_is_commit_and_rolls_back() {
+    foreign_key_failure(true).await;
+}
