@@ -266,3 +266,88 @@ async fn independent_migrators_recheck_ledger_after_bounded_writer_contention() 
     second.close().await.unwrap();
     assert_ledger_state(&fixture, 2, true).await;
 }
+
+const ALTER_FIRST: &str = "CREATE TABLE records(id INTEGER PRIMARY KEY, label TEXT NOT NULL, obsolete INTEGER); INSERT INTO records VALUES(1, 'alpha', 10), (2, 'beta', 20);";
+
+async fn assert_main_alter(
+    sql: &str,
+    table: &'static str,
+    ddl: &'static str,
+    projection: &'static str,
+    expected: Vec<(i64, String, Option<i64>)>,
+) {
+    use std::time::Duration;
+    let fixture = Fixture::new();
+    let DatabaseRef::Sqlite(db) = connect_sqlite(&fixture.0).await.unwrap() else { panic!() };
+    let migrations = [(1, ALTER_FIRST), (2, sql)];
+    // Establish a durable baseline independently of the ALTER under test.
+    tokio::time::timeout(Duration::from_secs(10), db.migrate(&migrations[..1])).await.unwrap().unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(10), db.migrate(&migrations)).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), db.close()).await.unwrap().unwrap();
+    let applied = result.is_ok();
+    let path = fixture.0.clone();
+    tokio::time::timeout(Duration::from_secs(10), tokio::task::spawn_blocking(move || {
+        let native = rusqlite::Connection::open(path).unwrap();
+        let version: i32 = native.query_row("PRAGMA main.user_version", [], |r| r.get(0)).unwrap();
+        let mut stmt = native.prepare("SELECT type, name, tbl_name, sql FROM main.sqlite_schema ORDER BY type, name").unwrap();
+        let schema = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?))).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap();
+        // On failure also prove the exact durable baseline was not changed.
+        let (actual_table, actual_ddl, actual_projection, actual_expected) = if applied {
+            assert_eq!(version, 2);
+            (table, ddl, projection, expected)
+        } else {
+            assert_eq!(version, 1);
+            ("records", "CREATE TABLE records(id INTEGER PRIMARY KEY, label TEXT NOT NULL, obsolete INTEGER)", "SELECT id, label, obsolete FROM main.records ORDER BY id", vec![(1, "alpha".to_owned(), Some(10)), (2, "beta".to_owned(), Some(20))])
+        };
+        assert_eq!(schema, vec![("table".to_owned(), actual_table.to_owned(), actual_table.to_owned(), actual_ddl.to_owned())]);
+        let mut stmt = native.prepare(actual_projection).unwrap();
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<i64>>(2)?))).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap();
+        assert_eq!(rows, actual_expected);
+    })).await.unwrap().unwrap();
+    // A denied normal main ALTER is a functional failure, not an accepted outcome.
+    assert!(result.is_ok(), "normal main ALTER must succeed: {sql}; result: {result:?}");
+}
+
+#[tokio::test]
+async fn main_alter_add_column_preserves_rows_and_advances_version() {
+    assert_main_alter(
+        "ALTER TABLE main.records ADD COLUMN score INTEGER NOT NULL DEFAULT 7;",
+        "records",
+        "CREATE TABLE records(id INTEGER PRIMARY KEY, label TEXT NOT NULL, obsolete INTEGER, score INTEGER NOT NULL DEFAULT 7)",
+        "SELECT id, label, score FROM main.records ORDER BY id",
+        vec![(1, "alpha".to_owned(), Some(7)), (2, "beta".to_owned(), Some(7))],
+    ).await;
+}
+
+#[tokio::test]
+async fn main_alter_rename_table_preserves_rows_and_advances_version() {
+    assert_main_alter(
+        "ALTER TABLE main.records RENAME TO renamed_records;",
+        "renamed_records",
+        "CREATE TABLE \"renamed_records\"(id INTEGER PRIMARY KEY, label TEXT NOT NULL, obsolete INTEGER)",
+        "SELECT id, label, obsolete FROM main.renamed_records ORDER BY id",
+        vec![(1, "alpha".to_owned(), Some(10)), (2, "beta".to_owned(), Some(20))],
+    ).await;
+}
+
+#[tokio::test]
+async fn main_alter_rename_column_preserves_rows_and_advances_version() {
+    assert_main_alter(
+        "ALTER TABLE main.records RENAME COLUMN label TO title;",
+        "records",
+        "CREATE TABLE records(id INTEGER PRIMARY KEY, title TEXT NOT NULL, obsolete INTEGER)",
+        "SELECT id, title, obsolete FROM main.records ORDER BY id",
+        vec![(1, "alpha".to_owned(), Some(10)), (2, "beta".to_owned(), Some(20))],
+    ).await;
+}
+
+#[tokio::test]
+async fn main_alter_drop_column_preserves_remaining_rows_and_advances_version() {
+    assert_main_alter(
+        "ALTER TABLE main.records DROP COLUMN obsolete;",
+        "records",
+        "CREATE TABLE records(id INTEGER PRIMARY KEY, label TEXT NOT NULL)",
+        "SELECT id, label, NULL FROM main.records ORDER BY id",
+        vec![(1, "alpha".to_owned(), None), (2, "beta".to_owned(), None)],
+    ).await;
+}
