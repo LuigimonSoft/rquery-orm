@@ -439,3 +439,27 @@ async fn ordinary_batch_recovers_on_same_handle_after_migration_apply_failure() 
         assert_eq!(rows, vec![1, 3]);
     })).await.unwrap().unwrap();
 }
+
+#[tokio::test]
+async fn empty_sequence_is_noop_and_invalid_sequence_precedes_sql_execution() {
+    use rquery_orm::SqliteMigrationError;
+    let fixture = Fixture::new();
+    let DatabaseRef::Sqlite(db) = connect_sqlite(&fixture.0).await.unwrap() else { panic!() };
+    db.migrate(&[]).await.unwrap();
+    for list in [
+        vec![(-1, FIRST)],
+        vec![(1, FIRST), (3, SECOND)],
+        vec![(1, FIRST), (2, SECOND), (2, SECOND)],
+    ] {
+        let error = db.migrate(&list).await.unwrap_err();
+        assert!(matches!(error.downcast_ref::<SqliteMigrationError>(),
+            Some(SqliteMigrationError::InvalidSequence)), "{error:?}");
+    }
+    db.close().await.unwrap();
+    let path = fixture.0.clone();
+    tokio::task::spawn_blocking(move || {
+        let native = rusqlite::Connection::open(path).unwrap();
+        assert_eq!(native.query_row("PRAGMA main.user_version", [], |r| r.get::<_, i32>(0)).unwrap(), 0);
+        assert_eq!(native.query_row("SELECT count(*) FROM main.sqlite_schema", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    }).await.unwrap();
+}
