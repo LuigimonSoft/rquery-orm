@@ -21,7 +21,7 @@ impl Drop for Fixture {
 }
 
 const FIRST: &str = "CREATE TABLE records(id INTEGER PRIMARY KEY); INSERT INTO records VALUES(1);";
-const SECOND: &str = "CREATE TABLE extra(id INTEGER PRIMARY KEY); INSERT INTO records VALUES(2);";
+const SECOND: &str = "CREATE TABLE extra(id INTEGER PRIMARY KEY); INSERT INTO extra VALUES(2);";
 
 #[tokio::test]
 async fn migrations_persist_and_repeat_without_duplicate_data() {
