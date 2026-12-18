@@ -351,3 +351,59 @@ async fn main_alter_drop_column_preserves_remaining_rows_and_advances_version() 
         vec![(1, "alpha".to_owned(), None), (2, "beta".to_owned(), None)],
     ).await;
 }
+
+#[tokio::test]
+async fn main_trigger_multiple_statements_and_quoted_sql_text_persist() {
+    use std::time::Duration;
+    let fixture = Fixture::new();
+    let DatabaseRef::Sqlite(db) = connect_sqlite(&fixture.0).await.unwrap() else { panic!() };
+    const SETUP: &str = r#"CREATE TABLE "BEGIN; records"(id INTEGER PRIMARY KEY, "COMMIT" TEXT NOT NULL);
+CREATE TABLE audit(id INTEGER PRIMARY KEY, message TEXT NOT NULL);
+CREATE TABLE totals(id INTEGER PRIMARY KEY, count INTEGER NOT NULL);
+INSERT INTO totals VALUES(1, 0);"#;
+    const TRIGGER: &str = r#"CREATE TRIGGER "ROLLBACK; audit" AFTER INSERT ON "BEGIN; records"
+BEGIN
+    INSERT INTO audit VALUES(NEW.id, NEW."COMMIT");
+    UPDATE totals SET count = count + 1 WHERE id = 1;
+END"#;
+    let second = format!(r#"{TRIGGER};
+-- These are ordinary data and identifiers, not transaction control.
+INSERT INTO main."BEGIN; records" VALUES(1, 'PRAGMA main.user_version=99; COMMIT;');
+INSERT INTO main."BEGIN; records" VALUES(2, 'O''Brien; ATTACH DATABASE; -- ROLLBACK');"#);
+    let migrations = [(1, SETUP), (2, second.as_str())];
+    tokio::time::timeout(Duration::from_secs(10), async {
+        db.migrate(&migrations).await.expect("normal main trigger and quoted text must be accepted");
+        db.migrate(&migrations).await.unwrap();
+        // Ordinary trusted SQL must no longer be subject to the migration authorizer.
+        db.execute_batch("PRAGMA foreign_keys").await.unwrap();
+        db.execute_batch(r#"INSERT INTO main."BEGIN; records" VALUES(3, 'SAVEPOINT; RELEASE; DETACH');"#).await.unwrap();
+        db.close().await.unwrap();
+    }).await.unwrap();
+    let path = fixture.0.clone();
+    tokio::time::timeout(Duration::from_secs(10), tokio::task::spawn_blocking(move || {
+        let native = rusqlite::Connection::open(path).unwrap();
+        assert_eq!(native.query_row("PRAGMA main.user_version", [], |r| r.get::<_, i32>(0)).unwrap(), 2);
+        let mut stmt = native.prepare("SELECT type, name, tbl_name, sql FROM main.sqlite_schema ORDER BY type, name").unwrap();
+        let schema = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?))).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap();
+        let expected_schema = [
+            ("table", "BEGIN; records", "BEGIN; records", r#"CREATE TABLE "BEGIN; records"(id INTEGER PRIMARY KEY, "COMMIT" TEXT NOT NULL)"#),
+            ("table", "audit", "audit", "CREATE TABLE audit(id INTEGER PRIMARY KEY, message TEXT NOT NULL)"),
+            ("table", "totals", "totals", "CREATE TABLE totals(id INTEGER PRIMARY KEY, count INTEGER NOT NULL)"),
+            ("trigger", "ROLLBACK; audit", "BEGIN; records", TRIGGER),
+        ].map(|(kind, name, table, sql)| (kind.to_owned(), name.to_owned(), table.to_owned(), sql.to_owned()));
+        assert_eq!(schema, expected_schema.to_vec());
+        let expected = vec![
+            (1_i64, "PRAGMA main.user_version=99; COMMIT;".to_owned()),
+            (2, "O'Brien; ATTACH DATABASE; -- ROLLBACK".to_owned()),
+            (3, "SAVEPOINT; RELEASE; DETACH".to_owned()),
+        ];
+        for sql in [r#"SELECT id, "COMMIT" FROM main."BEGIN; records" ORDER BY id"#, "SELECT id, message FROM main.audit ORDER BY id"] {
+            let mut stmt = native.prepare(sql).unwrap();
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap();
+            assert_eq!(rows, expected);
+        }
+        let mut stmt = native.prepare("SELECT id, count FROM main.totals ORDER BY id").unwrap();
+        let totals = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap();
+        assert_eq!(totals, vec![(1, 3)]);
+    })).await.unwrap().unwrap();
+}
