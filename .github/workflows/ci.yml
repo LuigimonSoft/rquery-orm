@@ -119,8 +119,10 @@ jobs:
         run: |
           if [[ "$RUNNER_OS" == "Linux" ]]; then
             cargo llvm-cov --no-report --remap-path-prefix --locked --lib -- sqlite::transaction::test_support
+            cargo llvm-cov --no-report --remap-path-prefix --locked --lib -- sqlite::migrations::test_support
           else
             cargo test --locked --lib sqlite::transaction::test_support
+            cargo test --locked --lib sqlite::migrations::test_support
           fi
       - name: Run SQLite connection contracts
         shell: bash

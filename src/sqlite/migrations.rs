@@ -127,3 +127,74 @@ impl SqliteConnection {
         }).await.map_err(|_| SqliteMigrationError::Worker)?
     }
 }
+
+#[cfg(test)]
+mod test_support {
+    use super::*;
+    use std::{future::{poll_fn, Future}, sync::atomic::{AtomicU64, Ordering}, task::Poll, time::Duration};
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    struct Fixture(std::path::PathBuf);
+    impl Drop for Fixture {
+        fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); }
+    }
+
+    #[tokio::test]
+    async fn ordinary_batch_waits_for_real_migration_commit() {
+        let fixture = Fixture(std::env::temp_dir().join(format!(
+            "rquery-migration-waiter-{}-{}-{}.db", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        )));
+        let db = SqliteConnection::open(&fixture.0).await.unwrap();
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        {
+            let guard = db.inner.lock().await;
+            let mut entered = Some(entered_tx);
+            guard.0.as_ref().unwrap().commit_hook(Some(move || {
+                if let Some(tx) = entered.take() {
+                    if tx.send(()).is_err() { return true; }
+                    // Returning true aborts the commit on test synchronization failure.
+                    return release_rx.recv_timeout(Duration::from_secs(20)).is_err();
+                }
+                false
+            }));
+        }
+        let migrations = [(1, "CREATE TABLE records(id INTEGER PRIMARY KEY); INSERT INTO records VALUES(1);")];
+        let mut migration = Box::pin(db.migrate(&migrations));
+        // Drive the real migration future until the native worker reaches COMMIT.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::select! {
+                signal = entered_rx => signal.unwrap(),
+                result = &mut migration => panic!("migration completed before commit gate: {result:?}"),
+            }
+        }).await.unwrap();
+
+        let mut ordinary = Box::pin(db.execute_batch("INSERT INTO records VALUES(2)"));
+        // Poll the actual ordinary operation while the commit hook holds the worker.
+        // Pending registers the waiter on the reserved handle without a timing guess.
+        let pending = poll_fn(|cx| Poll::Ready(matches!(ordinary.as_mut().poll(cx), Poll::Pending))).await;
+        assert!(pending, "ordinary operation completed inside a live migration");
+        assert!(db.inner.try_lock().is_err(), "migration released the native reservation before commit");
+        release_tx.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let (migrated, written) = tokio::join!(migration, ordinary);
+            migrated.unwrap();
+            written.unwrap();
+        }).await.unwrap();
+        db.close().await.unwrap();
+
+        let path = fixture.0.clone();
+        tokio::task::spawn_blocking(move || {
+            let native = Connection::open(path).unwrap();
+            assert_eq!(native.query_row("PRAGMA main.user_version", [], |r| r.get::<_, i32>(0)).unwrap(), 1);
+            let mut stmt = native.prepare("SELECT name, sql FROM main.sqlite_schema ORDER BY name").unwrap();
+            let schema = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap();
+            assert_eq!(schema, vec![("records".to_owned(), "CREATE TABLE records(id INTEGER PRIMARY KEY)".to_owned())]);
+            let mut stmt = native.prepare("SELECT id FROM records ORDER BY id").unwrap();
+            let rows = stmt.query_map([], |r| r.get::<_, i64>(0)).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap();
+            assert_eq!(rows, vec![1, 2]);
+        }).await.unwrap();
+    }
+}
