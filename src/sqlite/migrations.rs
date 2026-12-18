@@ -94,8 +94,18 @@ impl SqliteConnection {
     /// no history or checksum is checked. Do not share this ledger with another
     /// migration system. Each version commits atomically. Earlier
     /// versions remain committed if a later version fails. No automatic retry.
-    /// Once dispatched, cancellation may leave committed versions.
+    /// Cancellation before dispatch has no migration effects. After dispatch,
+    /// the blocking worker may continue through all pending versions even if
+    /// the awaiting future is dropped. Cancellation does not imply rollback.
+    /// Wait for or serialize with the in-flight worker before interpreting
+    /// persisted state or explicitly retrying. An independent connection may
+    /// observe intermediate committed versions while that worker is running.
     pub async fn migrate(&self, migrations: &[(i32, &str)]) -> Result<()> {
+        self.migrate_with_permits(migrations, &BLOCKING_JOBS).await
+    }
+
+    // Private injection point: tests can use an isolated execution semaphore.
+    async fn migrate_with_permits(&self, migrations: &[(i32, &str)], permits: &'static tokio::sync::Semaphore) -> Result<()> {
         self.reject_reentry()?;
         let supported = i32::try_from(migrations.len()).map_err(|_| SqliteMigrationError::InvalidSequence)?;
         for (index, (version, _)) in migrations.iter().enumerate() {
@@ -105,7 +115,7 @@ impl SqliteConnection {
         }
         let migrations: Vec<_> = migrations.iter().map(|(v, sql)| (*v, (*sql).to_owned())).collect();
         let mut guard = self.inner.clone().lock_owned().await;
-        let permit = BLOCKING_JOBS.acquire().await.map_err(|_| SqliteMigrationError::Worker)?;
+        let permit = permits.acquire().await.map_err(|_| SqliteMigrationError::Worker)?;
         tokio::task::spawn_blocking(move || -> Result<()> {
             let _permit = permit;
             let connection = guard.0.as_ref().ok_or(SqliteBatchError::Unusable)?;
@@ -282,5 +292,29 @@ mod test_support {
         tokio::time::timeout(Duration::from_secs(10), db.migrate(&migrations)).await.unwrap().unwrap();
         db.close().await.unwrap();
         assert_cancel_state(&fixture, true).await;
+    }
+
+    #[tokio::test]
+    async fn cancellation_while_waiting_for_execution_permit_releases_reservation() {
+        // Dedicated semaphore: no interference with global worker capacity or other tests.
+        static PERMITS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+        let fixture = cancellation_fixture();
+        let db = SqliteConnection::open(&fixture.0).await.unwrap();
+        let held = PERMITS.acquire().await.unwrap();
+        let migrations = [(1, CANCEL_FIRST), (2, CANCEL_SECOND)];
+        let mut migration = Box::pin(db.migrate_with_permits(&migrations, &PERMITS));
+        assert!(poll_fn(|cx| Poll::Ready(matches!(migration.as_mut().poll(cx), Poll::Pending))).await);
+        assert!(db.inner.try_lock().is_err(), "migration must own the native reservation while waiting for the permit");
+        assert_eq!(PERMITS.available_permits(), 0);
+        let mut ordinary = Box::pin(db.execute_batch("SELECT 1"));
+        assert!(poll_fn(|cx| Poll::Ready(matches!(ordinary.as_mut().poll(cx), Poll::Pending))).await);
+        drop(migration);
+        // The ordinary waiter must finish even while the isolated permit remains held.
+        tokio::time::timeout(Duration::from_secs(10), ordinary).await.unwrap().unwrap();
+        assert!(db.inner.try_lock().is_ok(), "cancelled migration retained the native reservation");
+        drop(held);
+        assert_eq!(PERMITS.available_permits(), 1);
+        db.close().await.unwrap();
+        assert_cancel_state(&fixture, false).await;
     }
 }
