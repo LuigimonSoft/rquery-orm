@@ -89,7 +89,10 @@ fn step(connection: &Connection, migrations: &[(i32, String)], supported: i32) -
 impl SqliteConnection {
     /// Apply a complete ordered list of trusted immutable migrations.
     /// Requires foreign-key enforcement on the reserved connection; never changes it.
-    /// Owns main.user_version; each version commits atomically. Earlier
+    /// The caller must exclusively own main.user_version and explicitly opt in
+    /// existing databases. An in-range version does not establish provenance:
+    /// no history or checksum is checked. Do not share this ledger with another
+    /// migration system. Each version commits atomically. Earlier
     /// versions remain committed if a later version fails. No automatic retry.
     /// Once dispatched, cancellation may leave committed versions.
     pub async fn migrate(&self, migrations: &[(i32, &str)]) -> Result<()> {

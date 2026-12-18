@@ -30,3 +30,7 @@ Owner review of version ledger, API and SQL restrictions before implementation. 
 Seven P2 threads remain open. Address each with executable evidence, exact-head CI and independent revalidation before resolution. Current increment: foreign-key enforcement must be enabled on the reserved handle before migration/ledger advancement; reject disabled enforcement without changing legacy batch behavior. Test immediate Apply and deferred Commit constraint failures, exact durable state and recovery. RED first, then await Dot's verification and authorization before GREEN.
 
 Remaining increments: main ALTER variants; durable ledger ownership and sequence; trusted SQL including triggers; independent writer contention; cancellation; cleanup/discard and error redaction. No merge or release until all acceptance gates are satisfied.
+
+## Ledger coverage increment
+
+FK enforcement GREEN verified at 803508e3b6a7f946b35688742c17e4fc7a7f9d09 (CI #263); independently revalidated and original FK thread resolved. Six P2 threads remain. Add durable one-call partial success, corrected retry, unsupported preseeded versions and invalid sequence tests, plus public ledger ownership documentation. No functional implementation change or artificial RED; classify as coverage if exact-head CI passes. Await Dot verification and independent review.

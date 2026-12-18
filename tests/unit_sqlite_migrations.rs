@@ -140,3 +140,80 @@ async fn immediate_foreign_key_failure_is_apply_and_rolls_back() {
 async fn deferred_foreign_key_failure_is_commit_and_rolls_back() {
     foreign_key_failure(true).await;
 }
+
+async fn assert_ledger_state(fixture: &Fixture, version: i32, extra: bool) {
+    let path = fixture.0.clone();
+    tokio::task::spawn_blocking(move || {
+        let db = rusqlite::Connection::open(path).unwrap();
+        assert_eq!(db.query_row("PRAGMA main.user_version", [], |r| r.get::<_, i32>(0)).unwrap(), version);
+        let mut stmt = db.prepare("SELECT name, sql FROM main.sqlite_schema WHERE type='table' ORDER BY name").unwrap();
+        let schema = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
+        let mut expected = vec![("records".to_owned(), "CREATE TABLE records(id INTEGER PRIMARY KEY)".to_owned())];
+        if extra {
+            expected.insert(0, ("extra".to_owned(), "CREATE TABLE extra(id INTEGER PRIMARY KEY)".to_owned()));
+        }
+        assert_eq!(schema, expected);
+        let mut stmt = db.prepare("SELECT id FROM records ORDER BY id").unwrap();
+        assert_eq!(stmt.query_map([], |r| r.get::<_, i64>(0)).unwrap().collect::<Result<Vec<_>, _>>().unwrap(), vec![1]);
+        if extra {
+            let mut stmt = db.prepare("SELECT id FROM extra ORDER BY id").unwrap();
+            assert_eq!(stmt.query_map([], |r| r.get::<_, i64>(0)).unwrap().collect::<Result<Vec<_>, _>>().unwrap(), vec![2]);
+        }
+    }).await.unwrap();
+}
+
+#[tokio::test]
+async fn one_call_commits_v1_and_rolls_back_v2_then_retries_durably() {
+    use rquery_orm::SqliteMigrationError;
+    let fixture = Fixture::new();
+    let DatabaseRef::Sqlite(db) = connect_sqlite(&fixture.0).await.unwrap() else { panic!() };
+    let bad = "CREATE TABLE extra(id INTEGER PRIMARY KEY); INSERT INTO extra VALUES(2); INSERT INTO records VALUES(3); INSERT INTO missing VALUES(4);";
+    let error = db.migrate(&[(1, FIRST), (2, bad)]).await.unwrap_err();
+    assert!(matches!(error.downcast_ref::<SqliteMigrationError>(), Some(SqliteMigrationError::Apply { version: 2, .. })));
+    db.close().await.unwrap();
+    assert_ledger_state(&fixture, 1, false).await;
+    let DatabaseRef::Sqlite(db) = connect_sqlite(&fixture.0).await.unwrap() else { panic!() };
+    db.migrate(&[(1, FIRST), (2, SECOND)]).await.unwrap();
+    db.migrate(&[(1, FIRST), (2, SECOND)]).await.unwrap();
+    let error = db.migrate(&[(1, FIRST)]).await.unwrap_err();
+    assert!(matches!(error.downcast_ref::<SqliteMigrationError>(), Some(SqliteMigrationError::UnsupportedVersion { found: 2, supported: 1 })));
+    db.close().await.unwrap();
+    assert_ledger_state(&fixture, 2, true).await;
+}
+
+#[tokio::test]
+async fn unsupported_preseeded_versions_preserve_state_and_handle() {
+    use rquery_orm::SqliteMigrationError;
+    for found in [-1, 3] {
+        let fixture = Fixture::new();
+        let DatabaseRef::Sqlite(db) = connect_sqlite(&fixture.0).await.unwrap() else { panic!() };
+        db.execute_batch(FIRST).await.unwrap();
+        db.execute_batch(&format!("PRAGMA main.user_version={found}")).await.unwrap();
+        let error = db.migrate(&[(1, FIRST), (2, SECOND)]).await.unwrap_err();
+        assert!(matches!(error.downcast_ref::<SqliteMigrationError>(), Some(SqliteMigrationError::UnsupportedVersion { found: actual, supported: 2 }) if *actual == found));
+        assert_ledger_state(&fixture, found, false).await;
+        db.execute_batch("SELECT id FROM records").await.unwrap();
+        db.close().await.unwrap();
+        assert_ledger_state(&fixture, found, false).await;
+    }
+}
+
+#[tokio::test]
+async fn invalid_sequences_are_rejected_before_any_write() {
+    use rquery_orm::SqliteMigrationError;
+    let fixture = Fixture::new();
+    let DatabaseRef::Sqlite(db) = connect_sqlite(&fixture.0).await.unwrap() else { panic!() };
+    for list in [vec![(0, FIRST)], vec![(2, FIRST), (1, SECOND)], vec![(1, FIRST), (3, SECOND)], vec![(1, FIRST), (1, SECOND)], vec![(1, FIRST), (0, SECOND)]] {
+        let error = db.migrate(&list).await.unwrap_err();
+        assert!(matches!(error.downcast_ref::<SqliteMigrationError>(), Some(SqliteMigrationError::InvalidSequence)));
+        let path = fixture.0.clone();
+        tokio::task::spawn_blocking(move || {
+            let db = rusqlite::Connection::open(path).unwrap();
+            assert_eq!(db.query_row("PRAGMA main.user_version", [], |r| r.get::<_, i32>(0)).unwrap(), 0);
+            assert_eq!(db.query_row("SELECT count(*) FROM main.sqlite_schema", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        }).await.unwrap();
+    }
+    db.migrate(&[(1, FIRST)]).await.unwrap();
+    db.close().await.unwrap();
+    assert_ledger_state(&fixture, 1, false).await;
+}
