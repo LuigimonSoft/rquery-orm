@@ -1,10 +1,12 @@
 //! Per-connection test-only worker gates and fault injection.
-use super::*;
-use crate::{Crud, DatabaseRef, Entity, GenericRepository, QueryExecutor, SqliteInsertError};
+use super::SqliteTransactionError;
+use rusqlite::{Connection, ErrorCode};
+use crate::{Crud, DatabaseRef, Entity, GenericRepository, QueryExecutor, SqliteBatchError, SqliteConnection, SqliteInsertError};
 use std::{
     collections::HashMap,
+    future::Future,
     path::PathBuf,
-    sync::{atomic::{AtomicBool, Ordering}, mpsc, Mutex as StdMutex},
+    sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc, Mutex as StdMutex},
     time::Duration,
 };
 use tokio::sync::{oneshot, Semaphore};
