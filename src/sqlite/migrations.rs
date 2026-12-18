@@ -49,14 +49,17 @@ fn authorize(ctx: AuthContext<'_>) -> Authorization {
     }
 }
 
-// RED scaffold: execute real SQL without a transaction, exposing partial persistence.
 fn step(connection: &Connection, migrations: &[(i32, String)], supported: i32) -> Result<bool> {
+    connection.execute_batch("BEGIN IMMEDIATE")
+        .map_err(|e| SqliteMigrationError::Begin(e.sqlite_error_code()))?;
     let current: i32 = connection.pragma_query_value(Some(rusqlite::DatabaseName::Main), "user_version", |row| row.get(0))
         .map_err(|e| SqliteMigrationError::Version(e.sqlite_error_code()))?;
     if current < 0 || current > supported {
         return Err(SqliteMigrationError::UnsupportedVersion { found: current, supported }.into());
     }
     if current == supported {
+        connection.execute_batch("COMMIT")
+            .map_err(|e| SqliteMigrationError::Commit { version: current, code: e.sqlite_error_code() })?;
         return Ok(false);
     }
     let (version, sql) = &migrations[current as usize];
@@ -64,8 +67,13 @@ fn step(connection: &Connection, migrations: &[(i32, String)], supported: i32) -
     let result = connection.execute_batch(sql);
     connection.authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
     result.map_err(|e| SqliteMigrationError::Apply { version: *version, code: e.sqlite_error_code() })?;
+    if connection.is_autocommit() {
+        return Err(SqliteMigrationError::Apply { version: *version, code: None }.into());
+    }
     connection.pragma_update(Some(rusqlite::DatabaseName::Main), "user_version", version)
         .map_err(|e| SqliteMigrationError::Apply { version: *version, code: e.sqlite_error_code() })?;
+    connection.execute_batch("COMMIT")
+        .map_err(|e| SqliteMigrationError::Commit { version: *version, code: e.sqlite_error_code() })?;
     Ok(true)
 }
 
