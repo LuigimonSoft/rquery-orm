@@ -10,6 +10,10 @@ pub enum SqliteMigrationError {
     InvalidSequence,
     #[error("SQLite schema version {found} is outside supported range 0..={supported}")]
     UnsupportedVersion { found: i32, supported: i32 },
+    #[error("SQLite migrations require foreign-key enforcement to be enabled")]
+    ForeignKeysDisabled,
+    #[error("SQLite foreign-key enforcement check failed ({0:?})")]
+    ForeignKeysCheck(Option<ErrorCode>),
     #[error("SQLite migration worker unavailable")]
     Worker,
     #[error("SQLite migration BEGIN failed ({0:?})")]
@@ -50,6 +54,11 @@ fn authorize(ctx: AuthContext<'_>) -> Authorization {
 }
 
 fn step(connection: &Connection, migrations: &[(i32, String)], supported: i32) -> Result<bool> {
+    let foreign_keys: i32 = connection.pragma_query_value(None, "foreign_keys", |row| row.get(0))
+        .map_err(|e| SqliteMigrationError::ForeignKeysCheck(e.sqlite_error_code()))?;
+    if foreign_keys != 1 {
+        return Err(SqliteMigrationError::ForeignKeysDisabled.into());
+    }
     connection.execute_batch("BEGIN IMMEDIATE")
         .map_err(|e| SqliteMigrationError::Begin(e.sqlite_error_code()))?;
     let current: i32 = connection.pragma_query_value(Some(rusqlite::DatabaseName::Main), "user_version", |row| row.get(0))
@@ -79,6 +88,7 @@ fn step(connection: &Connection, migrations: &[(i32, String)], supported: i32) -
 
 impl SqliteConnection {
     /// Apply a complete ordered list of trusted immutable migrations.
+    /// Requires foreign-key enforcement on the reserved connection; never changes it.
     /// Owns main.user_version; each version commits atomically. Earlier
     /// versions remain committed if a later version fails. No automatic retry.
     /// Once dispatched, cancellation may leave committed versions.
