@@ -817,3 +817,6 @@ async fn sqlite_insert_composite_does_not_enable_scalar_lookup_delete_or_generat
     assert_eq!(repo.Select().OrderBy("PartA, PartB").to_list_async().await?,vec![composite(7,"A","North"),composite(7,"B","South")]);
     Ok(())
 }
+
+#[path = "sqlite_contract/transaction_cases.rs"]
+mod transaction_cases;

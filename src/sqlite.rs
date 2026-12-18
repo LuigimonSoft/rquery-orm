@@ -166,6 +166,8 @@ impl Drop for NativeConnection {
 
 pub struct SqliteConnection {
     inner: Arc<Mutex<NativeConnection>>,
+    #[cfg(test)]
+    transaction_hooks: Arc<transaction::test_support::Hooks>,
 }
 
 impl SqliteConnection {
@@ -193,7 +195,11 @@ impl SqliteConnection {
                 .map_err(SqliteConnectionError::Setup)?;
             Ok::<_, SqliteConnectionError>(NativeConnection(Some(connection)))
         }).await.map_err(SqliteConnectionError::Worker)??;
-        Ok(Self { inner: Arc::new(Mutex::new(connection)) })
+        Ok(Self {
+            inner: Arc::new(Mutex::new(connection)),
+            #[cfg(test)]
+            transaction_hooks: Arc::new(transaction::test_support::Hooks::new()),
+        })
     }
 
     /// Close the native connection on a blocking worker.
@@ -203,6 +209,7 @@ impl SqliteConnection {
     /// If SQLite reports a close error, retain the handle so close can be retried.
     /// Once dispatched, closing may finish even if the awaiting task is cancelled.
     pub async fn close(&self) -> Result<()> {
+        self.reject_reentry()?;
         let mut guard = self.inner.clone().lock_owned().await;
         if guard.0.is_none() {
             return Ok(());
@@ -225,6 +232,7 @@ impl SqliteConnection {
     pub(crate) async fn query_rows(
         &self, sql: String, params: Vec<SqlParam>,
     ) -> Result<Vec<OwnedSqliteRow>> {
+        self.reject_reentry()?;
         let guard = self.inner.clone().lock_owned().await;
         let permit = BLOCKING_JOBS.acquire().await.map_err(|_| SqliteQueryError::WorkerUnavailable)?;
         tokio::task::spawn_blocking(move || -> Result<Vec<OwnedSqliteRow>> {
@@ -251,19 +259,13 @@ impl SqliteConnection {
     /// Execute a repository-generated single INSERT on the serialized worker.
     /// Once dispatched, a write may complete even if its caller is cancelled.
     pub(crate) async fn insert_row(&self, sql: String, params: Vec<SqlParam>) -> Result<()> {
+        self.reject_reentry()?;
         let guard = self.inner.clone().lock_owned().await;
         let permit = BLOCKING_JOBS.acquire().await.map_err(|_| SqliteInsertError::WorkerUnavailable)?;
         tokio::task::spawn_blocking(move || -> Result<()> {
             let _permit = permit;
             let connection = guard.0.as_ref().ok_or(SqliteBatchError::Unusable)?;
-            let mut statement = connection.prepare(&sql).map_err(|_| SqliteInsertError::Prepare)?;
-            let values = params.into_iter().map(bind_value).collect::<Vec<_>>();
-            let affected = statement.execute(params_from_iter(values.iter()))
-                .map_err(|_| SqliteInsertError::Execute)?;
-            if affected != 1 {
-                return Err(SqliteInsertError::AffectedRows.into());
-            }
-            Ok(())
+            execute_insert(connection, sql, params)
         }).await.map_err(|_| SqliteInsertError::Worker)?
     }
 
@@ -271,6 +273,7 @@ impl SqliteConnection {
     /// Require an ordinary rowid table whose sole primary key aliases rowid.
     /// RETURNING reports the direct insert, not subsequent AFTER trigger changes.
     pub(crate) async fn insert_returning_id(&self, sql: String, params: Vec<SqlParam>, table: &'static str, key: &'static str, aliases: Vec<&'static str>) -> Result<i64> {
+        self.reject_reentry()?;
         let guard = self.inner.clone().lock_owned().await;
         let permit = BLOCKING_JOBS.acquire().await.map_err(|_| SqliteInsertError::WorkerUnavailable)?;
         tokio::task::spawn_blocking(move || -> Result<i64> {
@@ -318,6 +321,7 @@ impl SqliteConnection {
     /// Execute a repository-generated UPDATE. A dispatched write may finish
     /// after cancellation. The schema must enforce physical key uniqueness.
     pub(crate) async fn update_row(&self, sql: String, params: Vec<SqlParam>) -> Result<()> {
+        self.reject_reentry()?;
         let guard = self.inner.clone().lock_owned().await;
         let permit = BLOCKING_JOBS.acquire().await.map_err(|_| SqliteUpdateError::WorkerUnavailable)?;
         tokio::task::spawn_blocking(move || -> Result<()> {
@@ -338,6 +342,7 @@ impl SqliteConnection {
     /// A dispatched write may finish after cancellation. Physical key
     /// uniqueness is required; the direct-row count is checked after execution.
     pub(crate) async fn delete_row(&self, sql: String, params: Vec<SqlParam>) -> Result<()> {
+        self.reject_reentry()?;
         let guard = self.inner.clone().lock_owned().await;
         let permit = BLOCKING_JOBS.acquire().await.map_err(|_| SqliteDeleteError::WorkerUnavailable)?;
         tokio::task::spawn_blocking(move || -> Result<()> {
@@ -359,6 +364,7 @@ impl SqliteConnection {
     /// this connection. Statements committed before an error are not undone.
     pub async fn execute_batch(&self, sql: &str) -> Result<()> {
         let sql = sql.to_owned();
+        self.reject_reentry()?;
         let mut guard = self.inner.clone().lock_owned().await;
         let permit = BLOCKING_JOBS.acquire().await?;
         tokio::task::spawn_blocking(move || -> Result<()> {
@@ -379,3 +385,17 @@ impl SqliteConnection {
         }).await?
     }
 }
+
+fn execute_insert(connection: &Connection, sql: String, params: Vec<SqlParam>) -> Result<()> {
+    let mut statement = connection.prepare(&sql).map_err(|_| SqliteInsertError::Prepare)?;
+    let values = params.into_iter().map(bind_value).collect::<Vec<_>>();
+    let affected = statement.execute(params_from_iter(values.iter()))
+        .map_err(|_| SqliteInsertError::Execute)?;
+    if affected != 1 {
+        return Err(SqliteInsertError::AffectedRows.into());
+    }
+    Ok(())
+}
+
+mod transaction;
+pub use transaction::{SqliteTransaction, SqliteTransactionError, SqliteTransactionRepository};

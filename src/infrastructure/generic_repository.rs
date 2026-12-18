@@ -155,7 +155,7 @@ fn sqlite_composite_entity_delete_statement<T: Entity + FromRowNamed + Persistab
 }
 
 // Validate every explicit key part before constructing the bound INSERT.
-fn sqlite_explicit_insert_statement<T: Entity + FromRowNamed + Persistable>(entity: &T) -> Result<(String, Vec<SqlParam>)> {
+pub(crate) fn sqlite_explicit_insert_statement<T: Entity + FromRowNamed + Persistable>(entity: &T) -> Result<(String, Vec<SqlParam>)> {
     use crate::SqliteInsertError;
     if !T::supports_sqlite() {
         return Err(SqliteInsertError::MappingNotEnabled.into());

@@ -1,6 +1,6 @@
 # SQLite versioned migrations (#6)
 
-Status: proposed for owner review; not implemented or validated. Refs RQ-RF-010 and RQ-AC-007.
+Status: owner-approved design; not implemented or validated. Refs RQ-RF-010 and RQ-AC-007.
 
 ## Proposed contract
 

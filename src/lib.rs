@@ -1,3 +1,6 @@
+#[cfg(test)]
+extern crate self as rquery_orm;
+
 pub mod db;
 pub mod infrastructure;
 pub mod mapping;
@@ -15,7 +18,7 @@ pub use mapping::{
 };
 pub use query::{DictionaryError, DualQuery, DualQueryError, Expr, JoinType, PlaceholderStyle, Query, QueryBuildError, SqlDialect, SqlParam, ToParam};
 pub use sqlite_mapping::{FromSqliteRow, FromSqliteValue, SqliteMappingError, SqliteRow};
-pub use sqlite::{SqliteBatchError, SqliteConnection, SqliteConnectionError, SqliteDeleteError, SqliteInsertError, SqliteQueryError, SqliteUpdateError};
+pub use sqlite::{SqliteBatchError, SqliteConnection, SqliteConnectionError, SqliteDeleteError, SqliteInsertError, SqliteQueryError, SqliteUpdateError, SqliteTransaction, SqliteTransactionError, SqliteTransactionRepository};
 pub use repository::{Crud, QueryExecutor, Repository};
 
 pub use rquery_orm_macros::Entity; // derive macro
