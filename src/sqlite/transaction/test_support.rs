@@ -124,7 +124,7 @@ struct Fixture {
 }
 
 impl Fixture {
-    async fn new(deferred: bool) -> Self {
+    fn create_database_path() -> std::io::Result<PathBuf> {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
             "rquery-tx-boundary-{}-{}-{}",
@@ -132,8 +132,15 @@ impl Fixture {
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),
             NEXT.fetch_add(1, Ordering::Relaxed),
         ));
-        std::fs::create_dir(&dir).unwrap();
-        let path = dir.join("database.sqlite");
+        std::fs::create_dir(&dir)?;
+        Ok(dir.join("database.sqlite"))
+    }
+
+    async fn new(deferred: bool) -> Self {
+        let path = tokio::task::spawn_blocking(Self::create_database_path)
+            .await
+            .expect("fixture directory worker failed")
+            .expect("failed to create SQLite fixture directory");
         let conn = Arc::new(bounded(SqliteConnection::open(&path)).await.unwrap());
         let fk = if deferred { " DEFERRABLE INITIALLY DEFERRED" } else { "" };
         bounded(conn.execute_batch(&format!(
