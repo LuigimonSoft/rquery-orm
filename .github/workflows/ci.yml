@@ -227,6 +227,14 @@ jobs:
           else
             cargo test --locked --test it_sqlite_insert_returning_id
           fi
+      - name: Run SQLite migration contracts
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            cargo llvm-cov --no-report --remap-path-prefix --locked --test unit_sqlite_migrations
+          else
+            cargo test --locked --test unit_sqlite_migrations
+          fi
       - name: Export SQLite coverage without rebuilding
         if: runner.os == 'Linux'
         run: cargo llvm-cov report --remap-path-prefix --lcov --output-path sqlite.lcov
