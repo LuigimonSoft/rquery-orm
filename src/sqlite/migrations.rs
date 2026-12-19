@@ -29,7 +29,7 @@ pub enum SqliteMigrationError {
 }
 
 mod sequence;
-use sequence::validate_sequence;
+use sequence::{validate_current_version, validate_sequence};
 
 fn authorize(ctx: AuthContext<'_>) -> Authorization {
     if ctx.database_name.is_some_and(|name| name != "main") {
@@ -66,9 +66,7 @@ fn step(connection: &Connection, migrations: &[(i32, String)], supported: i32) -
         .map_err(|e| SqliteMigrationError::Begin(e.sqlite_error_code()))?;
     let current: i32 = connection.pragma_query_value(Some(rusqlite::DatabaseName::Main), "user_version", |row| row.get(0))
         .map_err(|e| SqliteMigrationError::Version(e.sqlite_error_code()))?;
-    if current < 0 || current > supported {
-        return Err(SqliteMigrationError::UnsupportedVersion { found: current, supported }.into());
-    }
+    validate_current_version(current, supported)?;
     if current == supported {
         connection.execute_batch("COMMIT")
             .map_err(|e| SqliteMigrationError::Commit { version: current, code: e.sqlite_error_code() })?;

@@ -11,3 +11,10 @@ pub(super) fn validate_sequence(migrations: &[(i32, &str)]) -> Result<i32, Sqlit
     }
     Ok(supported)
 }
+
+pub(super) fn validate_current_version(current: i32, supported: i32) -> Result<(), SqliteMigrationError> {
+    if current < 0 || current > supported {
+        return Err(SqliteMigrationError::UnsupportedVersion { found: current, supported });
+    }
+    Ok(())
+}
