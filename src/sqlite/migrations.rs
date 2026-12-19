@@ -56,12 +56,17 @@ fn authorize(ctx: AuthContext<'_>) -> Authorization {
     }
 }
 
-fn step(connection: &Connection, migrations: &[(i32, String)], supported: i32) -> Result<bool> {
+fn require_foreign_keys(connection: &Connection) -> Result<(), SqliteMigrationError> {
     let foreign_keys: i32 = connection.pragma_query_value(None, "foreign_keys", |row| row.get(0))
         .map_err(|e| SqliteMigrationError::ForeignKeysCheck(e.sqlite_error_code()))?;
     if foreign_keys != 1 {
-        return Err(SqliteMigrationError::ForeignKeysDisabled.into());
+        return Err(SqliteMigrationError::ForeignKeysDisabled);
     }
+    Ok(())
+}
+
+fn step(connection: &Connection, migrations: &[(i32, String)], supported: i32) -> Result<bool> {
+    require_foreign_keys(connection)?;
     connection.execute_batch("BEGIN IMMEDIATE")
         .map_err(|e| SqliteMigrationError::Begin(e.sqlite_error_code()))?;
     let current: i32 = connection.pragma_query_value(Some(rusqlite::DatabaseName::Main), "user_version", |row| row.get(0))
