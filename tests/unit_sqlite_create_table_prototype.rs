@@ -195,3 +195,33 @@ fn duplicate_columns_follow_sqlite_ascii_comparison() {
     let conn = Connection::open_in_memory().unwrap();
     conn.execute(&ddl, []).unwrap();
 }
+
+#[test]
+fn rejects_lowercase_reserved_table_prefix_before_execution() {
+    let mut table = fixture();
+    table.name = "sqlite_work";
+    let result = render(&table);
+    assert!(result.is_err(), "reserved table name must be rejected by renderer: {result:?}");
+}
+
+#[test]
+fn rejects_mixed_case_reserved_table_prefix_before_execution() {
+    let mut table = fixture();
+    table.name = "SqLiTe_work";
+    let result = render(&table);
+    assert!(result.is_err(), "reserved table name must be rejected by renderer: {result:?}");
+}
+
+#[test]
+fn accepts_and_executes_nearby_nonreserved_table_name() {
+    let mut table = fixture();
+    table.name = "sqliteX_work";
+    let ddl = render(&table).expect("nonreserved table name must render");
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute(&ddl, []).unwrap();
+    let count: i64 = conn.query_row(
+        "SELECT count(*) FROM main.sqlite_schema WHERE type = 'table' AND name = ?1",
+        ["sqliteX_work"], |row| row.get(0)
+    ).unwrap();
+    assert_eq!(count, 1);
+}
