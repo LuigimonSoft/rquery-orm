@@ -27,16 +27,45 @@ enum RenderError {
     NulIdentifier,
     EmptyColumns,
     DuplicateColumn,
-    NotImplemented,
 }
 
-// RED: the typed boundary exists, but rendering is not implemented yet.
-fn render(table: &CreateTable<'_>) -> Result<String, RenderError> {
-    let _ = table.name;
-    for column in &table.columns {
-        let _ = (column.name, column.kind, column.nullable);
+fn validate_identifier(name: &str) -> Result<(), RenderError> {
+    if name.is_empty() {
+        return Err(RenderError::EmptyIdentifier);
     }
-    Err(RenderError::NotImplemented)
+    if name.contains('\0') {
+        return Err(RenderError::NulIdentifier);
+    }
+    Ok(())
+}
+
+fn quote_identifier(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+fn render(table: &CreateTable<'_>) -> Result<String, RenderError> {
+    validate_identifier(table.name)?;
+    if table.columns.is_empty() {
+        return Err(RenderError::EmptyColumns);
+    }
+    for (index, column) in table.columns.iter().enumerate() {
+        validate_identifier(column.name)?;
+        if table.columns[..index].iter().any(|previous| {
+            previous.name.eq_ignore_ascii_case(column.name)
+        }) {
+            return Err(RenderError::DuplicateColumn);
+        }
+    }
+
+    let columns = table.columns.iter().map(|column| {
+        let kind = match column.kind {
+            ColumnType::Integer => "INTEGER",
+            ColumnType::Text => "TEXT",
+        };
+        let nullability = if column.nullable { "" } else { " NOT NULL" };
+        format!("{} {}{}", quote_identifier(column.name), kind, nullability)
+    }).collect::<Vec<_>>().join(", ");
+    Ok(format!("CREATE TABLE main.{} ({});", quote_identifier(table.name), columns))
 }
 
 struct TestFile(PathBuf);
