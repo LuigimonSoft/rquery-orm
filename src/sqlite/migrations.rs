@@ -28,16 +28,8 @@ pub enum SqliteMigrationError {
     Cleanup { code: Option<ErrorCode>, #[source] primary: anyhow::Error },
 }
 
-// Validate the complete sequence before acquiring any native resources.
-fn validate_sequence(migrations: &[(i32, &str)]) -> Result<i32, SqliteMigrationError> {
-    let supported = i32::try_from(migrations.len()).map_err(|_| SqliteMigrationError::InvalidSequence)?;
-    for (index, (version, _)) in migrations.iter().enumerate() {
-        if *version != (index + 1) as i32 {
-            return Err(SqliteMigrationError::InvalidSequence);
-        }
-    }
-    Ok(supported)
-}
+mod sequence;
+use sequence::validate_sequence;
 
 fn authorize(ctx: AuthContext<'_>) -> Authorization {
     if ctx.database_name.is_some_and(|name| name != "main") {
