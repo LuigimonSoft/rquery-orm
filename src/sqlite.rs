@@ -399,3 +399,6 @@ fn execute_insert(connection: &Connection, sql: String, params: Vec<SqlParam>) -
 
 mod transaction;
 pub use transaction::{SqliteTransaction, SqliteTransactionError, SqliteTransactionRepository};
+
+mod migrations;
+pub use migrations::SqliteMigrationError;
