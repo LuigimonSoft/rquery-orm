@@ -402,3 +402,7 @@ pub use transaction::{SqliteTransaction, SqliteTransactionError, SqliteTransacti
 
 mod migrations;
 pub use migrations::SqliteMigrationError;
+
+// Reserved for a future internal consumer; no public API or execution path changes.
+#[allow(dead_code)]
+mod create_table;
