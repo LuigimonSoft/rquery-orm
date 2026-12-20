@@ -320,3 +320,66 @@ async fn sqlite_transaction_distinct_connections_report_bounded_contention() -> 
     conn.close().await?;
     Ok(())
 }
+
+#[derive(Entity, Debug, PartialEq)]
+#[table(name = "pragma_busy_timeout", sqlite)]
+struct BusyTimeout {
+    #[key(name = "timeout")]
+    milliseconds: i32,
+}
+
+async fn busy_timeout_ms(conn: &Arc<SqliteConnection>) -> anyhow::Result<i32> {
+    let repo = GenericRepository::<BusyTimeout>::new(DatabaseRef::Sqlite(conn.clone()));
+    let rows = repo.Select().to_list_async().await?;
+    anyhow::ensure!(rows.len() == 1, "expected one busy_timeout row");
+    Ok(rows[0].milliseconds)
+}
+
+#[tokio::test]
+async fn sqlite_busy_timeout_is_per_connection_and_resets_on_reopen() -> anyhow::Result<()> {
+    let dir = TempDirectory::new()?;
+    let path = dir.0.join("busy-timeout.sqlite");
+    let holder = open(&path).await?;
+    setup(&holder).await?;
+    let contender = open(&path).await?;
+
+    assert_eq!(busy_timeout_ms(&holder).await?, 2000);
+    assert_eq!(busy_timeout_ms(&contender).await?, 2000);
+    contender.execute_batch("PRAGMA busy_timeout = 120;").await?;
+    assert_eq!(busy_timeout_ms(&contender).await?, 120);
+    assert_eq!(busy_timeout_ms(&holder).await?, 2000);
+
+    contender.execute_batch("PRAGMA busy_timeout = 0;").await?;
+    assert_eq!(busy_timeout_ms(&contender).await?, 0);
+    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    let writer = tokio::spawn(async move {
+        holder.transaction(move |tx| Box::pin(async move {
+            tx.repository::<Parent>().insert_async(&parent(1)).await?;
+            ready_tx.send(()).map_err(|_| anyhow::anyhow!("contender stopped"))?;
+            release_rx.await?;
+            Ok(())
+        })).await?;
+        holder.close().await
+    });
+
+    ready_rx.await?;
+    let attempt = contender.execute_batch("INSERT INTO TxParents VALUES (2, 'Parent 2');").await;
+    release_tx.send(()).map_err(|_| anyhow::anyhow!("writer stopped"))?;
+    writer.await??;
+    let failed = attempt.unwrap_err();
+    assert!(matches!(
+        failed.downcast_ref::<rusqlite::Error>(),
+        Some(rusqlite::Error::SqliteFailure(code, _))
+            if code.code == rusqlite::ErrorCode::DatabaseBusy
+    ));
+    assert_eq!(rows(&contender).await?, (vec![parent(1)], vec![]));
+    contender.execute_batch("INSERT INTO TxParents VALUES (2, 'Parent 2');").await?;
+    contender.close().await?;
+
+    let reopened = open(&path).await?;
+    assert_eq!(busy_timeout_ms(&reopened).await?, 2000);
+    assert_eq!(rows(&reopened).await?, (vec![parent(1), parent(2)], vec![]));
+    reopened.close().await?;
+    Ok(())
+}

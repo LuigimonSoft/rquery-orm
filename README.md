@@ -60,6 +60,30 @@ entities do not need the opt-in. SQLite ignored non-key fields and relation
 fields are initialized with `Default` instead of hydrated automatically;
 relations require explicit loading.
 
+### SQLite write lock timeout
+
+Each connection opened with `connect_sqlite` starts with a 2,000 ms busy
+timeout. To change it, run the SQLite pragma on that connection before
+starting work. Use a trusted SQL literal:
+
+```rust
+use rquery_orm::{connect_sqlite, DatabaseRef};
+
+async fn example() -> anyhow::Result<()> {
+    let DatabaseRef::Sqlite(connection) = connect_sqlite("app.sqlite").await? else {
+        unreachable!("connect_sqlite returns the SQLite backend");
+    };
+    connection.execute_batch("PRAGMA busy_timeout = 1000;").await?;
+    Ok(())
+}
+```
+
+The setting is in milliseconds. It applies to that native connection and its
+shared handles, not to other connections to the same file. Reopening the
+database starts a new connection with the default. A value of zero disables
+SQLite's busy handler; this setting is not a deadline for the full ORM call or
+an automatic retry of a failed write.
+
 ### SQLite SELECT behavior
 
 Single-entity SELECT is available through GenericRepository for entities
