@@ -229,6 +229,19 @@ jobs:
           else
             cargo test --locked --test it_sqlite_insert_returning_id
           fi
+      - name: Run SQLite CREATE TABLE generator contracts
+        shell: bash
+        run: |
+          set -o pipefail
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            cargo llvm-cov --no-report --remap-path-prefix --locked --lib -- sqlite::create_table::tests:: | tee "$log"
+          else
+            cargo test --locked --lib sqlite::create_table::tests:: | tee "$log"
+          fi
+          grep -Eq '^running 12 tests[[:space:]]*$' "$log"
+          grep -Eq '^test result: ok\. 12 passed; 0 failed; 0 ignored;' "$log"
       - name: Run SQLite migration contracts
         shell: bash
         run: |
