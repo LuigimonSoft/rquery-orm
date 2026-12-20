@@ -229,3 +229,55 @@ fn accepts_and_executes_nearby_nonreserved_table_name() {
     ).unwrap();
     assert_eq!(count, 1);
 }
+
+#[derive(rquery_orm::Entity, Debug, PartialEq)]
+#[table(name = "PrototypeRoundTrip", sqlite)]
+struct PrototypeRoundTrip {
+    #[key(name = "Id")]
+    id: i32,
+    #[column(name = "Name")]
+    name: String,
+    #[column(name = "Note", allow_null)]
+    note: Option<String>,
+}
+
+#[tokio::test]
+async fn generated_ddl_round_trips_through_public_rquery_after_reopen() -> anyhow::Result<()> {
+    use rquery_orm::{connect_sqlite, Crud, DatabaseRef, GenericRepository, QueryExecutor};
+
+    let file = TestFile::new();
+    let ddl = render(&CreateTable {
+        name: "PrototypeRoundTrip",
+        columns: vec![
+            Column { name: "Id", kind: ColumnType::Integer, nullable: false },
+            Column { name: "Name", kind: ColumnType::Text, nullable: false },
+            Column { name: "Note", kind: ColumnType::Text, nullable: true },
+        ],
+    }).map_err(|err| anyhow::anyhow!("prototype renderer rejected the fixture: {err:?}"))?;
+
+    let id20 = PrototypeRoundTrip { id: 20, name: "O'Brien".into(), note: None };
+    let id10 = PrototypeRoundTrip { id: 10, name: "María".into(), note: Some("café".into()) };
+    {
+        let db = connect_sqlite(&file.0).await?;
+        let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+        let conn = conn.clone();
+        conn.execute_batch(&ddl).await?;
+        let repo = GenericRepository::<PrototypeRoundTrip>::new(db);
+        repo.insert_async(&id20).await?;
+        repo.insert_async(&id10).await?;
+        drop(repo);
+        conn.close().await?;
+    }
+
+    anyhow::ensure!(std::fs::metadata(&file.0)?.len() > 0, "database must exist before reopening");
+    let db = connect_sqlite(&file.0).await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    let conn = conn.clone();
+    let repo = GenericRepository::<PrototypeRoundTrip>::new(db);
+    let rows = repo.Select().OrderBy("PrototypeRoundTrip.Id").to_list_async().await?;
+    assert_eq!(rows, vec![id10, id20]);
+    drop(repo);
+    conn.close().await?;
+    eprintln!("SQLite {}; exact persisted rows: {rows:?}", rusqlite::version());
+    Ok(())
+}
