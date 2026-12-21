@@ -1,3 +1,12 @@
+#[path = "support/inc_val_01.rs"]
+mod inc_val_01;
+
+#[tokio::test]
+#[ignore]
+async fn postgres_ordinary_validation_red() -> anyhow::Result<()> {
+    inc_val_01::postgres_ordinary_validation_red().await
+}
+
 use rquery_orm::{
     col, condition, connect_postgres, DatabaseRef, Entity, GenericRepository, JoinType,
     QueryExecutor,

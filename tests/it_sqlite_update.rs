@@ -315,7 +315,9 @@ async fn sqlite_update_manual_hooks_and_metadata_are_validated_before_writing() 
     reject!(Manual<4>, Manual, MissingKeyValue);
     reject!(DefaultHook, DefaultHook, MappingNotEnabled);
     let repo = GenericRepository::<Manual<5>>::new(DatabaseRef::Sqlite(conn.clone()));
-    assert_eq!(repo.update_async(&Manual).await.unwrap_err().to_string(), "invalid fixture");
+    let error = repo.update_async(&Manual).await.unwrap_err();
+    assert_eq!(error.to_string(), "Entity validation failed");
+    assert_eq!(error.downcast_ref::<rquery_orm::EntityValidationError>(), Some(&rquery_orm::EntityValidationError::Rejected));
     assert_eq!(reader.Select().OrderBy("Id").to_list_async().await?, vec![first(), second()]);
     let repo = GenericRepository::<Manual<0>>::new(db);
     repo.update_async(&Manual).await?;
@@ -599,7 +601,8 @@ async fn sqlite_update_composite_rejects_ambiguous_identity_and_excluded_metadat
     reject!(6, MappingNotEnabled);
     reject!(7, MappingNotEnabled);
     let error = GenericRepository::<CompositeUpdateMetadata<8>>::new(db).update_async(&CompositeUpdateMetadata::<8>).await.unwrap_err();
-    assert_eq!(error.to_string(),"invalid composite fixture");
+    assert_eq!(error.to_string(), "Entity validation failed");
+    assert_eq!(error.downcast_ref::<rquery_orm::EntityValidationError>(), Some(&rquery_orm::EntityValidationError::Rejected));
     assert_eq!(reader.Select().OrderBy("PartA, PartB").to_list_async().await?,vec![pair(7,"A","North"),pair(7,"B","South"),pair(17,"B","East")]);
     Ok(())
 }

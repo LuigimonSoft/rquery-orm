@@ -9,6 +9,22 @@ use crate::query::{DualQuery, Expr, PlaceholderStyle, Query, SqlDialect, SqlPara
 use crate::repository::{Crud, QueryExecutor, Repository};
 use anyhow::{anyhow, Result};
 
+/// Rejection by entity validation in ordinary repository INSERT or UPDATE.
+/// Original validator messages are deliberately not retained.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntityValidationError {
+    Rejected,
+}
+
+impl std::fmt::Display for EntityValidationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Entity validation failed")
+    }
+}
+
+impl std::error::Error for EntityValidationError {}
+
+
 // Synchronous metadata validation is shared by the actual lookup terminal.
 // Keep it outside async_trait's generated future for direct line coverage.
 fn lookup_key(table: &TableMeta, kind: DbKind) -> Result<&KeyMeta> {
@@ -314,7 +330,7 @@ where
     T: Entity + FromRowNamed + Validatable + Persistable + Send + Sync,
 {
     async fn insert_async(&self, entity: &T) -> Result<()> {
-        entity.validate().map_err(|e| anyhow!(e.join(", ")))?;
+        entity.validate().map_err(|_| EntityValidationError::Rejected)?;
         if let DatabaseRef::Sqlite(conn) = self.db.as_ref() {
             let (sql, params) = sqlite_explicit_insert_statement(entity)?;
             return conn.insert_row(sql, params).await;
@@ -329,7 +345,7 @@ where
     }
 
     async fn update_async(&self, entity: &T) -> Result<()> {
-        entity.validate().map_err(|e| anyhow!(e.join(", ")))?;
+        entity.validate().map_err(|_| EntityValidationError::Rejected)?;
         if let DatabaseRef::Sqlite(conn) = self.db.as_ref() {
             let (sql, params) = sqlite_update_statement(entity)?;
             return conn.update_row(sql, params).await;

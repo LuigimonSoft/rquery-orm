@@ -4,6 +4,12 @@
 
 ### Breaking changes
 
+- Ordinary `GenericRepository::insert_async` and `update_async` now return a
+  redacted `rquery_orm::EntityValidationError::Rejected` on SQLite, PostgreSQL,
+  and SQL Server. Downcast the returned error to this type instead of matching
+  validator messages. Direct `Validatable::validate()` and native database
+  errors are unchanged.
+
 - `DbKind` and `DatabaseRef` now include a `Sqlite` variant. Downstream
   exhaustive matches must add the SQLite arm or a wildcard, even when only
   SQL Server or PostgreSQL are used. Under pre-1.0 SemVer, the next release
