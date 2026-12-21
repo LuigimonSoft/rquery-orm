@@ -111,7 +111,7 @@ async fn sqlite_insert_explicit_key_rejects_duplicate_without_overwriting() -> a
     repo.insert_async(&original).await?;
     let duplicate = record(12, "Replacement", 99, false, Some("different"));
     let error = repo.insert_async(&duplicate).await.unwrap_err();
-    assert!(matches!(error.downcast_ref::<rquery_orm::SqliteInsertError>(), Some(rquery_orm::SqliteInsertError::Execute)));
+    assert!(matches!(error.downcast_ref::<rquery_orm::SqliteInsertError>(), Some(rquery_orm::SqliteInsertError::ConstraintViolation)));
     assert_eq!(repo.Select().to_list_async().await?, vec![original]);
     Ok(())
 }
@@ -177,7 +177,7 @@ async fn sqlite_insert_overrides_schema_replace_policy() -> anyhow::Result<()> {
     let original = record(4, "Original", 1, true, None);
     repo.insert_async(&original).await?;
     let error = repo.insert_async(&record(4, "Replacement", 2, false, None)).await.unwrap_err();
-    assert!(matches!(error.downcast_ref::<rquery_orm::SqliteInsertError>(), Some(rquery_orm::SqliteInsertError::Execute)));
+    assert!(matches!(error.downcast_ref::<rquery_orm::SqliteInsertError>(), Some(rquery_orm::SqliteInsertError::ConstraintViolation)));
     assert_eq!(repo.Select().to_list_async().await?, vec![original]);
     Ok(())
 }
@@ -306,7 +306,7 @@ async fn sqlite_insert_overrides_schema_ignore_policy() -> anyhow::Result<()> {
     let original = record(1, "First", 1, true, None);
     repo.insert_async(&original).await?;
     let error = repo.insert_async(&record(1, "Second", 2, false, None)).await.unwrap_err();
-    assert!(matches!(error.downcast_ref::<SqliteInsertError>(), Some(SqliteInsertError::Execute)));
+    assert!(matches!(error.downcast_ref::<SqliteInsertError>(), Some(SqliteInsertError::ConstraintViolation)));
     assert_eq!(repo.Select().to_list_async().await?, vec![original]);
     Ok(())
 }
@@ -322,12 +322,12 @@ async fn sqlite_insert_constraint_and_zero_count_errors_leave_connection_usable(
     // Id 8 is allowed so this fixture specifically fails NOT NULL on Name.
     conn.execute_batch("INSERT INTO Allowed VALUES (8);").await?;
     let error = manual.insert_async(&ManualInsert).await.unwrap_err();
-    assert!(matches!(error.downcast_ref::<SqliteInsertError>(), Some(SqliteInsertError::Execute)));
-    assert_eq!(error.to_string(), "SQLite INSERT execution failed");
+    assert!(matches!(error.downcast_ref::<SqliteInsertError>(), Some(SqliteInsertError::ConstraintViolation)));
+    assert_eq!(error.to_string(), "SQLite INSERT constraint violation");
     let repo = GenericRepository::<Record>::new(db);
     for value in [record(1, "Check fixture", -1, true, None), record(99, "Foreign fixture", 1, true, None)] {
         let error = repo.insert_async(&value).await.unwrap_err();
-        assert!(matches!(error.downcast_ref::<SqliteInsertError>(), Some(SqliteInsertError::Execute)));
+        assert!(matches!(error.downcast_ref::<SqliteInsertError>(), Some(SqliteInsertError::ConstraintViolation)));
         assert!(!format!("{error:?}").contains(&value.name));
     }
     let error = repo.insert_async(&record(3, "Skipped", 1, true, None)).await.unwrap_err();
@@ -547,8 +547,8 @@ async fn sqlite_insert_composite_explicit_rejects_full_duplicate_without_overwri
     conn.execute_batch("INSERT INTO CompositeInsertRecords VALUES (7,'A','North'),(7,'B','South'),(17,'A','East');").await?;
     let repo = GenericRepository::<CompositeRecord>::new(db);
     let error = repo.insert_async(&composite(7, "A", "Replacement")).await.unwrap_err();
-    assert!(matches!(error.downcast_ref::<rquery_orm::SqliteInsertError>(), Some(rquery_orm::SqliteInsertError::Execute)), "{error}");
-    assert_eq!(error.to_string(), "SQLite INSERT execution failed");
+    assert!(matches!(error.downcast_ref::<rquery_orm::SqliteInsertError>(), Some(rquery_orm::SqliteInsertError::ConstraintViolation)), "{error}");
+    assert_eq!(error.to_string(), "SQLite INSERT constraint violation");
     assert_eq!(repo.Select().OrderBy("PartA, PartB").to_list_async().await?, vec![composite(7,"A","North"),composite(7,"B","South"),composite(17,"A","East")]);
     let next = composite(7, "C", "West");
     repo.insert_async(&next).await?;
@@ -721,8 +721,8 @@ async fn sqlite_insert_composite_overrides_physical_conflict_policies() -> anyho
             repo.insert_async(&row).await?;
         }
         let error = repo.insert_async(&composite(7,"A","Replacement")).await.unwrap_err();
-        assert!(matches!(error.downcast_ref::<SqliteInsertError>(),Some(SqliteInsertError::Execute)));
-        assert_eq!(error.to_string(),"SQLite INSERT execution failed");
+        assert!(matches!(error.downcast_ref::<SqliteInsertError>(),Some(SqliteInsertError::ConstraintViolation)));
+        assert_eq!(error.to_string(),"SQLite INSERT constraint violation");
         assert_eq!(repo.Select().OrderBy("PartA, PartB").to_list_async().await?,vec![composite(7,"A","North"),composite(7,"B","South"),composite(17,"A","East")]);
         repo.insert_async(&composite(7,"C","West")).await?;
         assert_eq!(repo.Select().OrderBy("PartA, PartB").to_list_async().await?,vec![composite(7,"A","North"),composite(7,"B","South"),composite(7,"C","West"),composite(17,"A","East")]);
@@ -792,8 +792,8 @@ async fn sqlite_insert_three_parts_preserves_manual_hook_association() -> anyhow
         assert!(matches!(error.downcast_ref::<SqliteInsertError>(),Some(SqliteInsertError::MissingKeyValue)));
     }
     let error = repo.insert_async(&TripleManual {last:Some(SqlParam::Text("A".into())),label:"Replacement"}).await.unwrap_err();
-    assert!(matches!(error.downcast_ref::<SqliteInsertError>(),Some(SqliteInsertError::Execute)));
-    assert_eq!(error.to_string(),"SQLite INSERT execution failed");
+    assert!(matches!(error.downcast_ref::<SqliteInsertError>(),Some(SqliteInsertError::ConstraintViolation)));
+    assert_eq!(error.to_string(),"SQLite INSERT constraint violation");
     conn.execute_batch(r#"INSERT INTO Verified SELECT COUNT(*) FROM "Triple Records" WHERE "Part A"=7 AND typeof("Part A")='integer' AND "Part B"='12345678-1234-5678-9abc-def012345678' AND typeof("Part B")='text' AND "Part C"='A' AND Label='North';
         INSERT INTO Verified SELECT COUNT(*) FROM "Triple Records" WHERE "Part A"=7 AND "Part B"='12345678-1234-5678-9abc-def012345678' AND "Part C"='O''Connor' AND Label='South';
         INSERT INTO Verified SELECT COUNT(*)-1 FROM "Triple Records";"#).await?;
@@ -820,3 +820,88 @@ async fn sqlite_insert_composite_does_not_enable_scalar_lookup_delete_or_generat
 
 #[path = "sqlite_contract/transaction_cases.rs"]
 mod transaction_cases;
+
+// Use the paired local RED/GREEN fixture with a typed production regression oracle.
+#[tokio::test]
+async fn sqlite_insert_explicit_key_distinguishes_busy_and_constraint() -> anyhow::Result<()> {
+    use std::time::Duration;
+    use tokio::time::timeout;
+    let limit = Duration::from_secs(15);
+    let dir = TempDirectory::new()?;
+    let path = dir.0.join("typed-insert.sqlite");
+    let db = match timeout(limit, connect_sqlite(&path)).await {
+        Ok(result) => result?,
+        Err(error) => { std::mem::forget(dir); return Err(error.into()); }
+    };
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    let conn = conn.clone();
+    let original = || record(1, "Seed", 7, true, None);
+    let fresh = record(2, "private-busy-value", 8, false, None);
+    let duplicate = record(1, "private-constraint-value", 99, false, None);
+    let controls: anyhow::Result<_> = async {
+        timeout(limit, setup(&db)).await??;
+        timeout(limit, conn.execute_batch("PRAGMA busy_timeout=0;
+            CREATE TEMP TABLE TimeoutCheck (N INTEGER NOT NULL CHECK(N=0));
+            INSERT INTO TimeoutCheck SELECT timeout FROM pragma_busy_timeout;
+            CREATE TEMP TABLE TimeoutCount (N INTEGER NOT NULL CHECK(N=1));
+            INSERT INTO TimeoutCount SELECT count(*) FROM TimeoutCheck;")).await??;
+        eprintln!("CONTROL: busy_timeout readback = 0, exactly one row");
+        let repo = GenericRepository::<Record>::new(db);
+        timeout(limit, repo.insert_async(&original())).await??;
+        assert_eq!(timeout(limit, repo.Select().OrderBy("InsertRecords.Id").to_list_async()).await??, vec![original()]);
+        let mut locker = rusqlite::Connection::open(&path)?;
+        locker.busy_timeout(Duration::ZERO)?;
+        let source: String = locker.query_row("SELECT sqlite_source_id()", [], |r| r.get(0))?;
+        eprintln!("SQLite {} source {source}", rusqlite::version());
+        let lock = locker.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let observed = timeout(limit, repo.insert_async(&fresh)).await;
+        lock.rollback()?;
+        drop(locker);
+        let busy = observed?.expect_err("contended INSERT must be rejected");
+        assert_eq!(timeout(limit, repo.Select().OrderBy("InsertRecords.Id").to_list_async()).await??, vec![original()]);
+        let constraint = timeout(limit, repo.insert_async(&duplicate)).await?
+            .expect_err("duplicate INSERT must be rejected");
+        assert_eq!(timeout(limit, repo.Select().OrderBy("InsertRecords.Id").to_list_async()).await??, vec![original()]);
+        timeout(limit, repo.insert_async(&fresh)).await??;
+        Ok((busy, constraint))
+    }.await;
+    if let Err(error) = timeout(limit, conn.close()).await.map_err(anyhow::Error::from).and_then(|result| result) {
+        std::mem::forget(dir);
+        return Err(error);
+    }
+    let (busy, constraint) = controls?;
+    let reopened = match timeout(limit, connect_sqlite(&path)).await {
+        Ok(result) => result?,
+        Err(error) => { std::mem::forget(dir); return Err(error.into()); }
+    };
+    let DatabaseRef::Sqlite(reopened_conn) = &reopened else { anyhow::bail!("expected SQLite"); };
+    let reopened_conn = reopened_conn.clone();
+    let reader = GenericRepository::<Record>::new(reopened);
+    let persisted = timeout(limit, reader.Select().OrderBy("InsertRecords.Id").to_list_async()).await;
+    drop(reader);
+    if let Err(error) = timeout(limit, reopened_conn.close()).await.map_err(anyhow::Error::from).and_then(|result| result) {
+        std::mem::forget(dir);
+        return Err(error);
+    }
+    assert_eq!(persisted??, vec![original(), fresh]);
+    std::fs::remove_dir_all(&dir.0)?;
+    assert!(!dir.0.exists());
+    eprintln!("CONTROL: rejection, explicit recovery, reopen and cleanup passed");
+
+    assert!(matches!(busy.downcast_ref::<SqliteInsertError>(), Some(SqliteInsertError::Busy)));
+    assert!(matches!(constraint.downcast_ref::<SqliteInsertError>(), Some(SqliteInsertError::ConstraintViolation)));
+    for (error, message, secret) in [
+        (&busy, "SQLite INSERT database is busy", "private-busy-value"),
+        (&constraint, "SQLite INSERT constraint violation", "private-constraint-value"),
+    ] {
+        assert_eq!(error.to_string(), message);
+        assert_eq!(error.chain().count(), 1);
+        for rendered in [format!("{error}"), format!("{error:?}"), format!("{error:#}"), format!("{error:#?}")] {
+            for forbidden in [secret, "InsertRecords", "typed-insert.sqlite", "INSERT OR ABORT", "UNIQUE constraint failed", "database is locked"] {
+                assert!(!rendered.contains(forbidden), "public diagnostic was not redacted");
+            }
+        }
+    }
+    eprintln!("CONTROL: public error surface checks passed");
+    Ok(())
+}
