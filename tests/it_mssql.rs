@@ -486,6 +486,9 @@ mod inc_val_01_red {
         reader.update_async(&row(2,"direct changed")).await?;
         state(reader,audit,vec![row(1,"changed"),row(2,"direct changed")],&["insert","update","insert","update"]).await?;
         let physical=reader.insert_async(&row(1,"duplicate")).await.unwrap_err();
+        assert!(physical.downcast_ref::<rquery_orm::EntityValidationError>().is_none());
+        let native = physical.downcast_ref::<tiberius::error::Error>().expect("native MSSQL error");
+        assert!(matches!(native, tiberius::error::Error::Server(e) if e.code() == 2627 || e.code() == 2601));
         assert!(!physical.to_string().contains(SECRET));
         assert_ne!(physical.to_string(),"Entity validation failed");
         state(reader,audit,vec![row(1,"changed"),row(2,"direct changed")],&["insert","update","insert","update"]).await?;
@@ -495,6 +498,9 @@ mod inc_val_01_red {
         assert_eq!(errors.len(),8);
         let mut failures=vec![];
         for (name,e) in errors {
+            assert_eq!(e.downcast_ref::<rquery_orm::EntityValidationError>(), Some(&rquery_orm::EntityValidationError::Rejected), "{name}");
+            let typed = e.downcast_ref::<rquery_orm::EntityValidationError>().unwrap();
+            assert!(std::error::Error::source(typed).is_none(), "{name}");
             let surfaces=[("Display",format!("{}",e)),("alternate Display",format!("{:#}",e)),("Debug",format!("{:?}",e)),("alternate Debug",format!("{:#?}",e))];
             for (surface,value) in surfaces {
                 let clean=!value.contains(SECRET)&&!value.contains(SECOND);

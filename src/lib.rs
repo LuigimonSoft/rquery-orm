@@ -11,7 +11,7 @@ pub mod sqlite;
 pub mod sqlite_mapping;
 
 pub use db::{connect_mssql, connect_postgres, connect_sqlite, DatabaseRef, DbKind};
-pub use infrastructure::generic_repository::GenericRepository;
+pub use infrastructure::generic_repository::{EntityValidationError, GenericRepository};
 pub use mapping::{
     ColumnMeta, DictionaryKey, DictionaryKeyKind, Entity, FromRowNamed, FromRowWithPrefix, KeyAsGuid, KeyAsInt, KeyAsString,
     KeyMeta, Persistable, RelationMeta, TableMeta, Validatable,

@@ -1,3 +1,11 @@
+#[path = "support/inc_val_01.rs"]
+mod inc_val_01;
+
+#[tokio::test]
+async fn sqlite_validation_complement_red() -> anyhow::Result<()> {
+    inc_val_01::sqlite_validation_complement_red().await
+}
+
 use chrono::NaiveDateTime;
 use rquery_orm::{condition, connect_sqlite, Crud, DatabaseRef, Entity, GenericRepository, QueryExecutor};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -275,7 +283,9 @@ async fn sqlite_insert_manual_hook_validates_key_and_entity() -> anyhow::Result<
     let error = repo.insert_async(&ManualInsert).await.unwrap_err();
     assert!(matches!(error.downcast_ref::<SqliteInsertError>(), Some(SqliteInsertError::MissingKeyValue)));
     let repo = GenericRepository::<ManualInsert<4>>::new(DatabaseRef::Sqlite(conn.clone()));
-    assert_eq!(repo.insert_async(&ManualInsert).await.unwrap_err().to_string(), "invalid fixture");
+    let error = repo.insert_async(&ManualInsert).await.unwrap_err();
+    assert_eq!(error.to_string(), "Entity validation failed");
+    assert_eq!(error.downcast_ref::<rquery_orm::EntityValidationError>(), Some(&rquery_orm::EntityValidationError::Rejected));
     let reader = GenericRepository::<Record>::new(DatabaseRef::Sqlite(conn.clone()));
     assert!(reader.Select().to_list_async().await?.is_empty());
     let repo = GenericRepository::<ManualInsert<0>>::new(db);
@@ -705,7 +715,8 @@ async fn sqlite_insert_composite_rejects_ambiguous_metadata_and_invalid_hooks() 
     reject!(5, MappingNotEnabled, "SQLite entity INSERT mapping is not enabled");
     let error = GenericRepository::<AmbiguousComposite<6>>::new(db).insert_async(&AmbiguousComposite::<6>).await.unwrap_err();
     // Preserve existing explicit INSERT validation semantics (not the generated terminal).
-    assert_eq!(error.to_string(),"invalid fixture");
+    assert_eq!(error.to_string(), "Entity validation failed");
+    assert_eq!(error.downcast_ref::<rquery_orm::EntityValidationError>(), Some(&rquery_orm::EntityValidationError::Rejected));
     assert_eq!(reader.Select().to_list_async().await?,vec![composite(17,"A","Seed")]);
     Ok(())
 }
