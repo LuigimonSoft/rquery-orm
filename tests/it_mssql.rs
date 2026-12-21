@@ -408,3 +408,153 @@ async fn mssql_explicit_composite_update_preserves_legacy_contract() -> anyhow::
     assert_eq!(rows.iter().map(|r|(r.a,r.b,r.label.as_str())).collect::<Vec<_>>(),vec![(7,1,"North"),(7,2,"Updated"),(17,2,"East")]);
     Ok(())
 }
+
+mod inc_val_01_red {
+    use rquery_orm::{connect_mssql, Crud, DatabaseRef, Entity, FromRowNamed, GenericRepository, Persistable, PlaceholderStyle, QueryExecutor, SqlParam, Validatable};
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    const SECRET: &str = "synthetic-private-VAL-01";
+    const SECOND: &str = "synthetic-private-VAL-02";
+    #[derive(Entity, Debug, PartialEq)]
+    #[table(name = "IncVal01Red55c37364Records", sqlite)]
+    struct Record {
+        #[key(name = "Id")] id: i32,
+        #[column(name = "Label", required, error_required = "synthetic-private-VAL-01")] label: String,
+    }
+    #[derive(Entity, Debug, PartialEq)]
+    #[table(name = "IncVal01Red55c37364Audit", sqlite)]
+    struct Audit { #[key(name = "Id")] id: i32, #[column(name = "Kind")] kind: String }
+    fn row(id: i32, label: &str) -> Record { Record { id, label: label.into() } }
+    #[derive(Clone, Copy)]
+    enum Mode { Derived, Empty, Multiple }
+    struct Manual { value: Record, mode: Mode, calls: AtomicUsize, inserts: AtomicUsize, updates: AtomicUsize }
+    impl Manual {
+        fn new(value: Record, mode: Mode) -> Self { Self { value, mode, calls: AtomicUsize::new(0), inserts: AtomicUsize::new(0), updates: AtomicUsize::new(0) } }
+        fn counts(&self, i: usize, u: usize) { assert_eq!((self.calls.load(SeqCst), self.inserts.load(SeqCst), self.updates.load(SeqCst)), (1,i,u)); }
+    }
+    impl Entity for Manual { fn table() -> &'static rquery_orm::TableMeta { Record::table() } }
+    impl FromRowNamed for Manual {
+        fn from_row_ms(_: &tiberius::Row) -> anyhow::Result<Self> { unreachable!() }
+        fn from_row_pg(_: &tokio_postgres::Row) -> anyhow::Result<Self> { unreachable!() }
+        fn supports_sqlite() -> bool { true }
+    }
+    impl Validatable for Manual {
+        fn validate(&self) -> Result<(), Vec<String>> { self.calls.fetch_add(1, SeqCst); match self.mode { Mode::Derived => self.value.validate(), Mode::Empty => Err(vec![]), Mode::Multiple => Err(vec![SECRET.into(), SECOND.into()]) } }
+    }
+    impl Persistable for Manual {
+        fn sqlite_insert_values(&self) -> Option<Vec<(&'static str, SqlParam)>> { self.inserts.fetch_add(1, SeqCst); self.value.sqlite_insert_values() }
+        fn sqlite_update_values(&self) -> Option<Vec<(&'static str, SqlParam)>> { self.updates.fetch_add(1, SeqCst); self.value.sqlite_update_values() }
+        fn build_insert(&self, style: PlaceholderStyle) -> (String, Vec<SqlParam>, bool) { self.inserts.fetch_add(1, SeqCst); self.value.build_insert(style) }
+        fn build_update(&self, style: PlaceholderStyle) -> (String, Vec<SqlParam>) { self.updates.fetch_add(1, SeqCst); self.value.build_update(style) }
+        fn build_delete(&self, _: PlaceholderStyle) -> (String, Vec<SqlParam>) { unreachable!() }
+        fn build_delete_by_key(_: SqlParam, _: PlaceholderStyle) -> (String, Vec<SqlParam>) { unreachable!() }
+    }
+    type Errors = Vec<(&'static str, anyhow::Error)>;
+    async fn state(reader: &GenericRepository<Record>, audit: &GenericRepository<Audit>, rows: Vec<Record>, kinds: &[&str]) -> anyhow::Result<()> {
+        assert_eq!(reader.Select().OrderBy("Id").to_list_async().await?, rows);
+        let actual = audit.Select().OrderBy("Id").to_list_async().await?;
+        assert_eq!(actual.iter().map(|a| a.kind.as_str()).collect::<Vec<_>>(), kinds);
+        Ok(())
+    }
+    async fn controls(reader: &GenericRepository<Record>, audit: &GenericRepository<Audit>, manual: &GenericRepository<Manual>) -> anyhow::Result<Errors> {
+        state(reader,audit,vec![],&[]).await?;
+        assert_eq!(row(1, "").validate(), Err(vec![SECRET.into()]));
+        assert!(row(1,"valid").validate().is_ok());
+        assert_eq!(Manual::new(row(1,"valid"),Mode::Empty).validate(),Err(vec![]));
+        assert_eq!(Manual::new(row(1,"valid"),Mode::Multiple).validate(),Err(vec![SECRET.into(),SECOND.into()]));
+        let mut errors = vec![];
+        errors.push(("direct INSERT",reader.insert_async(&row(1,"")).await.unwrap_err()));
+        state(reader,audit,vec![],&[]).await?;
+        for (mode,name) in [(Mode::Derived,"manual INSERT"),(Mode::Empty,"empty INSERT"),(Mode::Multiple,"multiple INSERT")] {
+            let bad=Manual::new(row(1,if matches!(mode,Mode::Derived) {""} else {"valid"}),mode);
+            errors.push((name,manual.insert_async(&bad).await.unwrap_err())); bad.counts(0,0);
+            state(reader,audit,vec![],&[]).await?;
+        }
+        let good=Manual::new(row(1,"valid"),Mode::Derived);
+        manual.insert_async(&good).await?; good.counts(1,0);
+        state(reader,audit,vec![row(1,"valid")],&["insert"]).await?;
+        errors.push(("direct UPDATE",reader.update_async(&row(1,"")).await.unwrap_err()));
+        state(reader,audit,vec![row(1,"valid")],&["insert"]).await?;
+        for (mode,name) in [(Mode::Derived,"manual UPDATE"),(Mode::Empty,"empty UPDATE"),(Mode::Multiple,"multiple UPDATE")] {
+            let bad=Manual::new(row(1,if matches!(mode,Mode::Derived) {""} else {"valid"}),mode);
+            errors.push((name,manual.update_async(&bad).await.unwrap_err())); bad.counts(0,0);
+            state(reader,audit,vec![row(1,"valid")],&["insert"]).await?;
+        }
+        let good=Manual::new(row(1,"changed"),Mode::Derived);
+        manual.update_async(&good).await?; good.counts(0,1);
+        state(reader,audit,vec![row(1,"changed")],&["insert","update"]).await?;
+        reader.insert_async(&row(2,"direct")).await?;
+        reader.update_async(&row(2,"direct changed")).await?;
+        state(reader,audit,vec![row(1,"changed"),row(2,"direct changed")],&["insert","update","insert","update"]).await?;
+        let physical=reader.insert_async(&row(1,"duplicate")).await.unwrap_err();
+        assert!(!physical.to_string().contains(SECRET));
+        assert_ne!(physical.to_string(),"Entity validation failed");
+        state(reader,audit,vec![row(1,"changed"),row(2,"direct changed")],&["insert","update","insert","update"]).await?;
+        Ok(errors)
+    }
+    fn oracle(errors: Errors) {
+        assert_eq!(errors.len(),8);
+        let mut failures=vec![];
+        for (name,e) in errors {
+            let surfaces=[("Display",format!("{}",e)),("alternate Display",format!("{:#}",e)),("Debug",format!("{:?}",e)),("alternate Debug",format!("{:#?}",e))];
+            for (surface,value) in surfaces {
+                let clean=!value.contains(SECRET)&&!value.contains(SECOND);
+                let fixed=surface!="Display"||value=="Entity validation failed";
+                eprintln!("ORACLE {name} {surface}: clean={clean} fixed={fixed}");
+                if !clean||!fixed { failures.push(format!("{name} {surface}")); }
+            }
+            let clean=e.chain().all(|c| !format!("{} {:?}",c,c).contains(SECRET)&&!format!("{} {:?}",c,c).contains(SECOND));
+            let count=e.chain().count();
+            eprintln!("ORACLE {name} chain: clean={clean} count={count}");
+            if !clean||count!=1 { failures.push(format!("{name} chain")); }
+        }
+        assert!(failures.is_empty(),"RED ordinary validation contract: {failures:?}");
+    }
+    const FINAL_KINDS: &[&str]=&["insert","update","insert","update"];
+    fn final_rows()->Vec<Record>{vec![row(1,"changed"),row(2,"direct changed")]}
+    // Use the existing CI service connection settings, not a new credential.
+    async fn connect() -> anyhow::Result<DatabaseRef> {
+        connect_mssql("localhost", 1433, "tempdb", "sa", "YourStrong!Passw0rd").await
+    }
+    async fn sql(db: &DatabaseRef, statement: &str) -> anyhow::Result<()> {
+        let DatabaseRef::Mssql(client) = db else { anyhow::bail!("expected MSSQL") };
+        client.lock().await.simple_query(statement).await?.into_results().await?;
+        Ok(())
+    }
+    const SETUP: &str = "SET XACT_ABORT ON;
+    BEGIN TRANSACTION;
+    CREATE TABLE dbo.IncVal01Red55c37364Records(Id INT PRIMARY KEY, Label NVARCHAR(200) NOT NULL);
+    CREATE TABLE dbo.IncVal01Red55c37364Audit(Id INT IDENTITY PRIMARY KEY, Kind NVARCHAR(10) NOT NULL);
+    EXEC('CREATE TRIGGER dbo.IncVal01Red55c37364Insert ON dbo.IncVal01Red55c37364Records AFTER INSERT AS BEGIN SET NOCOUNT ON; INSERT INTO dbo.IncVal01Red55c37364Audit(Kind) SELECT ''insert'' FROM inserted; END');
+    EXEC('CREATE TRIGGER dbo.IncVal01Red55c37364Update ON dbo.IncVal01Red55c37364Records AFTER UPDATE AS BEGIN SET NOCOUNT ON; INSERT INTO dbo.IncVal01Red55c37364Audit(Kind) SELECT ''update'' FROM inserted; END');
+    COMMIT;";
+    const CLEANUP: &str = "DROP TABLE dbo.IncVal01Red55c37364Records; DROP TABLE dbo.IncVal01Red55c37364Audit;";
+    async fn server_controls(native: &DatabaseRef) -> anyhow::Result<Errors> {
+        let reader=GenericRepository::<Record>::new(connect().await?);
+        let audit=GenericRepository::<Audit>::new(connect().await?);
+        let manual=GenericRepository::<Manual>::new(connect().await?);
+        sql(native,"INSERT INTO dbo.IncVal01Red55c37364Records(Id,Label) VALUES(99,'');").await?;
+        state(&reader,&audit,vec![row(99,"")],&["insert"]).await?;
+        sql(native,"UPDATE dbo.IncVal01Red55c37364Records SET Label='before' WHERE Id=99;").await?;
+        sql(native,"UPDATE dbo.IncVal01Red55c37364Records SET Label='' WHERE Id=99;").await?;
+        state(&reader,&audit,vec![row(99,"")],&["insert","update","update"]).await?;
+        sql(native,"DELETE FROM dbo.IncVal01Red55c37364Records; DELETE FROM dbo.IncVal01Red55c37364Audit;").await?;
+        let errors=controls(&reader,&audit,&manual).await?;
+        drop(reader);drop(audit);drop(manual);
+        state(&GenericRepository::<Record>::new(connect().await?),&GenericRepository::<Audit>::new(connect().await?),final_rows(),FINAL_KINDS).await?;
+        Ok(errors)
+    }
+    #[tokio::test]
+    #[ignore]
+    async fn mssql_ordinary_validation_red()->anyhow::Result<()> {
+        anyhow::ensure!(std::env::var("GITHUB_ACTIONS").as_deref()==Ok("true"), "requires isolated GitHub Actions MSSQL service");
+        let native=connect().await?;
+        // Never drop pre-existing objects: CREATE must succeed before cleanup is armed.
+        sql(&native,SETUP).await?;
+        let result=server_controls(&native).await;
+        sql(&native,CLEANUP).await?;
+        let errors=result?;
+        eprintln!("CONTROL server passed");
+        oracle(errors);
+        Ok(())
+    }
+}
