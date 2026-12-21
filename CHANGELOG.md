@@ -2,75 +2,51 @@
 
 ## Unreleased
 
+Development source only; no published release is implied.
+
 ### Breaking changes
 
-- Ordinary `GenericRepository::insert_async` and `update_async` now return a
-  redacted `rquery_orm::EntityValidationError::Rejected` on SQLite, PostgreSQL,
-  and SQL Server. Downcast the returned error to this type instead of matching
-  validator messages. Direct `Validatable::validate()` and native database
-  errors are unchanged.
-
-- `DbKind` and `DatabaseRef` now include a `Sqlite` variant. Downstream
-  exhaustive matches must add the SQLite arm or a wildcard, even when only
-  SQL Server or PostgreSQL are used. Under pre-1.0 SemVer, the next release
-  containing this change should be at least 0.2.0 (current version: 0.1.0).
-  No release or package publication is performed by this milestone.
+- Ordinary `GenericRepository::insert_async` and `update_async` return redacted `EntityValidationError::Rejected` on all three backends. Downcast instead of matching validator messages. Direct `Validatable::validate()` and native errors are unchanged. Other terminals retain their own contracts.
+- `DbKind` and `DatabaseRef` include `Sqlite`; exhaustive matches must handle it or use a wildcard. Under pre-1.0 SemVer the next release containing this change should be at least 0.2.0 (current manifest 0.1.0). No version bump or publication is performed here.
 
 ### Added
 
 - Checked SQLite SELECT dialect and numbered bound parameters.
-- Async SQLite connection lifecycle for files and isolated in-memory databases,
-  with typed connection errors, foreign keys enabled by default and bounded
-  lock contention, explicit asynchronous close and shared-handle invalidation.
-- Entity derive opts into SQLite named and prefixed mapping with the table
-  attribute sqlite, including optional joined entities. Entity metadata is scoped per type to avoid name collisions.
-- Macro 1.1.0 is built from the checked-in source; publish it before the ORM
-  release. Generated SQLite mapping requires the matching ORM API.
-- Strict named and prefixed SQLite scalar row mapping, with exact Decimal,
-  nullable values and redacted typed conversion errors.
+- Async SQLite file and isolated memory connections, typed errors, foreign keys enabled initially, bounded lock contention, explicit close and shared-handle invalidation.
+- Opt-in SQLite named and prefixed entity mapping, including optional joined entities; per-type metadata. Matching local macro 1.1.0 is required; publish the macro before the ORM release.
+- Strict scalar mapping, exact Decimal, nullable values and redacted conversion errors.
 - SQLite connection and dialect contracts on Linux, macOS and Windows.
+- Single-entity SELECT execution and binding of SqlParam variants.
+- DualQuery with prefixed mapping and additive optional-right LEFT JOIN, preserving required-pair and legacy SQL APIs.
+- Dictionary terminals for eligible i32, UUID and String single keys, with duplicate rejection.
+- Explicit-key INSERT with bound values, direct-row checks and typed errors.
+- Simple-key lookup, rejecting keyless and composite metadata while preserving server behavior.
+- Explicit-key UPDATE with bound non-key assignments and missing-row no-op.
+- Explicit-key DELETE by key with bound values and missing-row no-op.
+- DELETE by entity for eligible i32, String and UUID keys.
+- SQLite-only `insert_returning_id_async` returning the direct inserted i64 key.
+- Composite explicit-key INSERT, UPDATE and entity DELETE, using all key parts; UPDATE excludes keys from SET.
+- Composite lookup through SELECT with all key predicates supplied by the caller; no new scalar terminal.
+- Async SQLite transaction callbacks with lifetime-bound scoped INSERT repository, connection reservation and cleanup; successful callbacks request commit, failed callbacks request rollback.
+- Transaction regression coverage for commit, rollback, reservation, cancellation, recovery and contention.
+- Per-connection busy timeout coverage, including default restoration on reopen.
+- Ordinary explicit-key SQLite INSERT distinguishes busy and constraint errors without establishing equivalent classification for other terminals.
 
-- SQLite single-entity SELECT execution and bound parameters for all SqlParam
-  variants through GenericRepository, with opt-in entity mapping.
+- Ordinary SQLite explicit-key INSERT exposes `SqliteInsertError::Busy` and `SqliteInsertError::ConstraintViolation`; this classification does not extend to other terminals.
+- The matching macro is built from checked-in source at exact version 1.1.0 and must be published before a future ORM release.
 
-- SQLite DualQuery with prefixed mapping and an additive optional-right LEFT
-  JOIN terminal, preserving required-pair and legacy SQL APIs.
+### Documentation
 
-- SQLite dictionary terminals for single i32, UUID and String keys, with
-  typed validation and duplicate-key rejection.
-
-- SQLite explicit-key INSERT via the existing Crud API, with bound values,
-  single-row execution and typed redacted errors.
-
-- SQLite simple-key lookup through the existing get_by_key_async API,
-  rejecting keyless and composite metadata before execution while preserving
-  server behavior.
-
-- SQLite explicit-key UPDATE through the existing Crud API, with bound
-  non-key assignments, a successful missing-row no-op and redacted errors.
-
-- SQLite explicit-key DELETE by key through the existing Crud API, with
-  bound parameters, missing-row no-op and redacted errors.
-
-- SQLite explicit-key DELETE by entity for i32, String and UUID keys,
-  delegating to the existing bound DELETE by key terminal.
-
-- SQLite-only generated integer INSERT via the additive inherent
-  insert_returning_id_async terminal, returning the direct inserted i64 key.
-
-- SQLite explicit composite-key INSERT through the existing Crud API;
-  every key part must be present, non-NULL and non-identity. Composite
-  lookup and scalar DELETE by key remain unsupported.
-
-- SQLite explicit composite-key UPDATE through the existing entity terminal;
-  all key parts are bound in the predicate, never in SET. Existing direct
-  affected-row and missing-row semantics are unchanged.
-
-- SQLite explicit composite-key DELETE by entity through the existing Crud
-  terminal and named update values hook, preserving single-key extraction
-  and the existing DELETE worker's direct-row semantics.
+- Canonical English README and equivalent Spanish, French and Simplified Chinese README translations, organized by backend with shared instructions last.
+- Consolidated [SQLite guide](docs/sqlite.md), including development status, operation-specific limits and CI #328 evidence.
 
 ### Limitations
 
-- SQLite other generated-key forms, other entity DELETE key types and explicit transaction APIs
-  are not yet supported. This is an incremental development milestone.
+- SQLite scalar composite lookup and DELETE are rejected. Server first-key behavior remains historical, not complete composite-key support.
+- Ordinary SQLite INSERT and UPDATE require explicit non-identity keys. Generated integer-key INSERT is a separate terminal with physical schema requirements.
+- Other generated-key forms and unsupported simple-key entity DELETE types remain outside the contract.
+- Transaction-scoped SQLite repository exposes INSERT only; no scoped SELECT, UPDATE, DELETE, returning-id, nested transactions or savepoints.
+- Cancellation after dispatch does not guarantee rollback. Busy timeout is not a whole-operation deadline; no automatic write retry is introduced.
+- SQLite-specific dictionary, optional-right, returning-id and transaction APIs do not establish equivalent server APIs.
+- No public versioned SQLite migration API is available. CREATE TABLE prototype coverage is not migration acceptance.
+- Existing regression success does not establish complete issue #6 acceptance.
