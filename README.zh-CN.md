@@ -1,0 +1,264 @@
+# rquery-orm
+
+[English](README.md) | [Español](README.es.md) | [Français](README.fr.md) | [简体中文](README.zh-CN.md)
+
+## 目录
+
+- [SQLite](#sqlite)
+- [PostgreSQL](#postgresql)
+- [SQL Server](#sql-server)
+- [通用用法](#shared-usage)
+- [如何贡献](#contributing)
+
+轻量级 Rust ORM，提供 SQL 风格查询构建器、实体派生、行映射和异步仓储。本指南描述 Unreleased 开发源码，而非已发布的软件包。各数据库后端的语义有所不同。
+
+## SQLite
+
+### 连接
+
+```rust
+use rquery_orm::{connect_sqlite, DatabaseRef};
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let DatabaseRef::Sqlite(connection) =
+        connect_sqlite("app.sqlite").await?
+    else {
+        unreachable!("connect_sqlite returns the SQLite backend");
+    };
+    connection.close().await?;
+    Ok(())
+}
+```
+
+独立的 `":memory:"` 连接拥有各自的数据库；共享句柄指向同一连接。显式异步关闭会使共享句柄失效。初始 busy timeout 为每个连接 2,000 毫秒，并非整个操作的截止时间。已派发的操作可能在取消后完成。
+
+### 实体
+
+```rust
+use rquery_orm::Entity;
+
+#[derive(Entity, Debug, Clone)]
+#[table(name = "Employees", sqlite)]
+struct Employee {
+    #[key(name = "EmployeeId")]
+    id: i32,
+    #[column(name = "FirstName")]
+    name: String,
+}
+```
+
+SQLite 映射需要显式启用。支持按名称和前缀映射；被忽略的非键字段及关系字段使用 `Default`，不会自动加载关系。
+
+### 功能与限制
+
+SQLite 支持 SELECT、绑定参数过滤、INNER/LEFT JOIN、右侧可选的 LEFT JOIN、符合条件的单键字典、显式键 INSERT/UPDATE、简单键查找和 DELETE，以及符合条件的复合键实体 DELETE。复合键查找要求在 DSL 中提供所有键谓词。拒绝标量复合键查找和 DELETE。生成整数键的 INSERT 使用独立终结方法。事务回调仅提供作用域内的 INSERT，而非完整 CRUD。当前没有公开的版本化迁移 API；CREATE TABLE 原型测试不能证明迁移功能已受支持。参见英文 [SQLite 指南](docs/sqlite.md)。
+
+## PostgreSQL
+
+### 连接
+
+```rust
+use rquery_orm::connect_postgres;
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let db = connect_postgres(
+        "localhost", 5432, "mydb", "postgres", "secret",
+    ).await?;
+    Ok(())
+}
+```
+
+仅为本地示例凭据。PostgreSQL 使用位置占位符及现有服务器仓储 API。参见[集成测试](tests/it_pg.rs)。
+
+## SQL Server
+
+### 连接
+
+使用 `connect_mssql`；签名和可执行示例参见[连接实现](src/db.rs)和[集成测试](tests/it_mssql.rs)。SQL Server 使用自身的参数占位符。连接示例并非生产环境 TLS 指南。
+
+<a name="shared-usage"></a>
+
+## 通用用法
+
+### 安装
+
+```toml
+[dependencies]
+rquery-orm = { path = "../rquery-orm" }
+```
+
+请调整本地路径。开发清单声明 ORM 0.1.0 和本地宏 1.1.0。包含全部三个驱动，没有独立选择后端的 Cargo features。SQLite 使用内置引擎的 rusqlite 0.32.1。已发布版本号相同并不证明 Unreleased 功能可用。对 `DbKind` 和 `DatabaseRef` 的穷尽匹配必须处理 `Sqlite` 或通配分支。
+
+为保证开发可复现，请使用确切的基准检出版本并保留 ORM 的 Cargo.lock；使用该库的应用必须保留自己的锁文件。匹配的宏从随附源代码构建，并须先于未来的 ORM 发布。按照 1.0 之前的 SemVer 规则，包含新增枚举变体的下一版本应至少为 0.2.0；此处不宣布发布。
+
+### 声明实体
+
+```rust
+use chrono::NaiveDateTime;
+use rquery_orm::Entity;
+
+#[derive(Entity, Debug, Clone)]
+#[table(name = "Employees")]
+pub struct Employees {
+    #[key(is_identity = true)]
+    pub employee_id: i32,
+    #[column]
+    pub first_name: String,
+    #[column]
+    pub last_name: String,
+    #[column]
+    pub age: i32,
+    #[column]
+    pub hire_date: NaiveDateTime,
+}
+```
+
+面向服务器的历史 identity 键示例。SQLite 普通 INSERT 要求显式非 identity 键。以下历史片段假设应用已定义实体和字段，包括 Countries 和 country_id；它们并非一个独立应用。
+
+### 构建查询
+
+```rust
+use rquery_orm::{col, on, condition, GenericRepository, JoinType, QueryExecutor};
+let repo = GenericRepository::<Employees>::new(db);
+let rows = repo.Select()
+    .Join(JoinType::Left, on!(Employees::country_id == Countries::country_id))
+    .Where(condition!(Employees::country_id == "Mex"))
+    .OrderBy("Employees.HireDate DESC")
+    .Top(10).to_list_async().await?;
+```
+
+### Join
+
+```rust
+use rquery_orm::{on, JoinType};
+let rows = repo.Select()
+    .Join(JoinType::Left, on!(Employees::country_id == Countries::country_id))
+    .to_list_async().await?;
+```
+
+```rust
+use rquery_orm::{col, JoinType};
+let rows = repo.Select()
+    .Join(JoinType::Left, "Countries C", col!("Employees.CountryId").eq(col!("C.CountryId")))
+    .to_list_async().await?;
+```
+
+### Where
+
+```rust
+use rquery_orm::condition;
+let rows = repo.Select().Where(condition!(Employees::country_id == "Mex"))
+    .to_list_async().await?;
+```
+
+```rust
+use rquery_orm::{on, condition, JoinType};
+let rows = repo.Select()
+    .Join(JoinType::Left, on!(Employees::country_id == Countries::country_id))
+    .Where(condition!(Employees::country_id == Countries::country_id))
+    .to_list_async().await?;
+```
+
+```rust
+use rquery_orm::condition;
+let rows = repo.Select().Where(condition!("E.CountryId" == "Mex"))
+    .to_list_async().await?;
+```
+
+最后一个片段假设别名 E 已建立。绑定不可信值；标识符、别名和 OrderBy 片段必须可信。各方言限制仍适用。SQLite 单结果保留 Top(0)，服务器历史行为则替换为 Top(1)。
+
+### 插入
+
+```rust
+use rquery_orm::Crud;
+let employee = Employees {
+    employee_id: 0,
+    first_name: "Ann".into(),
+    last_name: "Lee".into(),
+    age: 30,
+    hire_date: chrono::Utc::now().naive_utc(),
+};
+repo.insert_async(&employee).await?;
+```
+
+此 identity 示例面向服务器。SQLite 生成整数键要求使用 `insert_returning_id_async` 并满足其物理模式前提。
+
+### 更新
+
+```rust
+let mut e = rows[0].clone();
+e.last_name = "Updated".into();
+repo.update_async(&e).await?;
+```
+
+假设结果非空。
+
+### 删除
+
+```rust
+use rquery_orm::val;
+repo.delete_by_key_async(val!(e.employee_id)).await?;
+```
+
+标量终结方法仅用于适当的简单键。PostgreSQL 和 SQL Server 对复合键元数据保留按首键进行标量查找和 DELETE 的历史行为；这并非完整复合键行为。复合键查找应使用完整谓词。需要物理唯一性；写入后的受影响行数错误不保证回滚。触发器可能影响其他行。
+
+### 验证
+
+```rust
+use rquery_orm::{Entity, Validatable};
+#[derive(Entity)]
+#[table(name = "Users")]
+pub struct User {
+    #[key(is_identity = true)]
+    pub id: i32,
+    #[column(required, max_length = 30, error_required = "Username is required", error_max_length = "Max 30 chars")]
+    pub username: String,
+    #[column(regex = "^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$", error_regex = "Invalid email format")]
+    pub email: String,
+}
+let user = User { id: 0, username: "".into(), email: "bad".into() };
+if let Err(errors) = user.validate() {
+    for e in errors { println!("{e}"); }
+}
+```
+
+直接调用 `Validatable::validate()` 保留原始消息。三个后端的普通仓储 INSERT 和 UPDATE 均在仓储写入执行前拒绝无效实体。Unreleased 返回 `EntityValidationError::Rejected`，固定 Display 为 `Entity validation failed`，不将原始消息保留为错误源。这不重新定义 returning-id、事务作用域 INSERT、DELETE、映射或原生错误。
+
+SQLite 普通显式键 INSERT 区分 `SqliteInsertError::Busy` 和 `SqliteInsertError::ConstraintViolation`；这些类别并不证明其他终结操作具有等效分类。有关各自的验证与错误契约，请参阅 [SQLite 指南](docs/sqlite.md)。
+
+```rust
+use rquery_orm::EntityValidationError;
+if let Err(error) = repo.insert_async(&employee).await {
+    if matches!(error.downcast_ref::<EntityValidationError>(), Some(EntityValidationError::Rejected)) {
+        // Handle entity validation rejection.
+    } else { return Err(error); }
+}
+```
+
+### 双实体仓储与类型化连接
+
+```rust
+use rquery_orm::{on, GenericRepository, JoinType};
+let pairs: Vec<(Employees, Countries)> =
+    GenericRepository::<(Employees, Countries)>::new(db)
+        .Select().Join(JoinType::Left, on!(Employees::country_id == Countries::country_id))
+        .Top(10).to_list_async().await?;
+```
+
+这是必需实体对终结方法。SQLite 专用的右侧可选、字典、returning-id 和事务回调 API 并不证明服务器存在等效 API。参见 [SQLite 指南](docs/sqlite.md)。
+
+### 测试与兼容性
+
+基线 `f6fa7b6edecd4e07d45ade47b9a496ed6b9e1c2b`：[CI #328](https://github.com/LuigimonSoft/rquery-orm/actions/runs/50886150982) 的 5/5 个任务通过，包括 Linux/macOS/Windows 上的 SQLite、PostgreSQL 16（10 项测试）、SQL Server 2022（11 项测试）及 Sonar。现有回归测试成功不等于完整共同验收。新文档示例尚未编译。参见[证据](docs/sqlite.md#verification-evidence)、[变更日志](CHANGELOG.md)、[示例](examples/usage.rs)和[测试](tests/)。
+
+### 许可证
+
+MIT.
+
+<a name="contributing"></a>
+
+## 如何贡献
+
+请使用仓库的 [Issues](https://github.com/LuigimonSoft/rquery-orm/issues) 和 [Pull Requests](https://github.com/LuigimonSoft/rquery-orm/pulls) 讨论并提出修改建议。准备修改时，请查阅现有[测试](tests/)和 [CI 工作流](.github/workflows/ci.yml)。该工作流包括 Linux、macOS 和 Windows 上的 SQLite 测试，以及针对 PostgreSQL 和 SQL Server 服务的集成测试。请区分现有测试覆盖范围与实际执行的测试；参见 [SQLite 验证证据](docs/sqlite.md#verification-evidence)。
