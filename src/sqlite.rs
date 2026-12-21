@@ -77,6 +77,10 @@ pub enum SqliteInsertError {
     Prepare,
     #[error("SQLite INSERT execution failed")]
     Execute,
+    #[error("SQLite INSERT database is busy")]
+    Busy,
+    #[error("SQLite INSERT constraint violation")]
+    ConstraintViolation,
     #[error("SQLite INSERT did not affect exactly one row")]
     AffectedRows,
     #[error("SQLite blocking worker unavailable")]
@@ -265,7 +269,7 @@ impl SqliteConnection {
         tokio::task::spawn_blocking(move || -> Result<()> {
             let _permit = permit;
             let connection = guard.0.as_ref().ok_or(SqliteBatchError::Unusable)?;
-            execute_insert(connection, sql, params)
+            execute_insert_with_error_mapping(connection, sql, params, explicit_insert_error)
         }).await.map_err(|_| SqliteInsertError::Worker)?
     }
 
@@ -387,10 +391,29 @@ impl SqliteConnection {
 }
 
 fn execute_insert(connection: &Connection, sql: String, params: Vec<SqlParam>) -> Result<()> {
-    let mut statement = connection.prepare(&sql).map_err(|_| SqliteInsertError::Prepare)?;
+    // The transaction repository retains its existing error contract.
+    execute_insert_with_error_mapping(connection, sql, params, |_, fallback| fallback)
+}
+
+fn explicit_insert_error(error: rusqlite::Error, fallback: SqliteInsertError) -> SqliteInsertError {
+    match error.sqlite_error_code() {
+        Some(rusqlite::ErrorCode::DatabaseBusy) => SqliteInsertError::Busy,
+        Some(rusqlite::ErrorCode::ConstraintViolation) => SqliteInsertError::ConstraintViolation,
+        _ => fallback,
+    }
+}
+
+fn execute_insert_with_error_mapping(
+    connection: &Connection,
+    sql: String,
+    params: Vec<SqlParam>,
+    map_error: impl Fn(rusqlite::Error, SqliteInsertError) -> SqliteInsertError,
+) -> Result<()> {
+    let mut statement = connection.prepare(&sql)
+        .map_err(|error| map_error(error, SqliteInsertError::Prepare))?;
     let values = params.into_iter().map(bind_value).collect::<Vec<_>>();
     let affected = statement.execute(params_from_iter(values.iter()))
-        .map_err(|_| SqliteInsertError::Execute)?;
+        .map_err(|error| map_error(error, SqliteInsertError::Execute))?;
     if affected != 1 {
         return Err(SqliteInsertError::AffectedRows.into());
     }
@@ -399,3 +422,40 @@ fn execute_insert(connection: &Connection, sql: String, params: Vec<SqlParam>) -
 
 mod transaction;
 pub use transaction::{SqliteTransaction, SqliteTransactionError, SqliteTransactionRepository};
+
+#[cfg(test)]
+mod explicit_insert_error_tests {
+    use super::*;
+    use rusqlite::ffi;
+
+    #[test]
+    fn explicit_insert_classification_preserves_stage_fallbacks() {
+        for preparing in [true, false] {
+            let fallback = || if preparing {
+                SqliteInsertError::Prepare
+            } else {
+                SqliteInsertError::Execute
+            };
+            for code in [ffi::SQLITE_BUSY, ffi::SQLITE_BUSY_SNAPSHOT] {
+                let error = rusqlite::Error::SqliteFailure(ffi::Error::new(code), None);
+                assert!(matches!(explicit_insert_error(error, fallback()), SqliteInsertError::Busy));
+            }
+            for code in [ffi::SQLITE_CONSTRAINT, ffi::SQLITE_CONSTRAINT_PRIMARYKEY] {
+                let error = rusqlite::Error::SqliteFailure(ffi::Error::new(code), None);
+                assert!(matches!(explicit_insert_error(error, fallback()), SqliteInsertError::ConstraintViolation));
+            }
+            for error in [
+                rusqlite::Error::SqliteFailure(ffi::Error::new(ffi::SQLITE_LOCKED), None),
+                rusqlite::Error::SqliteFailure(ffi::Error::new(ffi::SQLITE_IOERR), None),
+                rusqlite::Error::InvalidQuery,
+            ] {
+                let error = explicit_insert_error(error, fallback());
+                if preparing {
+                    assert!(matches!(error, SqliteInsertError::Prepare));
+                } else {
+                    assert!(matches!(error, SqliteInsertError::Execute));
+                }
+            }
+        }
+    }
+}
