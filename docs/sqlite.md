@@ -88,9 +88,11 @@ Scalar DELETE requires exactly one explicit non-identity key and non-NULL bound 
 
 Simple entity DELETE supports i32, String and UUID extraction through `FromRowNamed::sqlite_dictionary_key` and its key-kind hook. Optional keys are unsupported even when populated. Manual hooks must be coherent; the ORM cannot establish semantic truthfulness. Qualified types and supported aliases follow derive contracts; arbitrary String aliases are not guaranteed to compile. INSERT-only exclusion does not prevent entity DELETE; relevant UPDATE predicate exclusion does.
 
-Composite entity DELETE obtains all eligible explicit non-NULL key parts through `sqlite_update_values`, with exactly one matching bound value per key. Non-key entries do not enter the predicate; a key-only hook suffices. Supported non-NULL SqlParam variants may be used. Neither form invokes instance validation or the legacy entity DELETE SQL builder.
+Composite entity DELETE obtains all eligible explicit non-NULL key parts through `sqlite_update_values`, with exactly one matching bound value per key. Non-key entries returned by the hook are ignored when constructing the DELETE predicate, including duplicate non-key names and NULL non-key values; a key-only hook suffices. This does not mean non-key fields are never read or converted: the hook itself may read or convert them before returning its named values. Key values are matched by name using ASCII case-insensitive comparison and bound in metadata key order, regardless of hook entry order. Supported non-NULL SqlParam variants may be used. Neither form invokes instance validation or the legacy entity DELETE SQL builder.
 
 Entity DELETE rejects keyless metadata, identity keys and keys excluded by `ignore_in_update`. For a simple key, the declared key kind and extracted value must agree; an unsupported kind, absent extraction or inconsistent value is an error, not a successful missing-row deletion. For composite keys, all metadata key names must be unique under ASCII case-insensitive comparison and every key must occur exactly once in the named hook with a non-NULL value. Missing, duplicate or NULL key parts are errors before DELETE execution. Non-key hook values are not used to build the predicate. These preconditions do not imply validation of arbitrary side effects in manual hooks. Both forms propagate DELETE execution failures and direct affected-row errors; neither guarantees rollback of a completed write.
+
+For simple entity DELETE, supported derived key types are `i32`, `String` and `uuid::Uuid` (including supported spellings/aliases); `Option` keys are not supported. Manual extraction must return the corresponding `DictionaryKey::Int`, `String` or `Guid` with matching declared `DictionaryKeyKind`. Unsupported or incoherent extraction returns `SqliteDeleteError::MissingKeyValue`. For composite entity DELETE, the named hook may bind any non-NULL `SqlParam` variant; it is not limited to the three simple extraction types. Missing opt-in or composite hook returns `MappingNotEnabled`; invalid key metadata (including duplicate composite key names) returns `ExplicitKeyRequired`; missing, duplicate or NULL bound key parts return `MissingKeyValue`. These are variants of `SqliteDeleteError`, not new categories. See [implementation](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/infrastructure/generic_repository.rs#L92-L171).
 
 ## Lookup and generated keys
 
@@ -173,7 +175,7 @@ The validation paths are distinct:
 |---|---|
 | Direct `Validatable::validate()` | Returns the original `Result<(), Vec<String>>`; original messages remain available to the caller. |
 | Ordinary `GenericRepository::insert_async` / `update_async` | All three engines reject any validator Err, even an empty vector, before repository write execution. `EntityValidationError::Rejected` has fixed Display `Entity validation failed` and no original messages as source. |
-| SQLite `insert_returning_id_async` | Separate returning-id validation category `Validation`; not the ordinary typed rejection contract. Unsupported backend rejection is separate. |
+| SQLite `insert_returning_id_async` | Separate returning-id validation category `SqliteInsertError::Validation`; not the ordinary typed rejection contract. Unsupported backend rejection is separate. |
 | `SqliteTransactionRepository::insert_async` | Existing transaction-scoped validation behavior retains joined validator messages; earlier scoped operations may already have executed. Callback outcome and native transaction state govern rollback. |
 | SQLite DELETE | No instance validation. |
 
@@ -181,7 +183,166 @@ Ordinary validation does not rule out arbitrary validator side effects. Direct o
 
 ### Public error catalogue
 
-Handle errors according to the operation, not by matching arbitrary message text. The public error families cover connection lifecycle (`SqliteConnectionError`), checked query generation and execution, named/prefixed row mapping, dictionary collection (`DictionaryError`), ordinary INSERT (`SqliteInsertError`), UPDATE, DELETE, returning-id, trusted batch execution and transaction scope/cleanup. `EntityValidationError` is shared by ordinary repository INSERT/UPDATE across engines. These families are distinct; this is an operation-oriented catalogue, not an exhaustive list of enum variants.
+The following catalogue assigns **documentation IDs**, not runtime error codes, to every public RQuery-owned error variant in the reviewed source. Each ID has four decimal digits in TASS format: T = error type (classification below), A = functional area, SS = sequence 01–99 within that exact T/A pair. For example, 1101 reads 1 | 1 | 01. T is a documentary classification, not the Rust enum name or severity; A is a subsystem, never a database engine.
+
+| T | Error type | Classification rule |
+|---:|---|---|
+| 1 | Validation and preconditions | Rejected validator, invalid input, metadata, configuration or operation eligibility, including unsupported operations and reentry/nesting. |
+| 2 | Native operation and recovery failures | Native open/setup, prepare, execute, read, busy/constraint, begin, commit or rollback/cleanup failure. |
+| 3 | Worker failures | Blocking permit acquisition or task failure. |
+| 4 | Mapping and extraction failures | Row-mapping errors (including mapping metadata and read failures) and dictionary key extraction failure. |
+| 5 | State and result violations | Unusable handle, inactive transaction, unfinished batch, duplicate decoded key or unexpected affected-row/result count. |
+
+| A | Functional area | Scope |
+|---:|---|---|
+| 1 | Repository writes | Ordinary write validation, INSERT, returning-id, UPDATE and DELETE; shared INSERT errors retain this area in scoped INSERT. |
+| 2 | Query construction and execution | Single and dual query building/execution. |
+| 3 | Dictionary collection | Dictionary metadata, extraction and collection. |
+| 4 | Connection lifecycle and shared handle | Open/configuration and unusable shared handle, including SqliteBatchError::Unusable. |
+| 5 | Trusted batch execution | Batch transaction boundary and rollback. |
+| 6 | Row mapping | Named/prefixed row conversion and optional entity mapping. |
+| 7 | Transaction scope | Scoped reservation, begin/commit, worker and cleanup. |
+
+Classification is assigned to the public variant, not each call site. In particular, mapping opt-in failures are preconditions (T=1), native query read failures are T=2, and SqliteMappingError::ReadFailure is T=4. A variant propagated through another subsystem keeps its original ID. Digits not listed in either legend are unassigned; 0 is not allocated. SS=00 is invalid. Once accepted, retain IDs permanently even when tables are reordered, variants are retired or implementation details change. Keep retired IDs reserved in the catalogue history; never reuse or renumber them. Allocate the next never-used sequence above the historical maximum within the same T/A pair. If 99 is exhausted, require an explicit catalogue design decision; do not wrap or silently change classification. The earlier flat 1–73 proposal was not accepted and is superseded, not a runtime compatibility migration.
+
+These IDs are not enum discriminants, SQLite result or extended result codes, PostgreSQL SQLSTATE values, or SQL Server error numbers. No runtime lookup or API is introduced. Handle typed errors by Rust type and variant, not by matching Display text.
+
+The shared API families below do not imply that every variant is reachable on every engine. Dictionary execution is SQLite-only. Most repository terminals return `anyhow::Result`; typed errors can be inspected by downcasting when present. `connect_sqlite` returns `Result<DatabaseRef, SqliteConnectionError>` directly; `SqliteRow::get` and `get_prefixed` return typed mapping results. Native driver errors, arbitrary application errors and untyped messages remain outside this numbered catalogue.
+
+#### Shared validation
+
+| ID | Rust variant | Terminal / condition | Definition |
+|---:|---|---|---|
+| 1101 | `EntityValidationError::Rejected` | Ordinary repository INSERT/UPDATE on all three engines: validator returns Err, including an empty vector. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/infrastructure/generic_repository.rs#L15) |
+
+#### Query construction (shared API)
+
+| ID | Rust variant | Terminal / condition | Definition |
+|---:|---|---|---|
+| 1201 | `QueryBuildError::NegativeLimit` | Query::try_to_sql for any dialect; DualQuery::try_to_sql for SQLite; checked SQLite execution paths. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/query.rs#L74) |
+| 1202 | `QueryBuildError::UnsupportedJoin` | Checked SQLite query generation: RIGHT or FULL JOIN. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/query.rs#L74) |
+
+#### Dual queries (shared API)
+
+| ID | Rust variant | Terminal / condition | Definition |
+|---:|---|---|---|
+| 1203 | `DualQueryError::MissingJoin` | Checked SQLite dual query without explicit join. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/query.rs#L83) |
+| 1204 | `DualQueryError::OptionalRightRequiresLeftJoin` | Optional-right terminal without LEFT JOIN. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/query.rs#L83) |
+| 1205 | `DualQueryError::OptionalRightUnsupported` | Optional-right terminal with non-SQLite dialect. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/query.rs#L83) |
+| 1206 | `DualQueryError::BackendMismatch` | Dual execution with SQLite dialect/backend mismatch. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/query.rs#L83) |
+| 1207 | `DualQueryError::MissingDatabase` | Dual execution without database reference. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/query.rs#L83) |
+
+#### SQLite dictionary collection
+
+| ID | Rust variant | Terminal / condition | Definition |
+|---:|---|---|---|
+| 1301 | `DictionaryError::KeyCount` | Dictionary terminal requires exactly one metadata key. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/query.rs#L99) |
+| 1302 | `DictionaryError::KeyType` | Declared key kind differs from requested terminal. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/query.rs#L99) |
+| 4301 | `DictionaryError::KeyExtraction` | Mapped entity does not yield requested key variant. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/query.rs#L99) |
+| 5301 | `DictionaryError::DuplicateKey` | Repeated decoded dictionary key. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/query.rs#L99) |
+
+#### SQLite connection
+
+| ID | Rust variant | Terminal / condition | Definition |
+|---:|---|---|---|
+| 1401 | `SqliteConnectionError::EmptyPath` | Opening with empty path. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite.rs#L15) |
+| 2401 | `SqliteConnectionError::Open` | Native database open fails; retains rusqlite::Error. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite.rs#L15) |
+| 2402 | `SqliteConnectionError::Setup` | Busy timeout or foreign-key setup fails; retains rusqlite::Error. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite.rs#L15) |
+| 3401 | `SqliteConnectionError::WorkerUnavailable` | Opening cannot acquire blocking permit. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite.rs#L15) |
+| 3402 | `SqliteConnectionError::Worker` | Opening blocking task fails; retains JoinError. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite.rs#L15) |
+
+#### SQLite batch and shared handle
+
+| ID | Rust variant | Terminal / condition | Definition |
+|---:|---|---|---|
+| 5501 | `SqliteBatchError::UnfinishedTransaction` | Successful batch leaves transaction active; rollback succeeds. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite.rs#L29) |
+| 2501 | `SqliteBatchError::Rollback` | Batch rollback fails; native handle discarded; retains rusqlite::Error. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite.rs#L29) |
+| 5401 | `SqliteBatchError::Unusable` | Operation requires native handle but connection is closed or discarded; also used by query/write/transaction paths. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite.rs#L29) |
+
+#### SQLite query execution
+
+| ID | Rust variant | Terminal / condition | Definition |
+|---:|---|---|---|
+| 1208 | `SqliteQueryError::MappingNotEnabled` | SQLite entity mapping not enabled, including default mapping hooks. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite.rs#L40) |
+| 1209 | `SqliteQueryError::NotReadOnly` | Prepared SELECT statement is not read-only. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite.rs#L40) |
+| 2201 | `SqliteQueryError::Prepare` | Query preparation fails. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite.rs#L40) |
+| 2202 | `SqliteQueryError::Execute` | Starting bound query fails. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite.rs#L40) |
+| 2203 | `SqliteQueryError::Read` | Row iteration or native column read fails. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite.rs#L40) |
+| 3201 | `SqliteQueryError::WorkerUnavailable` | Query blocking permit unavailable. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite.rs#L40) |
+| 3202 | `SqliteQueryError::Worker` | Query blocking task fails. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite.rs#L40) |
+
+#### SQLite INSERT and returning-id
+
+| ID | Rust variant | Terminal / condition | Definition |
+|---:|---|---|---|
+| 1102 | `SqliteInsertError::MappingNotEnabled` | SQLite INSERT opt-in or named insert hook absent. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite.rs#L61) |
+| 1103 | `SqliteInsertError::ExplicitKeyRequired` | Explicit INSERT has no key or an identity key; ordinary and scoped INSERT. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite.rs#L61) |
+| 1104 | `SqliteInsertError::BackendUnsupported` | Returning-id called on non-SQLite backend, before validation. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite.rs#L61) |
+| 1105 | `SqliteInsertError::GeneratedKeyRequired` | Returning-id key metadata, hook identity/ROWID alias or physical table/key eligibility check fails. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite.rs#L61) |
+| 1106 | `SqliteInsertError::Validation` | Returning-id validator returns Err; not ordinary or scoped validation. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite.rs#L61) |
+| 1107 | `SqliteInsertError::MissingKeyValue` | Explicit INSERT lacks a non-NULL bound key part. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite.rs#L61) |
+| 1108 | `SqliteInsertError::DuplicateColumn` | Duplicate ASCII-case-insensitive hook column or explicit key metadata name. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite.rs#L61) |
+| 2101 | `SqliteInsertError::Prepare` | INSERT preparation fails; ordinary explicit INSERT first classifies BUSY/CONSTRAINT; scoped and returning-id use stage error. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite.rs#L61) |
+| 2102 | `SqliteInsertError::Execute` | INSERT execution fails; returning-id also covers row iteration and i64 extraction; ordinary explicit INSERT first classifies BUSY/CONSTRAINT. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite.rs#L61) |
+| 2103 | `SqliteInsertError::Busy` | Ordinary explicit INSERT prepare/execute native primary BUSY, including extended BUSY; not LOCKED. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite.rs#L61) |
+| 2104 | `SqliteInsertError::ConstraintViolation` | Ordinary explicit INSERT prepare/execute native primary CONSTRAINT, including extended codes. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite.rs#L61) |
+| 5101 | `SqliteInsertError::AffectedRows` | Explicit INSERT direct count differs from one; returning-id yields zero or multiple rows. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite.rs#L61) |
+| 3101 | `SqliteInsertError::WorkerUnavailable` | Ordinary explicit or returning-id INSERT blocking permit unavailable. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite.rs#L61) |
+| 3102 | `SqliteInsertError::Worker` | Ordinary explicit or returning-id INSERT blocking task fails. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite.rs#L61) |
+
+#### SQLite UPDATE
+
+| ID | Rust variant | Terminal / condition | Definition |
+|---:|---|---|---|
+| 1109 | `SqliteUpdateError::MappingNotEnabled` | SQLite UPDATE opt-in or named update hook absent. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite.rs#L95) |
+| 1110 | `SqliteUpdateError::ExplicitKeyRequired` | No key, identity key or key excluded by ignore_in_update. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite.rs#L95) |
+| 1111 | `SqliteUpdateError::MissingKeyValue` | Metadata key missing or NULL in hook. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite.rs#L95) |
+| 1112 | `SqliteUpdateError::DuplicateColumn` | Duplicate ASCII-case-insensitive metadata key or hook column name. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite.rs#L95) |
+| 1113 | `SqliteUpdateError::NoUpdateColumns` | No writable non-key SET column. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite.rs#L95) |
+| 2105 | `SqliteUpdateError::Prepare` | UPDATE preparation fails. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite.rs#L95) |
+| 2106 | `SqliteUpdateError::Execute` | UPDATE execution fails. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite.rs#L95) |
+| 5102 | `SqliteUpdateError::AffectedRows` | More than one direct row affected; not a rollback guarantee. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite.rs#L95) |
+| 3103 | `SqliteUpdateError::WorkerUnavailable` | UPDATE blocking permit unavailable. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite.rs#L95) |
+| 3104 | `SqliteUpdateError::Worker` | UPDATE blocking task fails. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite.rs#L95) |
+
+#### SQLite DELETE
+
+| ID | Rust variant | Terminal / condition | Definition |
+|---:|---|---|---|
+| 1114 | `SqliteDeleteError::MappingNotEnabled` | SQLite opt-in absent; composite entity DELETE also requires named update hook. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite.rs#L122) |
+| 1115 | `SqliteDeleteError::ExplicitKeyRequired` | Scalar/simple: not exactly one key or identity key; simple entity also rejects ignore_in_update. Composite entity: fewer than two keys, identity or ignore_in_update key, or duplicate ASCII-case-insensitive metadata key names. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite.rs#L122) |
+| 1116 | `SqliteDeleteError::MissingKeyValue` | Scalar NULL; simple entity absent/unsupported/mismatched kind or extraction; composite entity missing, duplicate or NULL named key value. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite.rs#L122) |
+| 2107 | `SqliteDeleteError::Prepare` | DELETE preparation fails. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite.rs#L122) |
+| 2108 | `SqliteDeleteError::Execute` | DELETE execution fails. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite.rs#L122) |
+| 5103 | `SqliteDeleteError::AffectedRows` | More than one direct row affected; not a rollback guarantee. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite.rs#L122) |
+| 3105 | `SqliteDeleteError::WorkerUnavailable` | DELETE blocking permit unavailable. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite.rs#L122) |
+| 3106 | `SqliteDeleteError::Worker` | DELETE blocking task fails. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite.rs#L122) |
+
+#### SQLite row mapping
+
+| ID | Rust variant | Terminal / condition | Definition |
+|---:|---|---|---|
+| 4601 | `SqliteMappingError::MissingColumn` | Requested named/prefixed column absent. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite_mapping.rs#L8) |
+| 4602 | `SqliteMappingError::UnexpectedNull` | Required non-optional value or matched entity key is NULL. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite_mapping.rs#L8) |
+| 4603 | `SqliteMappingError::TypeMismatch` | Unexpected SQLite storage class. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite_mapping.rs#L8) |
+| 4604 | `SqliteMappingError::InvalidValue` | Invalid representation or out-of-range value. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite_mapping.rs#L8) |
+| 4605 | `SqliteMappingError::MissingEntityKey` | Optional entity mapping lacks key metadata. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite_mapping.rs#L8) |
+| 4606 | `SqliteMappingError::PartialEntityKey` | Optional entity key is partially NULL. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite_mapping.rs#L8) |
+| 4607 | `SqliteMappingError::ReadFailure` | Native or owned row column read fails. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite_mapping.rs#L8) |
+
+#### SQLite transaction scope
+
+| ID | Rust variant | Terminal / condition | Definition |
+|---:|---|---|---|
+| 1701 | `SqliteTransactionError::Reentrant` | Ordinary operation reenters reserved connection from callback task. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite/transaction.rs#L22) |
+| 1702 | `SqliteTransactionError::Nested` | Transaction callback attempts another transaction in same task. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite/transaction.rs#L22) |
+| 5701 | `SqliteTransactionError::Inactive` | Reservation absent or native transaction no longer active. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite/transaction.rs#L22) |
+| 2701 | `SqliteTransactionError::Begin` | BEGIN IMMEDIATE fails; carries optional native ErrorCode. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite/transaction.rs#L22) |
+| 2702 | `SqliteTransactionError::Commit` | COMMIT fails; carries optional native ErrorCode. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite/transaction.rs#L22) |
+| 3701 | `SqliteTransactionError::Worker` | Scoped blocking permit acquisition or task fails. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite/transaction.rs#L22) |
+| 2703 | `SqliteTransactionError::Cleanup` | Rollback cleanup fails; connection discarded; optional native code and primary anyhow error as source. | [Source](https://github.com/LuigimonSoft/rquery-orm/blob/e1884147c5eaf5b8b1818f00fa66c384d844d68e/src/sqlite/transaction.rs#L22) |
+
+PostgreSQL and SQL Server have no separate RQuery-owned engine error enum in this source. Their connection and execution paths propagate driver, transport, TLS or other errors through `anyhow`. Single-query missing database/backend mismatch and scalar lookup metadata rejection are untyped errors, not `DualQueryError` or a new lookup enum. Server dictionary terminals are unimplemented (panic), not typed errors. Direct validation returns `Vec<String>` on rejection; scoped INSERT validation joins messages into an untyped error. Batch SQL failures may propagate native errors; callback errors may propagate unchanged after successful rollback. No universal redaction guarantee is implied. Test-only prototypes, private implementation details, dependency error types, macro compile diagnostics and pending migration APIs receive no IDs.
 
 Ordinary SQLite explicit-key INSERT distinguishes `SqliteInsertError::Busy` (native primary BUSY) and `SqliteInsertError::ConstraintViolation` (native primary CONSTRAINT, including extended constraint codes). These categories are redacted and do not retain the native error as source. LOCKED is not established as Busy by this contract. Do not generalize these categories to returning-id, UPDATE, DELETE or scoped INSERT. Transaction reentry, nesting, inactive scope and cleanup failures are separate from ordinary INSERT classification. Mapping failures are not missing rows; affected-row failures are not rollback guarantees.
 
