@@ -1,0 +1,52 @@
+name: H03 locked TLS source evidence
+on:
+  push:
+    branches: [experiment/tx001-h03-preflight]
+    paths:
+      - '.github/workflows/tx001-h03-source.yml'
+permissions:
+  contents: read
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Verify baseline and fetch locked sources
+        run: |
+          git diff --exit-code b64c754d54dd4635945a5672a086ad7070934a52 HEAD -- src Cargo.toml Cargo.lock experiments/tx001-h03
+          cargo fetch --locked --manifest-path experiments/tx001-h03/Cargo.toml
+      - name: Verify package checksums and preserve archives
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib, pathlib, os, shutil, tomllib, json
+          lock = pathlib.Path('experiments/tx001-h03/Cargo.lock')
+          packages = tomllib.loads(lock.read_text())['package']
+          names = {'tiberius','tokio-postgres','postgres-native-tls','native-tls','async-native-tls','tokio-native-tls','openssl','openssl-sys','openssl-probe','postgres-protocol'}
+          out = pathlib.Path('h03-source-evidence')
+          out.mkdir()
+          cache = pathlib.Path(os.environ.get('CARGO_HOME', str(pathlib.Path.home()/'.cargo')))/'registry/cache'
+          records = []
+          for p in packages:
+              if p['name'] not in names:
+                  continue
+              filename = p['name']+'-'+p['version']+'.crate'
+              matches = list(cache.glob('*/'+filename))
+              assert matches, filename
+              src = matches[0]
+              digest = hashlib.sha256(src.read_bytes()).hexdigest()
+              assert digest == p['checksum'], filename
+              shutil.copyfile(src, out/filename)
+              records.append({'name':p['name'],'version':p['version'],'sha256':digest,'file':filename})
+          assert {r['name'] for r in records} == names
+          (out/'manifest.json').write_text(json.dumps({'source_sha':os.environ['GITHUB_SHA'],'run_id':os.environ['GITHUB_RUN_ID'],'lock_sha256':hashlib.sha256(lock.read_bytes()).hexdigest(),'packages':records},indent=2)+'\n')
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: h03-locked-tls-sources
+          path: h03-source-evidence/
+          if-no-files-found: error

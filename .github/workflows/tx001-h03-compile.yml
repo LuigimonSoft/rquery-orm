@@ -2,6 +2,9 @@ name: H03 preparation compile only
 on:
   push:
     branches: [experiment/tx001-h03-preflight]
+    paths-ignore:
+      - '.github/workflows/tx001-h03-source.yml'
+      - '.github/workflows/tx001-h03-compile.yml'
 permissions:
   contents: read
 jobs:
