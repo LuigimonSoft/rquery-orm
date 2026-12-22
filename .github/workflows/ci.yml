@@ -1,49 +1,51 @@
-name: TX-001 isolated compilation
+name: TX-001 B02 source evidence
 on:
   push:
     branches:
-      - experiment/tx001-v2-compile-only
+      - experiment/tx001-b02-source-evidence
 permissions:
   contents: read
 jobs:
-  compile:
-    if: github.ref == 'refs/heads/experiment/tx001-v2-compile-only'
+  evidence:
+    if: github.ref == 'refs/heads/experiment/tx001-b02-source-evidence'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
           persist-credentials: false
-      - name: Verify exact base and original patch
-        shell: bash
+          fetch-depth: 2
+      - name: Verify provenance and guard
         run: |
           set -euo pipefail
-          BASE=cfdd7a467c3544d5389024df27367aa1274eb824
-          PATCH="$RUNNER_TEMP/TX001-private-bridge-v2.patch"
-          test "$(git rev-parse HEAD^)" = "$BASE"
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          git show HEAD:docs/design/tx-001/TX001-private-bridge-v2.patch > "$PATCH"
-          echo "f202cb9ab44849e45b275bfdff5253b83370e1f1ca4dd21f28da1648f0f41ac7  $PATCH" | sha256sum --check
-          git worktree add --detach "$RUNNER_TEMP/tx001-crate" "$BASE"
-          cd "$RUNNER_TEMP/tx001-crate"
-          git apply --check "$PATCH"
-          git apply "$PATCH"
-          git add -N src/infrastructure/tx001_bridge.rs src/infrastructure/tx001_oracle.rs
-          git diff --check
-          git diff --numstat
-          test "$(git diff --name-only | sort)" = "$(printf '%s\n' src/infrastructure/generic_repository.rs src/infrastructure/tx001_bridge.rs src/infrastructure/tx001_oracle.rs)"
-          for file in src/infrastructure/generic_repository.rs src/infrastructure/tx001_bridge.rs src/infrastructure/tx001_oracle.rs; do
-            git show "$GITHUB_SHA:$file" | cmp - "$file"
-          done
+          test "$(git rev-parse HEAD^)" = "97b696191a50e4636fe324589e11887824f2a5a7"
+          test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/ci.yml"
           grep -Fx 'const TLS_AND_METADATA_REVIEWED:bool=false;' src/infrastructure/tx001_bridge.rs
-          test "$(grep -c '#\[ignore' src/infrastructure/tx001_bridge.rs)" -eq 4
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Compile only
+      - name: Fetch locked dependencies without building
+        run: cargo fetch --locked
+      - name: Verify packages and report public source inventory
         shell: bash
         run: |
-          set -euo pipefail
-          cd "$RUNNER_TEMP/tx001-crate"
-          rustc --version --verbose
-          cargo --version --verbose
-          cargo test --locked --lib --no-run
+          python3 - <<'PY'
+          import hashlib, pathlib, tomllib, tarfile
+          lock = tomllib.loads(pathlib.Path("Cargo.lock").read_text())
+          names = {"tiberius", "tokio-postgres", "postgres-native-tls", "native-tls", "async-native-tls", "tokio-native-tls"}
+          cache = pathlib.Path.home() / ".cargo" / "registry" / "cache"
+          found = set()
+          for p in lock["package"]:
+              if p["name"] not in names:
+                  continue
+              found.add(p["name"])
+              stem = p["name"] + "-" + p["version"]
+              paths = list(cache.glob("*/" + stem + ".crate"))
+              assert paths, stem
+              for path in paths:
+                  assert hashlib.sha256(path.read_bytes()).hexdigest() == p["checksum"], stem
+              print("VERIFIED", stem, p["checksum"])
+              with tarfile.open(paths[0], "r:gz") as archive:
+                  for member in archive.getmembers():
+                      if member.isfile() and "/src/" in member.name and member.name.endswith(".rs"):
+                          print(member.name)
+          assert found == names, found
+          PY
+          git diff --exit-code -- Cargo.lock Cargo.toml
