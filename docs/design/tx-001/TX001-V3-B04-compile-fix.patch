@@ -1,7 +1,10 @@
 diff --git a/src/infrastructure/generic_repository.rs b/src/infrastructure/generic_repository.rs
 --- a/src/infrastructure/generic_repository.rs
 +++ b/src/infrastructure/generic_repository.rs
-@@ -424,4 +424,5 @@
+@@ -421,10 +421,11 @@
+                 boxed.iter().map(|b| &**b as &dyn tiberius::ToSql).collect();
+             #[cfg(test)]
+             tx001_bridge::driver_boundary(None);
              let res = guard.execute(sql, &refs[..]).await?;
 +            let total = res.total();
              #[cfg(test)]
@@ -9,3 +12,6 @@ diff --git a/src/infrastructure/generic_repository.rs b/src/infrastructure/gener
 -            Ok(res.total())
 +            tx001_bridge::driver_boundary(Some(total));
 +            Ok(total)
+         }
+         DatabaseRef::Postgres(pg) => {
+             let mut boxed: Vec<Box<dyn tokio_postgres::types::ToSql + Send + Sync>> = Vec::new();

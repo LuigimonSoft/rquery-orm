@@ -20,8 +20,9 @@ jobs:
         run: |
           set -euo pipefail
           BASE=97b696191a50e4636fe324589e11887824f2a5a7
-          test "$(git rev-parse HEAD^)" = "9cccef5183bc9e52b5bab06574a96b9648dd0f97"
-          test "$(git rev-parse HEAD^^)" = "$BASE"
+          test "$(git rev-parse HEAD^)" = "df47c7614537a7cb5d084c7989ea4bfb640eacbd"
+          test "$(git rev-parse HEAD^^)" = "9cccef5183bc9e52b5bab06574a96b9648dd0f97"
+          test "$(git rev-parse HEAD^^^)" = "$BASE"
           test "$GITHUB_SHA" = "$(git rev-parse HEAD)"
           grep -Fx 'const TLS_AND_METADATA_REVIEWED:bool=false;' src/infrastructure/tx001_bridge.rs
           test "$(grep -c '#\[ignore' src/infrastructure/tx001_bridge.rs)" -eq 4
