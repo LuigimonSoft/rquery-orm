@@ -20,7 +20,8 @@ jobs:
         run: |
           set -euo pipefail
           BASE=97b696191a50e4636fe324589e11887824f2a5a7
-          test "$(git rev-parse HEAD^)" = "$BASE"
+          test "$(git rev-parse HEAD^)" = "9cccef5183bc9e52b5bab06574a96b9648dd0f97"
+          test "$(git rev-parse HEAD^^)" = "$BASE"
           test "$GITHUB_SHA" = "$(git rev-parse HEAD)"
           grep -Fx 'const TLS_AND_METADATA_REVIEWED:bool=false;' src/infrastructure/tx001_bridge.rs
           test "$(grep -c '#\[ignore' src/infrastructure/tx001_bridge.rs)" -eq 4
@@ -35,9 +36,11 @@ jobs:
           echo 'c9b64082b6eda5185a420d7b99c965bd2114b131f52299326581fb4ebab810cc  '$DIR/TX001-V3-B05-B06.patch | sha256sum --check
           echo '40e2b6251583a1cc0ba306b6dd6318df8fbce0b56ed7c8ea6e340c864278926e  '$DIR/TX001-V3-B04.patch | sha256sum --check
           echo '242840b3e5af912cdbc4cff201b18207a4f7e5dba0f7307cc3a341fe7dcd531b  '$DIR/TX001-V3-local-closure.patch | sha256sum --check
+          git show 9cccef5183bc9e52b5bab06574a96b9648dd0f97:docs/design/tx-001/TX001-V3-partial.patch | cmp - "$DIR/TX001-V3-partial.patch"
+          sha256sum "$DIR/TX001-V3-B04-compile-fix.patch"
           git worktree add --detach "$RUNNER_TEMP/tx001-v3-check" "$BASE"
           cd "$RUNNER_TEMP/tx001-v3-check"
-          for p in TX001-V3-partial.patch TX001-V3-B05-B06.patch TX001-V3-B04.patch TX001-V3-local-closure.patch; do
+          for p in TX001-V3-partial.patch TX001-V3-B05-B06.patch TX001-V3-B04.patch TX001-V3-local-closure.patch TX001-V3-B04-compile-fix.patch; do
             git apply --check "$GITHUB_WORKSPACE/$DIR/$p"
             git apply "$GITHUB_WORKSPACE/$DIR/$p"
           done

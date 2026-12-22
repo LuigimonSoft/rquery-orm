@@ -422,9 +422,10 @@ async fn execute(db: &Arc<DatabaseRef>, sql: &str, params: &[SqlParam]) -> Resul
             #[cfg(test)]
             tx001_bridge::driver_boundary(None);
             let res = guard.execute(sql, &refs[..]).await?;
+            let total = res.total();
             #[cfg(test)]
-            tx001_bridge::driver_boundary(Some(res.total()));
-            Ok(res.total())
+            tx001_bridge::driver_boundary(Some(total));
+            Ok(total)
         }
         DatabaseRef::Postgres(pg) => {
             let mut boxed: Vec<Box<dyn tokio_postgres::types::ToSql + Send + Sync>> = Vec::new();

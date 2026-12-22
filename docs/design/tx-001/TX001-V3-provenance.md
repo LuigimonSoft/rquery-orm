@@ -15,3 +15,9 @@
 - `TLS_AND_METADATA_REVIEWED=false` is retained and enforced in CI.
 - No public API, dependency, release, existing PR, or master-branch change is authorized by this evidence.
 - CT-G01 must independently review the original and cumulative evidence. Compilation alone is not functional GREEN.
+
+## Compile-only correction
+
+- Run 51144903432 failed with E0382: Tiberius 0.12.3 ExecuteResult::total consumes self.
+- Preserve original patches; replay a separate correction that computes total once and passes it to the existing test boundary and return value.
+- Exact preceding candidate: 9cccef5183bc9e52b5bab06574a96b9648dd0f97. No functional execution or gate changes.

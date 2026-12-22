@@ -1,0 +1,11 @@
+diff --git a/src/infrastructure/generic_repository.rs b/src/infrastructure/generic_repository.rs
+--- a/src/infrastructure/generic_repository.rs
++++ b/src/infrastructure/generic_repository.rs
+@@ -424,4 +424,5 @@
+             let res = guard.execute(sql, &refs[..]).await?;
++            let total = res.total();
+             #[cfg(test)]
+-            tx001_bridge::driver_boundary(Some(res.total()));
+-            Ok(res.total())
++            tx001_bridge::driver_boundary(Some(total));
++            Ok(total)
