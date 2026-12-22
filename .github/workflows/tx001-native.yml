@@ -1,0 +1,106 @@
+name: TX-001 isolated native controls
+on:
+  push:
+    branches: ['tmp/tx001-native-cd539b4']
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  postgresql:
+    name: PostgreSQL native controls
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: 'DisposablePg!2026'
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 4s
+          --health-retries 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 'cd539b4102d8608be66a74072bcf68b2f3bf941a'
+          persist-credentials: false
+      - name: Run the pinned PostgreSQL fixture
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 'cd539b4102d8608be66a74072bcf68b2f3bf941a'
+          database=rquery_tx001_pgctrl01
+          password="Pg!$(openssl rand -hex 18)"
+          echo "::add-mask::$password"
+          docker exec -i "$PG_CONTAINER" psql -U postgres -v ON_ERROR_STOP=1 \
+            -v "pw=$password" -v "db=$database" <<'SQL'
+          CREATE ROLE tx001_probe LOGIN PASSWORD :'pw';
+          CREATE DATABASE :"db" OWNER tx001_probe;
+          SQL
+          python3 -m venv "$RUNNER_TEMP/tx001-python"
+          "$RUNNER_TEMP/tx001-python/bin/python" -m pip install 'psycopg[binary]==3.3.10'
+          # Loopback-only service with ephemeral credentials; TLS is not under test.
+          TX001_CONFIRM_DISPOSABLE=yes TX001_DATABASE="$database" \
+            TX001_DSN="host=127.0.0.1 port=5432 dbname=$database user=tx001_probe password=$password sslmode=disable" \
+            "$RUNNER_TEMP/tx001-python/bin/python" docs/design/tx-001/native_controls.py postgresql
+  sqlserver:
+    name: SQL Server native controls
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          MSSQL_SA_PASSWORD: 'DisposableSql!2026'
+          ACCEPT_EULA: 'Y'
+          MSSQL_PID: Developer
+        ports:
+          - 127.0.0.1:1433:1433
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 'cd539b4102d8608be66a74072bcf68b2f3bf941a'
+          persist-credentials: false
+      - name: Install Microsoft ODBC driver if missing
+        run: |
+          set -euo pipefail
+          if ! command -v odbcinst >/dev/null || ! odbcinst -q -d -n 'ODBC Driver 18 for SQL Server' >/dev/null 2>&1; then
+            curl --fail --silent --show-error --location \
+              https://packages.microsoft.com/config/ubuntu/24.04/packages-microsoft-prod.deb \
+              --output "$RUNNER_TEMP/packages-microsoft-prod.deb"
+            sudo dpkg -i "$RUNNER_TEMP/packages-microsoft-prod.deb"
+            sudo apt-get update
+            sudo ACCEPT_EULA=Y apt-get install -y msodbcsql18 unixodbc
+          fi
+      - name: Run the pinned SQL Server fixture
+        env:
+          SQL_CONTAINER: ${{ job.services.sqlserver.id }}
+          SQL_BOOTSTRAP_PASSWORD: 'DisposableSql!2026'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 'cd539b4102d8608be66a74072bcf68b2f3bf941a'
+          sqlcmd=(docker exec -e "SQLCMDPASSWORD=$SQL_BOOTSTRAP_PASSWORD" "$SQL_CONTAINER" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -l 4)
+          ready=false
+          for _ in {1..30}; do
+            if "${sqlcmd[@]}" -Q "SET NOCOUNT ON; SELECT 1;" >/dev/null 2>&1; then ready=true; break; fi
+            sleep 4
+          done
+          if [[ "$ready" != true ]]; then echo 'Disposable SQL Server did not become ready.'; exit 1; fi
+          database=rquery_tx001_msctrl01
+          password="Ms!$(openssl rand -hex 18)"
+          echo "::add-mask::$password"
+          "${sqlcmd[@]}" -Q "CREATE DATABASE [$database];"
+          "${sqlcmd[@]}" -Q "CREATE LOGIN tx001_probe WITH PASSWORD = '$password', DEFAULT_DATABASE = [$database];"
+          "${sqlcmd[@]}" -d "$database" -Q 'CREATE USER tx001_probe FOR LOGIN tx001_probe WITH DEFAULT_SCHEMA = dbo; GRANT CREATE TABLE TO tx001_probe; GRANT ALTER, SELECT, INSERT ON SCHEMA::dbo TO tx001_probe;'
+          python3 -m venv "$RUNNER_TEMP/tx001-python"
+          "$RUNNER_TEMP/tx001-python/bin/python" -m pip install 'pyodbc==5.3.0'
+          # ODBC encryption remains on; the ephemeral, loopback-only service uses its self-signed certificate.
+          TX001_CONFIRM_DISPOSABLE=yes TX001_DATABASE="$database" \
+            TX001_DSN="DRIVER={ODBC Driver 18 for SQL Server};SERVER=127.0.0.1,1433;DATABASE=$database;UID=tx001_probe;PWD=$password;Encrypt=yes;TrustServerCertificate=yes;" \
+            "$RUNNER_TEMP/tx001-python/bin/python" docs/design/tx-001/native_controls.py sqlserver
