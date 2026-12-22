@@ -1,0 +1,31 @@
+name: H03 preparation compile only
+on:
+  push:
+    branches: [experiment/tx001-h03-preflight]
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Verify unchanged V3 and lock
+        run: |
+          git diff --exit-code fb6aa4067026213888075db2cd81d88f8be1c88e HEAD -- src Cargo.toml Cargo.lock
+          cmp Cargo.lock experiments/tx001-h03/Cargo.lock
+          grep -F 'const TLS_AND_METADATA_REVIEWED:bool=false;' src/infrastructure/tx001_bridge.rs
+      - name: Compile standalone H03 only
+        working-directory: experiments/tx001-h03
+        run: |
+          rustc --version
+          cargo --version
+          cargo tree --locked -e features > "$RUNNER_TEMP/h03-features.txt"
+          cargo check --locked --bin tx001-h03
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: h03-compile-features
+          path: ${{ runner.temp }}/h03-features.txt
