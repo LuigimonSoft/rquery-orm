@@ -1,0 +1,72 @@
+name: TX-001 V3 isolated compilation
+on:
+  push:
+    branches:
+      - experiment/tx001-v3-consolidated-source
+permissions:
+  contents: read
+jobs:
+  compile:
+    if: github.ref == 'refs/heads/experiment/tx001-v3-consolidated-source'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact V2 base and unchanged execution gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE=97b696191a50e4636fe324589e11887824f2a5a7
+          test "$(git rev-parse HEAD^)" = "$BASE"
+          test "$GITHUB_SHA" = "$(git rev-parse HEAD)"
+          grep -Fx 'const TLS_AND_METADATA_REVIEWED:bool=false;' src/infrastructure/tx001_bridge.rs
+          test "$(grep -c '#\[ignore' src/infrastructure/tx001_bridge.rs)" -eq 4
+          git diff --check "$BASE" HEAD -- src/infrastructure
+      - name: Verify original patch SHA-256 and replay exact order
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE=97b696191a50e4636fe324589e11887824f2a5a7
+          DIR=docs/design/tx-001
+          echo 'f5295ddd03ae14317524f6f0d439173755d10766c8aa556491d75c41fa2df709  '$DIR/TX001-V3-partial.patch | sha256sum --check
+          echo 'c9b64082b6eda5185a420d7b99c965bd2114b131f52299326581fb4ebab810cc  '$DIR/TX001-V3-B05-B06.patch | sha256sum --check
+          echo '40e2b6251583a1cc0ba306b6dd6318df8fbce0b56ed7c8ea6e340c864278926e  '$DIR/TX001-V3-B04.patch | sha256sum --check
+          echo '242840b3e5af912cdbc4cff201b18207a4f7e5dba0f7307cc3a341fe7dcd531b  '$DIR/TX001-V3-local-closure.patch | sha256sum --check
+          git worktree add --detach "$RUNNER_TEMP/tx001-v3-check" "$BASE"
+          cd "$RUNNER_TEMP/tx001-v3-check"
+          for p in TX001-V3-partial.patch TX001-V3-B05-B06.patch TX001-V3-B04.patch TX001-V3-local-closure.patch; do
+            git apply --check "$GITHUB_WORKSPACE/$DIR/$p"
+            git apply "$GITHUB_WORKSPACE/$DIR/$p"
+          done
+          for p in src/infrastructure/generic_repository.rs src/infrastructure/tx001_bridge.rs src/infrastructure/tx001_oracle.rs; do
+            git show "$GITHUB_SHA:$p" | cmp - "$p"
+          done
+          git diff --check
+      - name: Create cumulative patch evidence for independent CT-G01 review
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE=97b696191a50e4636fe324589e11887824f2a5a7
+          git diff "$BASE" HEAD -- src/infrastructure/generic_repository.rs src/infrastructure/tx001_bridge.rs src/infrastructure/tx001_oracle.rs > "$RUNNER_TEMP/TX001-V3-cumulative.patch"
+          test -s "$RUNNER_TEMP/TX001-V3-cumulative.patch"
+          sha256sum "$RUNNER_TEMP/TX001-V3-cumulative.patch"
+          git diff --stat "$BASE" HEAD -- src/infrastructure
+          echo '### TX-001 V3 cumulative patch SHA-256' >> "$GITHUB_STEP_SUMMARY"
+          sha256sum "$RUNNER_TEMP/TX001-V3-cumulative.patch" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tx001-v3-cumulative-for-ct-g01
+          path: ${{ runner.temp }}/TX001-V3-cumulative.patch
+          if-no-files-found: error
+          retention-days: 30
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Compile library only (never execute tests)
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustc --version --verbose
+          cargo --version --verbose
+          cargo test --locked --lib --no-run

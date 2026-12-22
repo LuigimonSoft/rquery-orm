@@ -24,7 +24,7 @@ pub type Fut<'a,T> = Pin<Box<dyn Future<Output=T> + Send + 'a>>;
     pub record_id:String, pub seq:u64, pub rows:Vec<Row>, pub evidence_ref:String,
 }
 #[derive(Clone,Debug,PartialEq,Eq)] pub enum Stage {
-    BeginDispatch, BeginAck, CallbackStart, Admit, Dispatch, InsertAck(u64),
+    BeginDispatch, BeginAck, CallbackStart, Admit, ExecutorCall, Dispatch, DriverCall, DriverAck(u64), InsertAck(u64),
     ReadAck(String), CallbackOk, CallbackErr(CallbackError), CommitHandoff, CommitAck,
     RollbackHandoff, RollbackAck,
 }
@@ -95,8 +95,8 @@ pub fn verify(e:&Evidence)->Result<(),Failure>{
     if e.baseline.record_id==e.before.record_id || e.baseline.record_id==e.after.record_id || e.before.record_id==e.after.record_id || e.baseline.seq>=begin || e.preflight.iter().any(|p|p.seq>=e.baseline.seq){return Err(Failure::Events);}
     let mut expected=baseline(); if e.context.case==Case::Commit{expected.extend(inserts(e.context.case));}
     if e.baseline.rows!=baseline()||e.before.rows!=baseline()||e.after.rows!=expected{return Err(Failure::Rows);}
-    let mut stages=vec![("begin",Stage::BeginDispatch),("begin",Stage::BeginAck),("callback",Stage::CallbackStart),("insert-1",Stage::Admit),("insert-1",Stage::Dispatch),("insert-1",Stage::InsertAck(1))];
-    if e.context.case==Case::Commit{stages.extend([("insert-2",Stage::Admit),("insert-2",Stage::Dispatch),("insert-2",Stage::InsertAck(1))]);}
+    let mut stages=vec![("begin",Stage::BeginDispatch),("begin",Stage::BeginAck),("callback",Stage::CallbackStart),("insert-1",Stage::Admit),("insert-1",Stage::DriverCall),("insert-1",Stage::DriverAck(1)),("insert-1",Stage::InsertAck(1))];
+    if e.context.case==Case::Commit{stages.extend([("insert-2",Stage::Admit),("insert-2",Stage::DriverCall),("insert-2",Stage::DriverAck(1)),("insert-2",Stage::InsertAck(1))]);}
     stages.push(("before",Stage::ReadAck(e.before.record_id.clone())));
     match e.context.case {Case::Commit=>{if e.terminal!=Terminal::Committed{return Err(Failure::Terminal);} stages.extend([("callback",Stage::CallbackOk),("commit",Stage::CommitHandoff),("commit",Stage::CommitAck)]);},Case::RollbackCallback=>{if e.terminal!=Terminal::RolledBackCallback(CallbackError::Deliberate){return Err(Failure::Terminal);} stages.extend([("callback",Stage::CallbackErr(CallbackError::Deliberate)),("rollback",Stage::RollbackHandoff),("rollback",Stage::RollbackAck)]);}}
     stages.push(("after",Stage::ReadAck(e.after.record_id.clone())));

@@ -1,0 +1,111 @@
+diff --git a/src/infrastructure/tx001_bridge.rs b/src/infrastructure/tx001_bridge.rs
+index e5d2dc1..857e346 100644
+--- a/src/infrastructure/tx001_bridge.rs
++++ b/src/infrastructure/tx001_bridge.rs
+@@ -89,12 +89,13 @@ async fn command(db:&Arc<DatabaseRef>, sql:&str, failure:Failure)->Result<u64,Fa
+     timeout(LIMIT,execute(db,sql,&[])).await.map_err(|_|failure)?.map_err(|_|failure)
+ }
+ // Existing mapping AND actual existing private executor/binding. No binding copy.
+-async fn insert(db:&Arc<DatabaseRef>, engine:Engine, id:i32,label:&str)->Result<u64,Failure>{
++async fn insert(db:&Arc<DatabaseRef>, engine:Engine, id:i32,label:&str, boundary:impl FnOnce())->Result<u64,Failure>{
+     let p=Probe{id,label:label.into()};
+     p.validate().map_err(|_|Failure::Validation)?;
+     let (style,expected)=match engine { Engine::Pg=>(PlaceholderStyle::Dollar,"INSERT INTO rquery_tx_probe (id, label) VALUES ($1, $2)"),Engine::Ms=>(PlaceholderStyle::AtP,"INSERT INTO rquery_tx_probe (id, label) VALUES (@P1, @P2)") };
+     let (sql,params,identity)=p.build_insert(style);
+     if identity || sql!=expected || params!=vec![SqlParam::I32(id),SqlParam::Text(label.into())] {return Err(Failure::Mapping);}
++    boundary();
+     let n=timeout(LIMIT,execute(db,&sql,&params)).await.map_err(|_|Failure::Uncertain)?.map_err(|_|Failure::Insert)?;
+     if n!=1{return Err(Failure::Count);} Ok(n)
+ }
+@@ -119,9 +120,29 @@ impl Trace {
+ }
+ #[derive(Debug)]
+ struct ReportError { primary:Failure, cleanup:Cleanup, callback:Option<CallbackError> }
+-#[derive(Debug)]
++#[derive(Clone, Copy, Debug)]
+ enum Cleanup { NotStarted, Unconfirmed, RollbackAck, CommitAck }
+ fn err(primary:Failure,cleanup:Cleanup)->ReportError {ReportError{primary,cleanup,callback:None}}
++// Only fixed classifications and synthetic correlation identifiers are emitted.
++fn run_id() -> String {
++    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++    format!("{}-{:?}-{}", std::process::id(), std::time::SystemTime::now(),
++        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
++}
++fn report(result: Result<Evidence, ReportError>) {
++    match result {
++        Ok(e) => {
++            eprintln!("run={} terminal={:?} local={:?} remote=unconfirmed events={}",
++                e.context.run_case, e.terminal, e.local_closed, e.events.len());
++            for event in &e.events {
++                eprintln!("run={} seq={} op={} stage={:?}", e.context.run_case,
++                    event.seq, event.operation, event.stage);
++            }
++        }
++        Err(e) => panic!("TX001 primary={:?} finalization={:?} callback={:?} local=unconfirmed remote=unconfirmed",
++            e.primary, e.cleanup, e.callback),
++    }
++}
+ fn session(i:&Identity)->Session {Session{id:i.id.to_string(),lifetime:i.lifetime.clone()}}
+ // A successful strict handshake is not an independent audit of driver TLS semantics.
+ // Fail closed until CT-G01 verifies the pinned drivers and ordinary-role metadata.
+@@ -142,13 +163,13 @@ async fn run_owned(t:Target,case:Case)->Result<Evidence,ReportError>{
+     let setup=acquire(&t).await.map_err(early)?; let writer=acquire(&t).await.map_err(early)?; let observer=acquire(&t).await.map_err(early)?;
+     let ia=preflight(&setup,&t).await.map_err(early)?; let ib=preflight(&writer,&t).await.map_err(early)?; let ic=preflight(&observer,&t).await.map_err(early)?; let a=session(&ia); let b=session(&ib); let c=session(&ic);
+     if a.id==b.id || a.id==c.id || b.id==c.id || a.lifetime.is_empty() || b.lifetime.is_empty() || c.lifetime.is_empty(){return Err(early(Failure::Preflight));}
+-    let context=Context{run_case:format!("{:?}-{:?}",engine,case),engine:match engine{Engine::Pg=>oracle::Engine::PostgreSql,Engine::Ms=>oracle::Engine::SqlServer},case:match case{Case::Commit=>oracle::Case::Commit,Case::RollbackCallback=>oracle::Case::RollbackCallback}};
++    let context=Context{run_case:format!("{:?}-{:?}-{}",engine,case,run_id()),engine:match engine{Engine::Pg=>oracle::Engine::PostgreSql,Engine::Ms=>oracle::Engine::SqlServer},case:match case{Case::Commit=>oracle::Case::Commit,Case::RollbackCallback=>oracle::Case::RollbackCallback}};
+     let mut trace=Trace{context:context.clone(),seq:0,events:vec![]};
+     let mut preflights=vec![];
+     for (sess, observed) in [(&a,&ia),(&b,&ib),(&c,&ic)] {let seq=trace.next(); preflights.push(Preflight{context:context.clone(),session:sess.clone(),seq,expected_database:t.database.clone(),observed_database:observed.database.clone(),trust_chain_verified:true,server_name_verified:true,encrypted:observed.encrypted,isolation:Isolation::ReadCommitted,rcsi:observed.rcsi,evidence_ref:format!("local-preflight-{seq}")});}
+     // CREATE without IF NOT EXISTS: a prior fixture rejects reuse; never drop/reset.
+     command(&setup,"CREATE TABLE rquery_tx_probe (id INTEGER NOT NULL PRIMARY KEY, label VARCHAR(64) NOT NULL)",Failure::Fixture).await.map_err(early)?;
+-    insert(&setup,engine,1,"baseline").await.map_err(early)?;
++    insert(&setup,engine,1,"baseline",||{}).await.map_err(early)?;
+     let repo=GenericRepository::<Probe>::new(Arc::try_unwrap(observer).map_err(|_|early(Failure::Owner))?);
+     let baseline=trace.read(&c,ReadPhase::Baseline,rows(&repo).await.map_err(early)?);
+     if baseline.rows!=oracle::baseline(){return Err(early(Failure::Observation));}
+@@ -158,8 +179,8 @@ async fn run_owned(t:Target,case:Case)->Result<Evidence,ReportError>{
+     let mut captured=None;
+     let outcome=async {
+         for (i,Row(id,label)) in oracle::inserts(context.case).into_iter().enumerate(){
+-            let op=format!("insert-{}",i+1);trace.event(&b,&op,Stage::Admit);trace.event(&b,&op,Stage::Dispatch);
+-            let n=insert(&writer,engine,id,&label).await.map_err(CallbackError::Scoped)?;
++            let op=format!("insert-{}",i+1);trace.event(&b,&op,Stage::Admit);
++            let n=insert(&writer,engine,id,&label,||trace.event(&b,&op,Stage::ExecutorCall)).await.map_err(CallbackError::Scoped)?;
+             trace.event(&b,&op,Stage::InsertAck(n));
+         }
+         let before=trace.read(&c,ReadPhase::Before,rows(&repo).await.map_err(CallbackError::Scoped)?);
+@@ -178,15 +199,15 @@ async fn run_owned(t:Target,case:Case)->Result<Evidence,ReportError>{
+     let done=||if case==Case::Commit{Cleanup::CommitAck}else{Cleanup::RollbackAck};
+     let before=captured.ok_or_else(||err(Failure::Observation,done()))?;
+     let after=trace.read(&c,ReadPhase::After,rows(&repo).await.map_err(|f|err(f,done()))?);
+-    let evidence=Evidence{context,setup:a,writer:b,observer:c,preflight:preflights,baseline,before,after,events:trace.events,terminal,local_closed:true,remote:Remote::Unconfirmed};
++    let evidence=Evidence{context,setup:a,writer:b,observer:c,preflight:preflights,baseline,before,after,events:trace.events,terminal,local_closed:false,remote:Remote::Unconfirmed};
+     oracle::verify(&evidence).map_err(|_|err(Failure::Oracle,done()))?;
+     Ok(evidence)
+ }
+ #[tokio::test] #[ignore = "isolated candidate; owner execution gate required"]
+-async fn tx001_pg_commit(){assert!(run(Engine::Pg,Case::Commit).await.is_ok());}
++async fn tx001_pg_commit(){report(run(Engine::Pg,Case::Commit).await);}
+ #[tokio::test] #[ignore = "isolated candidate; owner execution gate required"]
+-async fn tx001_pg_rollback_callback(){assert!(run(Engine::Pg,Case::RollbackCallback).await.is_ok());}
++async fn tx001_pg_rollback_callback(){report(run(Engine::Pg,Case::RollbackCallback).await);}
+ #[tokio::test] #[ignore = "isolated candidate; owner execution gate required"]
+-async fn tx001_ms_commit(){assert!(run(Engine::Ms,Case::Commit).await.is_ok());}
++async fn tx001_ms_commit(){report(run(Engine::Ms,Case::Commit).await);}
+ #[tokio::test] #[ignore = "isolated candidate; owner execution gate required"]
+-async fn tx001_ms_rollback_callback(){assert!(run(Engine::Ms,Case::RollbackCallback).await.is_ok());}
++async fn tx001_ms_rollback_callback(){report(run(Engine::Ms,Case::RollbackCallback).await);}
+diff --git a/src/infrastructure/tx001_oracle.rs b/src/infrastructure/tx001_oracle.rs
+index c12cb2a..2e93ef7 100644
+--- a/src/infrastructure/tx001_oracle.rs
++++ b/src/infrastructure/tx001_oracle.rs
+@@ -24,7 +24,7 @@ pub type Fut<'a,T> = Pin<Box<dyn Future<Output=T> + Send + 'a>>;
+     pub record_id:String, pub seq:u64, pub rows:Vec<Row>, pub evidence_ref:String,
+ }
+ #[derive(Clone,Debug,PartialEq,Eq)] pub enum Stage {
+-    BeginDispatch, BeginAck, CallbackStart, Admit, Dispatch, InsertAck(u64),
++    BeginDispatch, BeginAck, CallbackStart, Admit, ExecutorCall, Dispatch, InsertAck(u64),
+     ReadAck(String), CallbackOk, CallbackErr(CallbackError), CommitHandoff, CommitAck,
+     RollbackHandoff, RollbackAck,
+ }

@@ -419,7 +419,11 @@ async fn execute(db: &Arc<DatabaseRef>, sql: &str, params: &[SqlParam]) -> Resul
             }
             let refs: Vec<&dyn tiberius::ToSql> =
                 boxed.iter().map(|b| &**b as &dyn tiberius::ToSql).collect();
+            #[cfg(test)]
+            tx001_bridge::driver_boundary(None);
             let res = guard.execute(sql, &refs[..]).await?;
+            #[cfg(test)]
+            tx001_bridge::driver_boundary(Some(res.total()));
             Ok(res.total())
         }
         DatabaseRef::Postgres(pg) => {
@@ -440,7 +444,11 @@ async fn execute(db: &Arc<DatabaseRef>, sql: &str, params: &[SqlParam]) -> Resul
             }
             let refs: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
                 boxed.iter().map(|b| &**b as _).collect();
+            #[cfg(test)]
+            tx001_bridge::driver_boundary(None);
             let res = pg.execute(sql, &refs[..]).await?;
+            #[cfg(test)]
+            tx001_bridge::driver_boundary(Some(res));
             Ok(res)
         }
     }

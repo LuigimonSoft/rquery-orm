@@ -1,0 +1,95 @@
+diff --git a/src/infrastructure/tx001_bridge.rs b/src/infrastructure/tx001_bridge.rs
+index 1f08397..01b101a 100644
+--- a/src/infrastructure/tx001_bridge.rs
++++ b/src/infrastructure/tx001_bridge.rs
+@@ -12,7 +12,7 @@ use tokio_util::compat::TokioAsyncWriteCompatExt;
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ enum Engine { Pg, Ms }
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+-enum Failure { Configuration, Acquire, Preflight, Fixture, BeginUnknown, Validation, Mapping, Insert, Count, Observation, RollbackUnknown, CommitUnknown, Owner, Deadline, Uncertain, Oracle }
++enum Failure { Configuration, Acquire, Preflight, Fixture, BeginUnknown, Validation, Mapping, Insert, Count, Observation, RollbackUnknown, CommitUnknown, Owner, Deadline, Uncertain, LocalClosure, Oracle }
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ enum CallbackError { Deliberate, Scoped(Failure) }
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+@@ -46,7 +46,7 @@ fn target(engine: Engine, case: Case) -> Result<Target, Failure> {
+ }
+ // No legacy constructors, no trust_cert, no invalid-cert/name flags, no fallback.
+ // Default platform trust; provision test CA and matching DNS externally.
+-async fn acquire(t: &Target) -> Result<Arc<DatabaseRef>, Failure> {
++async fn acquire(t: &Target) -> Result<(Arc<DatabaseRef>, Option<tokio::task::JoinHandle<Result<(), tokio_postgres::Error>>>), Failure> {
+     timeout(LIMIT, async {
+         match t.engine {
+             Engine::Pg => {
+@@ -54,8 +54,8 @@ async fn acquire(t: &Target) -> Result<Arc<DatabaseRef>, Failure> {
+                 c.host(&t.host).port(t.port).dbname(&t.database).user(&t.user).password(&t.password).ssl_mode(tokio_postgres::config::SslMode::Require);
+                 let tls = native_tls::TlsConnector::builder().build().map_err(|_| Failure::Acquire)?;
+                 let (client, connection) = c.connect(postgres_native_tls::MakeTlsConnector::new(tls)).await.map_err(|_| Failure::Acquire)?;
+-                tokio::spawn(async move { let _ = connection.await; });
+-                Ok(Arc::new(DatabaseRef::Postgres(Arc::new(client))))
++                let transport = tokio::spawn(connection);
++                Ok((Arc::new(DatabaseRef::Postgres(Arc::new(client))), Some(transport)))
+             }
+             Engine::Ms => {
+                 let mut c = tiberius::Config::new();
+@@ -64,7 +64,7 @@ async fn acquire(t: &Target) -> Result<Arc<DatabaseRef>, Failure> {
+                 c.encryption(tiberius::EncryptionLevel::Required);
+                 let tcp = tokio::net::TcpStream::connect((&*t.host, t.port)).await.map_err(|_| Failure::Acquire)?;
+                 let client = tiberius::Client::connect(c, tcp.compat_write()).await.map_err(|_| Failure::Acquire)?;
+-                Ok(Arc::new(DatabaseRef::Mssql(Arc::new(tokio::sync::Mutex::new(client)))))
++                Ok((Arc::new(DatabaseRef::Mssql(Arc::new(tokio::sync::Mutex::new(client)))), None))
+             }
+         }
+     }).await.map_err(|_| Failure::Acquire)?
+@@ -135,7 +135,7 @@ enum Cleanup { NotStarted, Unconfirmed, RollbackAck, CommitAck }
+ #[derive(Clone, Copy, Debug)]
+ enum Phase { Configuration, Gate, AcquireSetup, AcquireWriter, AcquireObserver, PreflightSetup, PreflightWriter, PreflightObserver, FixtureCreate, FixtureInsert, Baseline, Begin, Callback, InsertAdmitted, ExecutorCall, DriverCall, DriverAck, InsertAck, BeforeRead, Commit, Rollback, FinalAck, AfterRead, Oracle }
+ #[derive(Clone, Copy, Debug)]
+-enum LocalDisposition { NotAcquired, Unconfirmed, WriterHandleDropped }
++enum LocalDisposition { NotAcquired, Unconfirmed, WriterHandleDropped, TransportClosed }
+ #[derive(Clone, Copy, Debug)]
+ enum Cause { Failure(Failure), Callback(CallbackError) }
+ #[derive(Clone, Copy, Debug)]
+@@ -205,9 +205,9 @@ async fn run_owned(t:Target,case:Case,journal:&Journal)->Result<Evidence,ReportE
+     let early=|f|journal.error(f);
+     let engine=t.engine;
+     journal.change(|s|{s.phase=Phase::AcquireSetup;s.local=LocalDisposition::Unconfirmed;});
+-    let setup=acquire(&t).await.map_err(early)?;
+-    journal.phase(Phase::AcquireWriter); let writer=acquire(&t).await.map_err(early)?;
+-    journal.phase(Phase::AcquireObserver); let observer=acquire(&t).await.map_err(early)?;
++    let (setup,_setup_transport)=acquire(&t).await.map_err(early)?;
++    journal.phase(Phase::AcquireWriter); let (writer,writer_transport)=acquire(&t).await.map_err(early)?;
++    journal.phase(Phase::AcquireObserver); let (observer,_observer_transport)=acquire(&t).await.map_err(early)?;
+     journal.phase(Phase::PreflightSetup); let ia=preflight(&setup,&t).await.map_err(early)?; journal.phase(Phase::PreflightWriter); let ib=preflight(&writer,&t).await.map_err(early)?; journal.phase(Phase::PreflightObserver); let ic=preflight(&observer,&t).await.map_err(early)?; let a=session(&ia); let b=session(&ib); let c=session(&ic);
+     if a.id==b.id || a.id==c.id || b.id==c.id || a.lifetime.is_empty() || b.lifetime.is_empty() || c.lifetime.is_empty(){return Err(early(Failure::Preflight));}
+     let context=Context{run_case:journal.run.clone(),engine:match engine{Engine::Pg=>oracle::Engine::PostgreSql,Engine::Ms=>oracle::Engine::SqlServer},case:match case{Case::Commit=>oracle::Case::Commit,Case::RollbackCallback=>oracle::Case::RollbackCallback}};
+@@ -251,12 +251,27 @@ async fn run_owned(t:Target,case:Case,journal:&Journal)->Result<Evidence,ReportE
+         // No rollback acknowledgement is manufactured after uncertain dispatch.
+         Err(CallbackError::Scoped(f))=>{journal.cause(Cause::Callback(CallbackError::Scoped(f)));return Err(journal.error(f));},
+     };
+-    drop(writer);
+-    journal.change(|s|s.local=LocalDisposition::WriterHandleDropped);
++    // Require exclusive ownership before dropping the native client.
++    let native=Arc::try_unwrap(writer).map_err(|_|early(Failure::LocalClosure))?;
++    match (native,writer_transport) {
++        (DatabaseRef::Postgres(client),Some(mut transport))=>{
++            drop(Arc::try_unwrap(client).map_err(|_|early(Failure::LocalClosure))?);
++            journal.change(|s|s.local=LocalDisposition::WriterHandleDropped);
++            match timeout(LIMIT,&mut transport).await {
++                Ok(Ok(Ok(())))=>{},
++                _=>{transport.abort(); return Err(early(Failure::LocalClosure));}
++            }
++        },
++        (DatabaseRef::Mssql(client),None)=>{
++            drop(Arc::try_unwrap(client).map_err(|_|early(Failure::LocalClosure))?.into_inner());
++        },
++        _=>return Err(early(Failure::LocalClosure)),
++    }
++    journal.change(|s|s.local=LocalDisposition::TransportClosed);
+     journal.phase(Phase::AfterRead);
+     let before=captured.ok_or_else(||journal.error(Failure::Observation))?;
+     let after=trace.read(&c,ReadPhase::After,rows(&repo).await.map_err(early)?);
+-    let evidence=Evidence{context,setup:a,writer:b,observer:c,preflight:preflights,baseline,before,after,events:trace.events,terminal,local_closed:false,remote:Remote::Unconfirmed};
++    let evidence=Evidence{context,setup:a,writer:b,observer:c,preflight:preflights,baseline,before,after,events:trace.events,terminal,local_closed:true,remote:Remote::Unconfirmed};
+     journal.phase(Phase::Oracle);
+     oracle::verify(&evidence).map_err(|_|journal.error(Failure::Oracle))?;
+     Ok(evidence)

@@ -1,0 +1,152 @@
+diff --git a/src/infrastructure/generic_repository.rs b/src/infrastructure/generic_repository.rs
+index f9d9ba5..afa6a52 100644
+--- a/src/infrastructure/generic_repository.rs
++++ b/src/infrastructure/generic_repository.rs
+@@ -20,7 +20,11 @@ async fn execute(db: &Arc<DatabaseRef>, sql: &str, params: &[SqlParam]) -> Resul
+             }
+             let refs: Vec<&dyn tiberius::ToSql> =
+                 boxed.iter().map(|b| &**b as &dyn tiberius::ToSql).collect();
++            #[cfg(test)]
++            tx001_bridge::driver_boundary(None);
+             let res = guard.execute(sql, &refs[..]).await?;
++            #[cfg(test)]
++            tx001_bridge::driver_boundary(Some(res.total()));
+             Ok(res.total())
+         }
+         DatabaseRef::Postgres(pg) => {
+@@ -41,7 +45,11 @@ async fn execute(db: &Arc<DatabaseRef>, sql: &str, params: &[SqlParam]) -> Resul
+             }
+             let refs: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
+                 boxed.iter().map(|b| &**b as _).collect();
++            #[cfg(test)]
++            tx001_bridge::driver_boundary(None);
+             let res = pg.execute(sql, &refs[..]).await?;
++            #[cfg(test)]
++            tx001_bridge::driver_boundary(Some(res));
+             Ok(res)
+         }
+     }
+diff --git a/src/infrastructure/tx001_bridge.rs b/src/infrastructure/tx001_bridge.rs
+index 61b0e88..74058b8 100644
+--- a/src/infrastructure/tx001_bridge.rs
++++ b/src/infrastructure/tx001_bridge.rs
+@@ -89,14 +89,16 @@ async fn command(db:&Arc<DatabaseRef>, sql:&str, failure:Failure)->Result<u64,Fa
+     timeout(LIMIT,execute(db,sql,&[])).await.map_err(|_|failure)?.map_err(|_|failure)
+ }
+ // Existing mapping AND actual existing private executor/binding. No binding copy.
+-async fn insert(db:&Arc<DatabaseRef>, engine:Engine, id:i32,label:&str, boundary:impl FnOnce())->Result<u64,Failure>{
++async fn insert(db:&Arc<DatabaseRef>, engine:Engine, id:i32,label:&str, hook:Option<DriverHook>)->Result<u64,Failure>{
+     let p=Probe{id,label:label.into()};
+     p.validate().map_err(|_|Failure::Validation)?;
+     let (style,expected)=match engine { Engine::Pg=>(PlaceholderStyle::Dollar,"INSERT INTO rquery_tx_probe (id, label) VALUES ($1, $2)"),Engine::Ms=>(PlaceholderStyle::AtP,"INSERT INTO rquery_tx_probe (id, label) VALUES (@P1, @P2)") };
+     let (sql,params,identity)=p.build_insert(style);
+     if identity || sql!=expected || params!=vec![SqlParam::I32(id),SqlParam::Text(label.into())] {return Err(Failure::Mapping);}
+-    boundary();
+-    let n=timeout(LIMIT,execute(db,&sql,&params)).await.map_err(|_|Failure::Uncertain)?.map_err(|_|Failure::Insert)?;
++    let n=match hook {
++        Some(h)=>DRIVER_HOOK.scope(h,timeout(LIMIT,execute(db,&sql,&params))).await,
++        None=>timeout(LIMIT,execute(db,&sql,&params)).await,
++    }.map_err(|_|Failure::Uncertain)?.map_err(|_|Failure::Insert)?;
+     if n!=1{return Err(Failure::Count);} Ok(n)
+ }
+ // Observer uses existing ORM query/mapping. No raw fixture SELECT.
+@@ -121,7 +123,7 @@ impl Trace {
+ #[derive(Clone, Copy, Debug)]
+ enum Cleanup { NotStarted, Unconfirmed, RollbackAck, CommitAck }
+ #[derive(Clone, Copy, Debug)]
+-enum Phase { Configuration, Gate, AcquireSetup, AcquireWriter, AcquireObserver, PreflightSetup, PreflightWriter, PreflightObserver, FixtureCreate, FixtureInsert, Baseline, Begin, Callback, InsertAdmitted, ExecutorCall, InsertAck, BeforeRead, Commit, Rollback, FinalAck, AfterRead, Oracle }
++enum Phase { Configuration, Gate, AcquireSetup, AcquireWriter, AcquireObserver, PreflightSetup, PreflightWriter, PreflightObserver, FixtureCreate, FixtureInsert, Baseline, Begin, Callback, InsertAdmitted, ExecutorCall, DriverCall, DriverAck, InsertAck, BeforeRead, Commit, Rollback, FinalAck, AfterRead, Oracle }
+ #[derive(Clone, Copy, Debug)]
+ enum LocalDisposition { NotAcquired, Unconfirmed, WriterHandleDropped }
+ #[derive(Clone, Copy, Debug)]
+@@ -129,20 +131,30 @@ enum Cause { Failure(Failure), Callback(CallbackError) }
+ #[derive(Clone, Copy, Debug)]
+ struct Progress { phase:Phase, primary:Option<Cause>, cleanup:Cleanup, local:LocalDisposition }
+ #[derive(Clone)]
+-struct Journal { run:String, state:Arc<std::sync::Mutex<Progress>> }
++struct Journal { run:String, state:Arc<std::sync::Mutex<Progress>>, driver_events:Arc<std::sync::Mutex<Vec<(String,Stage)>>> }
+ #[derive(Debug)]
+-struct ReportError { run:String, primary:Cause, failure:Failure, phase:Phase, cleanup:Cleanup, local:LocalDisposition }
++struct ReportError { run:String, primary:Cause, failure:Failure, phase:Phase, cleanup:Cleanup, local:LocalDisposition, driver_events:Vec<(String,Stage)> }
+ impl Journal {
+-    fn new(run:String)->Self { Self{run,state:Arc::new(std::sync::Mutex::new(Progress{phase:Phase::Configuration,primary:None,cleanup:Cleanup::NotStarted,local:LocalDisposition::NotAcquired}))} }
++    fn new(run:String)->Self { Self{run,state:Arc::new(std::sync::Mutex::new(Progress{phase:Phase::Configuration,primary:None,cleanup:Cleanup::NotStarted,local:LocalDisposition::NotAcquired})),driver_events:Arc::new(std::sync::Mutex::new(vec![]))} }
+     fn change(&self,f:impl FnOnce(&mut Progress)){f(&mut self.state.lock().unwrap_or_else(|e|e.into_inner()));}
+     fn phase(&self,phase:Phase){self.change(|s|s.phase=phase);}
+     fn cause(&self,cause:Cause){self.change(|s|{if s.primary.is_none(){s.primary=Some(cause);}});}
+     fn error(&self,failure:Failure)->ReportError {
+         self.cause(Cause::Failure(failure));
+         let s=*self.state.lock().unwrap_or_else(|e|e.into_inner());
+-        ReportError{run:self.run.clone(),primary:s.primary.unwrap_or(Cause::Failure(failure)),failure,phase:s.phase,cleanup:s.cleanup,local:s.local}
++        ReportError{run:self.run.clone(),primary:s.primary.unwrap_or(Cause::Failure(failure)),failure,phase:s.phase,cleanup:s.cleanup,local:s.local,driver_events:self.driver_events.lock().unwrap_or_else(|e|e.into_inner()).clone()}
+     }
+ }
++// Scoped to one writer INSERT future; unrelated repository calls see no hook.
++struct DriverHook { journal:Journal, operation:String }
++tokio::task_local! { static DRIVER_HOOK: DriverHook; }
++pub(super) fn driver_boundary(ack:Option<u64>) {
++    let _=DRIVER_HOOK.try_with(|h| {
++        let (phase,stage)=match ack { None=>(Phase::DriverCall,Stage::DriverCall), Some(n)=>(Phase::DriverAck,Stage::DriverAck(n)) };
++        h.journal.phase(phase);
++        h.journal.driver_events.lock().unwrap_or_else(|e|e.into_inner()).push((h.operation.clone(),stage));
++    });
++}
+ // Only fixed classifications and synthetic correlation identifiers are emitted.
+ fn run_id() -> String {
+     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+@@ -159,8 +171,8 @@ fn report(result: Result<Evidence, ReportError>) {
+                     event.seq, event.operation, event.stage);
+             }
+         }
+-        Err(e) => panic!("TX001 run={} primary={:?} failure={:?} phase={:?} finalization={:?} local={:?} remote=unconfirmed",
+-            e.run, e.primary, e.failure, e.phase, e.cleanup, e.local),
++        Err(e) => { for (op,stage) in &e.driver_events { eprintln!("run={} op={} stage={:?}",e.run,op,stage); } panic!("TX001 run={} primary={:?} failure={:?} phase={:?} finalization={:?} local={:?} remote=unconfirmed",
++            e.run, e.primary, e.failure, e.phase, e.cleanup, e.local) },
+     }
+ }
+ fn session(i:&Identity)->Session {Session{id:i.id.to_string(),lifetime:i.lifetime.clone()}}
+@@ -196,7 +208,7 @@ async fn run_owned(t:Target,case:Case,journal:&Journal)->Result<Evidence,ReportE
+     journal.phase(Phase::FixtureCreate);
+     command(&setup,"CREATE TABLE rquery_tx_probe (id INTEGER NOT NULL PRIMARY KEY, label VARCHAR(64) NOT NULL)",Failure::Fixture).await.map_err(early)?;
+     journal.phase(Phase::FixtureInsert);
+-    insert(&setup,engine,1,"baseline",||{}).await.map_err(early)?;
++    insert(&setup,engine,1,"baseline",None).await.map_err(early)?;
+     let repo=GenericRepository::<Probe>::new(Arc::try_unwrap(observer).map_err(|_|early(Failure::Owner))?);
+     journal.phase(Phase::Baseline);
+     let baseline=trace.read(&c,ReadPhase::Baseline,rows(&repo).await.map_err(early)?);
+@@ -210,7 +222,10 @@ async fn run_owned(t:Target,case:Case,journal:&Journal)->Result<Evidence,ReportE
+     let outcome=async {
+         for (i,Row(id,label)) in oracle::inserts(context.case).into_iter().enumerate(){
+             journal.phase(Phase::InsertAdmitted); let op=format!("insert-{}",i+1);trace.event(&b,&op,Stage::Admit);
+-            let n=insert(&writer,engine,id,&label,||{journal.phase(Phase::ExecutorCall);trace.event(&b,&op,Stage::ExecutorCall);}).await.map_err(CallbackError::Scoped)?;
++            let n=insert(&writer,engine,id,&label,Some(DriverHook{journal:journal.clone(),operation:op.clone()})).await.map_err(CallbackError::Scoped)?;
++            let observed=journal.driver_events.lock().unwrap_or_else(|e|e.into_inner()).iter().filter(|(name,_)|name==&op).map(|(_,stage)|stage.clone()).collect::<Vec<_>>();
++            if observed!=vec![Stage::DriverCall,Stage::DriverAck(n)] {return Err(CallbackError::Scoped(Failure::Oracle));}
++            for stage in observed {trace.event(&b,&op,stage);}
+             journal.phase(Phase::InsertAck); trace.event(&b,&op,Stage::InsertAck(n));
+         }
+         journal.phase(Phase::BeforeRead);
+diff --git a/src/infrastructure/tx001_oracle.rs b/src/infrastructure/tx001_oracle.rs
+index 2e93ef7..2d6dba6 100644
+--- a/src/infrastructure/tx001_oracle.rs
++++ b/src/infrastructure/tx001_oracle.rs
+@@ -24,7 +24,7 @@ pub type Fut<'a,T> = Pin<Box<dyn Future<Output=T> + Send + 'a>>;
+     pub record_id:String, pub seq:u64, pub rows:Vec<Row>, pub evidence_ref:String,
+ }
+ #[derive(Clone,Debug,PartialEq,Eq)] pub enum Stage {
+-    BeginDispatch, BeginAck, CallbackStart, Admit, ExecutorCall, Dispatch, InsertAck(u64),
++    BeginDispatch, BeginAck, CallbackStart, Admit, ExecutorCall, Dispatch, DriverCall, DriverAck(u64), InsertAck(u64),
+     ReadAck(String), CallbackOk, CallbackErr(CallbackError), CommitHandoff, CommitAck,
+     RollbackHandoff, RollbackAck,
+ }
+@@ -95,8 +95,8 @@ pub fn verify(e:&Evidence)->Result<(),Failure>{
+     if e.baseline.record_id==e.before.record_id || e.baseline.record_id==e.after.record_id || e.before.record_id==e.after.record_id || e.baseline.seq>=begin || e.preflight.iter().any(|p|p.seq>=e.baseline.seq){return Err(Failure::Events);}
+     let mut expected=baseline(); if e.context.case==Case::Commit{expected.extend(inserts(e.context.case));}
+     if e.baseline.rows!=baseline()||e.before.rows!=baseline()||e.after.rows!=expected{return Err(Failure::Rows);}
+-    let mut stages=vec![("begin",Stage::BeginDispatch),("begin",Stage::BeginAck),("callback",Stage::CallbackStart),("insert-1",Stage::Admit),("insert-1",Stage::Dispatch),("insert-1",Stage::InsertAck(1))];
+-    if e.context.case==Case::Commit{stages.extend([("insert-2",Stage::Admit),("insert-2",Stage::Dispatch),("insert-2",Stage::InsertAck(1))]);}
++    let mut stages=vec![("begin",Stage::BeginDispatch),("begin",Stage::BeginAck),("callback",Stage::CallbackStart),("insert-1",Stage::Admit),("insert-1",Stage::DriverCall),("insert-1",Stage::DriverAck(1)),("insert-1",Stage::InsertAck(1))];
++    if e.context.case==Case::Commit{stages.extend([("insert-2",Stage::Admit),("insert-2",Stage::DriverCall),("insert-2",Stage::DriverAck(1)),("insert-2",Stage::InsertAck(1))]);}
+     stages.push(("before",Stage::ReadAck(e.before.record_id.clone())));
+     match e.context.case {Case::Commit=>{if e.terminal!=Terminal::Committed{return Err(Failure::Terminal);} stages.extend([("callback",Stage::CallbackOk),("commit",Stage::CommitHandoff),("commit",Stage::CommitAck)]);},Case::RollbackCallback=>{if e.terminal!=Terminal::RolledBackCallback(CallbackError::Deliberate){return Err(Failure::Terminal);} stages.extend([("callback",Stage::CallbackErr(CallbackError::Deliberate)),("rollback",Stage::RollbackHandoff),("rollback",Stage::RollbackAck)]);}}
+     stages.push(("after",Stage::ReadAck(e.after.record_id.clone())));
