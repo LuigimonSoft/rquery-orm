@@ -1,0 +1,322 @@
+{
+  "TX-COMMIT": {
+    "result": "committed",
+    "rows": [
+      [
+        1,
+        "baseline"
+      ],
+      [
+        10,
+        "first"
+      ],
+      [
+        11,
+        "second"
+      ]
+    ],
+    "commit_dispatches": 1,
+    "validated": 2
+  },
+  "TX-COMPOSITE": {
+    "result": "committed",
+    "composite_rows": [
+      [
+        2,
+        71,
+        "O’Brien"
+      ],
+      [
+        71,
+        2,
+        "other"
+      ]
+    ],
+    "commit_dispatches": 1,
+    "validated": 2
+  },
+  "TX-ROLLBACK-NATIVE": {
+    "rows": [
+      [
+        1,
+        "baseline"
+      ]
+    ],
+    "result": "rolled_back",
+    "cause": "native_duplicate",
+    "commit_dispatches": 0,
+    "insert_dispatches": 2
+  },
+  "TX-ROLLBACK-CALLBACK": {
+    "rows": [
+      [
+        1,
+        "baseline"
+      ]
+    ],
+    "result": "rolled_back",
+    "cause": "callback_sentinel",
+    "commit_dispatches": 0,
+    "insert_dispatches": 1
+  },
+  "TX-CAUGHT-NATIVE": {
+    "rows": [
+      [
+        1,
+        "baseline"
+      ]
+    ],
+    "result": "rolled_back",
+    "cause": "native_duplicate",
+    "commit_dispatches": 0,
+    "insert_dispatches": 2,
+    "later_insert": "scope_failed"
+  },
+  "TX-CAUGHT-VALIDATION": {
+    "rows": [
+      [
+        1,
+        "baseline"
+      ]
+    ],
+    "result": "rolled_back",
+    "cause": "validation",
+    "commit_dispatches": 0,
+    "insert_dispatches": 1,
+    "validated": 2,
+    "later_insert": "scope_failed"
+  },
+  "TX-INELIGIBLE-IDENTITY": {
+    "rows": [
+      [
+        1,
+        "baseline"
+      ]
+    ],
+    "result": "rolled_back",
+    "cause": "ineligible_key",
+    "commit_dispatches": 0,
+    "insert_dispatches": 0
+  },
+  "TX-INELIGIBLE-AMBIGUOUS": {
+    "rows": [
+      [
+        1,
+        "baseline"
+      ]
+    ],
+    "result": "rolled_back",
+    "cause": "ineligible_key",
+    "commit_dispatches": 0,
+    "insert_dispatches": 0
+  },
+  "TX-SESSION-ID": {
+    "matched_fixture": true,
+    "distinct_live_sessions": true
+  },
+  "TX-NON-PARTICIPATION": {
+    "rows": [
+      [
+        1,
+        "baseline"
+      ]
+    ],
+    "result": "rolled_back",
+    "independent_rows": [
+      [
+        1,
+        "separate"
+      ]
+    ],
+    "ordinary_write_before_rollback": true
+  },
+  "TX-VISIBILITY-COMMIT": {
+    "visible_uncommitted": false,
+    "observer_started_before_finalization": true,
+    "rows": [
+      [
+        1,
+        "baseline"
+      ],
+      [
+        10,
+        "first"
+      ],
+      [
+        11,
+        "second"
+      ]
+    ]
+  },
+  "TX-VISIBILITY-ROLLBACK": {
+    "rows": [
+      [
+        1,
+        "baseline"
+      ]
+    ],
+    "visible_uncommitted": false,
+    "observer_started_before_finalization": true
+  },
+  "TX-CANCEL-PRE-BEGIN": {
+    "rows": [
+      [
+        1,
+        "baseline"
+      ]
+    ],
+    "begin_dispatches": 0,
+    "callback_started": false,
+    "commit_dispatches": 0
+  },
+  "TX-CANCEL-BEGIN-IN-FLIGHT": {
+    "rows": [
+      [
+        1,
+        "baseline"
+      ]
+    ],
+    "begin_dispatches": 1,
+    "callback_started": false,
+    "commit_dispatches": 0,
+    "session_retired": true
+  },
+  "TX-CANCEL-AFTER-INSERT": {
+    "rows": [
+      [
+        1,
+        "baseline"
+      ]
+    ],
+    "insert_acknowledged": true,
+    "commit_dispatches": 0,
+    "session_retired": true
+  },
+  "TX-CANCEL-INSERT-IN-FLIGHT": {
+    "rows": [
+      [
+        1,
+        "baseline"
+      ]
+    ],
+    "insert_acknowledged_at_cancellation": false,
+    "commit_dispatches": 0,
+    "session_retired": true
+  },
+  "TX-CANCEL-ROLLBACK-IN-FLIGHT": {
+    "rows": [
+      [
+        1,
+        "baseline"
+      ]
+    ],
+    "rollback_dispatched": true,
+    "commit_dispatches": 0,
+    "session_retired": true
+  },
+  "TX-UNWIND": {
+    "rows": [
+      [
+        1,
+        "baseline"
+      ]
+    ],
+    "panic_propagated": true,
+    "commit_dispatches": 0,
+    "session_retired": true
+  },
+  "TX-CANCEL-AFTER-HANDOFF": {
+    "rows": [
+      [
+        1,
+        "baseline"
+      ],
+      [
+        10,
+        "first"
+      ],
+      [
+        11,
+        "second"
+      ]
+    ],
+    "commit_dispatches": 1,
+    "commit_processed": true,
+    "rollback_dispatches": 0,
+    "session_retired": true
+  },
+  "TX-COMMIT-UNKNOWN-NOT-PROCESSED": {
+    "rows": [
+      [
+        1,
+        "baseline"
+      ]
+    ],
+    "result": "commit_outcome_unknown",
+    "commit_dispatches": 1,
+    "commit_processed": false,
+    "rollback_dispatches": 0,
+    "session_retired": true
+  },
+  "TX-COMMIT-UNKNOWN-PROCESSED": {
+    "rows": [
+      [
+        1,
+        "baseline"
+      ],
+      [
+        60,
+        "unknown-commit"
+      ]
+    ],
+    "result": "commit_outcome_unknown",
+    "commit_dispatches": 1,
+    "commit_processed": true,
+    "rollback_dispatches": 0,
+    "session_retired": true
+  },
+  "TX-RETIRE-ACK": {
+    "rows": [
+      [
+        1,
+        "baseline"
+      ]
+    ],
+    "result": "rolled_back",
+    "session_retired": true,
+    "remote_session_absent": true,
+    "recovery_session_distinct": true,
+    "recovery_rows": [
+      [
+        1,
+        "baseline"
+      ],
+      [
+        40,
+        "recovery"
+      ]
+    ]
+  },
+  "TX-RETIRE-UNCONFIRMED": {
+    "rows": [
+      [
+        1,
+        "baseline"
+      ]
+    ],
+    "result": "rollback_unconfirmed",
+    "session_retired": true,
+    "remote_session_absent": true,
+    "recovery_session_distinct": true,
+    "recovery_rows": [
+      [
+        1,
+        "baseline"
+      ],
+      [
+        40,
+        "recovery"
+      ]
+    ]
+  }
+}
