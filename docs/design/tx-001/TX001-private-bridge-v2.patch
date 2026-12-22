@@ -1,0 +1,330 @@
+diff --git a/src/infrastructure/generic_repository.rs b/src/infrastructure/generic_repository.rs
+--- a/src/infrastructure/generic_repository.rs
++++ b/src/infrastructure/generic_repository.rs
+@@ -441,7 +441,11 @@
+             let refs: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
+                 boxed.iter().map(|b| &**b as _).collect();
+             let res = pg.execute(sql, &refs[..]).await?;
+             Ok(res)
+         }
+     }
+ }
++
++#[cfg(test)]
++#[path = "tx001_bridge.rs"]
++mod tx001_bridge;
+diff --git a/src/infrastructure/tx001_bridge.rs b/src/infrastructure/tx001_bridge.rs
+new file mode 100644
+--- /dev/null
++++ b/src/infrastructure/tx001_bridge.rs
+@@ -0,0 +1,192 @@
++//! Private unit-test child of generic_repository. Never compiled in production.
++//! Candidate only: compile and independent review required before any execution.
++use super::execute;
++#[path = "tx001_oracle.rs"]
++mod oracle;
++use oracle::{Context, Session, Preflight, Isolation, Read, ReadPhase, Row, Event, Stage, Evidence, Terminal, Remote};
++use crate::{DatabaseRef, Entity, GenericRepository, Persistable, PlaceholderStyle, QueryExecutor, SqlParam, Validatable};
++use std::{sync::Arc, time::Duration};
++use tokio::time::timeout;
++use tokio_util::compat::TokioAsyncWriteCompatExt;
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum Engine { Pg, Ms }
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum Failure { Configuration, Acquire, Preflight, Fixture, BeginUnknown, Validation, Mapping, Insert, Count, Observation, RollbackUnknown, CommitUnknown, Owner, Deadline, Uncertain, Oracle }
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum CallbackError { Deliberate, Scoped(Failure) }
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum Case { Commit, RollbackCallback }
++#[derive(Entity, Debug)]
++#[table(name = "rquery_tx_probe")]
++struct Probe { #[key(name = "id")] id: i32, #[column(name = "label")] label: String }
++struct Target { engine: Engine, host: String, port: u16, database: String, user: String, password: String }
++const LIMIT: Duration = Duration::from_secs(15);
++fn target(engine: Engine, case: Case) -> Result<Target, Failure> {
++    let read = |k: &str| std::env::var(k).map_err(|_| Failure::Configuration);
++    if read("TX001_CONFIRM_DISPOSABLE")? != "yes" { return Err(Failure::Configuration); }
++    let suffix = match (engine, case) { (Engine::Pg, Case::Commit)=>"PG_COMMIT", (Engine::Pg, Case::RollbackCallback)=>"PG_ROLLBACK", (Engine::Ms, Case::Commit)=>"MS_COMMIT", (Engine::Ms, Case::RollbackCallback)=>"MS_ROLLBACK" };
++    let database = read(&format!("TX001_DATABASE_{suffix}"))?;
++    let mut names = std::collections::HashSet::new();
++    for key in ["PG_COMMIT", "PG_ROLLBACK", "MS_COMMIT", "MS_ROLLBACK"] {
++        if !names.insert(read(&format!("TX001_DATABASE_{key}"))?) { return Err(Failure::Configuration); }
++    }
++    if !database.starts_with("rquery_tx001_") || !database.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') { return Err(Failure::Configuration); }
++    Ok(Target { engine, host: read("TX001_HOST")?, port: read("TX001_PORT")?.parse().map_err(|_| Failure::Configuration)?, database, user: read("TX001_USER")?, password: read("TX001_PASSWORD")? })
++}
++// No legacy constructors, no trust_cert, no invalid-cert/name flags, no fallback.
++// Default platform trust; provision test CA and matching DNS externally.
++async fn acquire(t: &Target) -> Result<Arc<DatabaseRef>, Failure> {
++    timeout(LIMIT, async {
++        match t.engine {
++            Engine::Pg => {
++                let mut c = tokio_postgres::Config::new();
++                c.host(&t.host).port(t.port).dbname(&t.database).user(&t.user).password(&t.password).ssl_mode(tokio_postgres::config::SslMode::Require);
++                let tls = native_tls::TlsConnector::builder().build().map_err(|_| Failure::Acquire)?;
++                let (client, connection) = c.connect(postgres_native_tls::MakeTlsConnector::new(tls)).await.map_err(|_| Failure::Acquire)?;
++                tokio::spawn(async move { let _ = connection.await; });
++                Ok(Arc::new(DatabaseRef::Postgres(Arc::new(client))))
++            }
++            Engine::Ms => {
++                let mut c = tiberius::Config::new();
++                c.host(&t.host); c.port(t.port); c.database(&t.database);
++                c.authentication(tiberius::AuthMethod::sql_server(&t.user, &t.password));
++                c.encryption(tiberius::EncryptionLevel::Required);
++                let tcp = tokio::net::TcpStream::connect((&*t.host, t.port)).await.map_err(|_| Failure::Acquire)?;
++                let client = tiberius::Client::connect(c, tcp.compat_write()).await.map_err(|_| Failure::Acquire)?;
++                Ok(Arc::new(DatabaseRef::Mssql(Arc::new(tokio::sync::Mutex::new(client)))))
++            }
++        }
++    }).await.map_err(|_| Failure::Acquire)?
++}
++#[derive(Debug, PartialEq, Eq)]
++struct Identity { id: i32, lifetime: String, database: String, encrypted: bool, rcsi: Option<bool> }
++// Direct driver reads ONLY for native session metadata, never fixture INSERTs.
++async fn preflight(db: &Arc<DatabaseRef>, t: &Target) -> Result<Identity, Failure> {
++    timeout(LIMIT, async {
++        match db.as_ref() {
++            DatabaseRef::Postgres(pg) => {
++                let r = pg.query_one("SELECT current_database()::text, pg_backend_pid(), backend_start::text, ssl, current_setting('transaction_isolation') FROM pg_stat_activity JOIN pg_stat_ssl USING(pid) WHERE pg_stat_activity.pid=pg_backend_pid()", &[]).await.map_err(|_| Failure::Preflight)?;
++                let name: String = r.try_get(0).map_err(|_| Failure::Preflight)?;
++                let ssl: bool = r.try_get(3).map_err(|_| Failure::Preflight)?;
++                let iso: String = r.try_get(4).map_err(|_| Failure::Preflight)?;
++                if name != t.database || !ssl || iso != "read committed" { return Err(Failure::Preflight); }
++                Ok(Identity { id:r.try_get(1).map_err(|_| Failure::Preflight)?, lifetime:r.try_get(2).map_err(|_| Failure::Preflight)?, database:name, encrypted:ssl, rcsi:None })
++            }
++            DatabaseRef::Mssql(ms) => {
++                let mut c = ms.lock().await;
++                let r = c.simple_query("SELECT DB_NAME(), CAST(@@SPID AS int), CONVERT(varchar(33),s.login_time,126), c.encrypt_option, CAST(s.transaction_isolation_level AS int), CAST(d.is_read_committed_snapshot_on AS int) FROM sys.dm_exec_sessions s JOIN sys.dm_exec_connections c ON c.session_id=s.session_id JOIN sys.databases d ON d.database_id=DB_ID() WHERE s.session_id=@@SPID").await.map_err(|_| Failure::Preflight)?.into_row().await.map_err(|_| Failure::Preflight)?.ok_or(Failure::Preflight)?;
++                let name = r.try_get::<&str,_>(0).map_err(|_| Failure::Preflight)?.ok_or(Failure::Preflight)?;
++                let enc = r.try_get::<&str,_>(3).map_err(|_| Failure::Preflight)?.ok_or(Failure::Preflight)?;
++                if name != t.database || !enc.eq_ignore_ascii_case("TRUE") || r.try_get::<i32,_>(4).map_err(|_| Failure::Preflight)? != Some(2) || r.try_get::<i32,_>(5).map_err(|_| Failure::Preflight)? != Some(1) { return Err(Failure::Preflight); }
++                Ok(Identity { id:r.try_get(1).map_err(|_| Failure::Preflight)?.ok_or(Failure::Preflight)?, lifetime:r.try_get::<&str,_>(2).map_err(|_| Failure::Preflight)?.ok_or(Failure::Preflight)?.to_owned(), database:name.to_owned(), encrypted:enc.eq_ignore_ascii_case("TRUE"), rcsi:Some(true) })
++            }
++            _ => Err(Failure::Preflight)
++        }
++    }).await.map_err(|_| Failure::Preflight)?
++}
++async fn command(db:&Arc<DatabaseRef>, sql:&str, failure:Failure)->Result<u64,Failure>{
++    timeout(LIMIT,execute(db,sql,&[])).await.map_err(|_|failure)?.map_err(|_|failure)
++}
++// Existing mapping AND actual existing private executor/binding. No binding copy.
++async fn insert(db:&Arc<DatabaseRef>, engine:Engine, id:i32,label:&str)->Result<u64,Failure>{
++    let p=Probe{id,label:label.into()};
++    p.validate().map_err(|_|Failure::Validation)?;
++    let (style,expected)=match engine { Engine::Pg=>(PlaceholderStyle::Dollar,"INSERT INTO rquery_tx_probe (id, label) VALUES ($1, $2)"),Engine::Ms=>(PlaceholderStyle::AtP,"INSERT INTO rquery_tx_probe (id, label) VALUES (@P1, @P2)") };
++    let (sql,params,identity)=p.build_insert(style);
++    if identity || sql!=expected || params!=vec![SqlParam::I32(id),SqlParam::Text(label.into())] {return Err(Failure::Mapping);}
++    let n=timeout(LIMIT,execute(db,&sql,&params)).await.map_err(|_|Failure::Uncertain)?.map_err(|_|Failure::Insert)?;
++    if n!=1{return Err(Failure::Count);} Ok(n)
++}
++// Observer uses existing ORM query/mapping. No raw fixture SELECT.
++async fn rows(repo:&GenericRepository<Probe>)->Result<Vec<(i32,String)>,Failure>{
++    let r=timeout(LIMIT,repo.Select().OrderBy("id").to_list_async()).await.map_err(|_|Failure::Observation)?.map_err(|_|Failure::Observation)?;
++    Ok(r.into_iter().map(|p|(p.id,p.label)).collect())
++}
++// Evidence is populated at operation boundaries, not reconstructed after success.
++struct Trace { context: Context, seq: u64, events: Vec<Event> }
++impl Trace {
++    fn next(&mut self)->u64 { self.seq+=1; self.seq }
++    fn event(&mut self, session:&Session, operation:&str, stage:Stage) {
++        let seq=self.next(); self.events.push(Event { context:self.context.clone(),session:session.clone(),seq,operation:operation.into(),stage,evidence_ref:format!("local-event-{seq}") });
++    }
++    fn read(&mut self, session:&Session, phase:ReadPhase, values:Vec<(i32,String)>)->Read {
++        let seq=self.next(); let record_id=format!("read-{seq}"); let evidence_ref=format!("local-event-{seq}");
++        let r=Read {context:self.context.clone(),session:session.clone(),phase,record_id:record_id.clone(),seq,rows:values.into_iter().map(|(id,label)|Row(id,label)).collect(),evidence_ref:evidence_ref.clone()};
++        if phase!=ReadPhase::Baseline { self.events.push(Event{context:self.context.clone(),session:session.clone(),seq,operation:if phase==ReadPhase::Before{"before"}else{"after"}.into(),stage:Stage::ReadAck(record_id),evidence_ref}); }
++        r
++    }
++}
++#[derive(Debug)]
++struct ReportError { primary:Failure, cleanup:Cleanup, callback:Option<CallbackError> }
++#[derive(Debug)]
++enum Cleanup { NotStarted, Unconfirmed, RollbackAck, CommitAck }
++fn err(primary:Failure,cleanup:Cleanup)->ReportError {ReportError{primary,cleanup,callback:None}}
++fn session(i:&Identity)->Session {Session{id:i.id.to_string(),lifetime:i.lifetime.clone()}}
++// A successful strict handshake is not an independent audit of driver TLS semantics.
++// Fail closed until CT-G01 verifies the pinned drivers and ordinary-role metadata.
++const TLS_AND_METADATA_REVIEWED:bool=false;
++async fn run(engine:Engine,case:Case)->Result<Evidence,ReportError>{
++    let t=target(engine,case).map_err(|f|err(f,Cleanup::NotStarted))?;
++    if !TLS_AND_METADATA_REVIEWED {return Err(err(Failure::Preflight,Cleanup::NotStarted));}
++    tokio::spawn(async move {
++        // Global deadline bounds the owner, not the remote server. Dropping the
++        // future drops all local handles; remote retirement remains unconfirmed.
++        timeout(Duration::from_secs(120),run_owned(t,case)).await
++            .map_err(|_|err(Failure::Deadline,Cleanup::Unconfirmed))?
++    }).await.map_err(|_|err(Failure::Owner,Cleanup::Unconfirmed))?
++}
++async fn run_owned(t:Target,case:Case)->Result<Evidence,ReportError>{
++    let early=|f|err(f,Cleanup::NotStarted);
++    let engine=t.engine;
++    let setup=acquire(&t).await.map_err(early)?; let writer=acquire(&t).await.map_err(early)?; let observer=acquire(&t).await.map_err(early)?;
++    let ia=preflight(&setup,&t).await.map_err(early)?; let ib=preflight(&writer,&t).await.map_err(early)?; let ic=preflight(&observer,&t).await.map_err(early)?; let a=session(&ia); let b=session(&ib); let c=session(&ic);
++    if a.id==b.id || a.id==c.id || b.id==c.id || a.lifetime.is_empty() || b.lifetime.is_empty() || c.lifetime.is_empty(){return Err(early(Failure::Preflight));}
++    let context=Context{run_case:format!("{:?}-{:?}",engine,case),engine:match engine{Engine::Pg=>oracle::Engine::PostgreSql,Engine::Ms=>oracle::Engine::SqlServer},case:match case{Case::Commit=>oracle::Case::Commit,Case::RollbackCallback=>oracle::Case::RollbackCallback}};
++    let mut trace=Trace{context:context.clone(),seq:0,events:vec![]};
++    let mut preflights=vec![];
++    for (sess, observed) in [(&a,&ia),(&b,&ib),(&c,&ic)] {let seq=trace.next(); preflights.push(Preflight{context:context.clone(),session:sess.clone(),seq,expected_database:t.database.clone(),observed_database:observed.database.clone(),trust_chain_verified:true,server_name_verified:true,encrypted:observed.encrypted,isolation:Isolation::ReadCommitted,rcsi:observed.rcsi,evidence_ref:format!("local-preflight-{seq}")});}
++    // CREATE without IF NOT EXISTS: a prior fixture rejects reuse; never drop/reset.
++    command(&setup,"CREATE TABLE rquery_tx_probe (id INTEGER NOT NULL PRIMARY KEY, label VARCHAR(64) NOT NULL)",Failure::Fixture).await.map_err(early)?;
++    insert(&setup,engine,1,"baseline").await.map_err(early)?;
++    let repo=GenericRepository::<Probe>::new(Arc::try_unwrap(observer).map_err(|_|early(Failure::Owner))?);
++    let baseline=trace.read(&c,ReadPhase::Baseline,rows(&repo).await.map_err(early)?);
++    if baseline.rows!=oracle::baseline(){return Err(early(Failure::Observation));}
++    trace.event(&b,"begin",Stage::BeginDispatch);
++    command(&writer,if engine==Engine::Pg{"BEGIN"}else{"BEGIN TRANSACTION"},Failure::BeginUnknown).await.map_err(|f|err(f,Cleanup::Unconfirmed))?;
++    trace.event(&b,"begin",Stage::BeginAck);trace.event(&b,"callback",Stage::CallbackStart);
++    let mut captured=None;
++    let outcome=async {
++        for (i,Row(id,label)) in oracle::inserts(context.case).into_iter().enumerate(){
++            let op=format!("insert-{}",i+1);trace.event(&b,&op,Stage::Admit);trace.event(&b,&op,Stage::Dispatch);
++            let n=insert(&writer,engine,id,&label).await.map_err(CallbackError::Scoped)?;
++            trace.event(&b,&op,Stage::InsertAck(n));
++        }
++        let before=trace.read(&c,ReadPhase::Before,rows(&repo).await.map_err(CallbackError::Scoped)?);
++        if before.rows!=oracle::baseline(){return Err(CallbackError::Scoped(Failure::Observation));}
++        captured=Some(before);
++        if case==Case::Commit{Ok(())}else{Err(CallbackError::Deliberate)}
++    }.await;
++    let terminal=match outcome {
++        Ok(())=>{trace.event(&b,"callback",Stage::CallbackOk);trace.event(&b,"commit",Stage::CommitHandoff);command(&writer,"COMMIT",Failure::CommitUnknown).await.map_err(|f|err(f,Cleanup::Unconfirmed))?;trace.event(&b,"commit",Stage::CommitAck);Terminal::Committed},
++        Err(CallbackError::Deliberate)=>{trace.event(&b,"callback",Stage::CallbackErr(oracle::CallbackError::Deliberate));trace.event(&b,"rollback",Stage::RollbackHandoff);command(&writer,"ROLLBACK",Failure::RollbackUnknown).await.map_err(|f|ReportError{primary:f,cleanup:Cleanup::Unconfirmed,callback:Some(CallbackError::Deliberate)})?;trace.event(&b,"rollback",Stage::RollbackAck);Terminal::RolledBackCallback(oracle::CallbackError::Deliberate)},
++        // Conservative: any unexpected operation failure retires local handles.
++        // No rollback acknowledgement is manufactured after uncertain dispatch.
++        Err(CallbackError::Scoped(f))=>return Err(err(f,Cleanup::Unconfirmed)),
++    };
++    drop(writer);
++    let done=||if case==Case::Commit{Cleanup::CommitAck}else{Cleanup::RollbackAck};
++    let before=captured.ok_or_else(||err(Failure::Observation,done()))?;
++    let after=trace.read(&c,ReadPhase::After,rows(&repo).await.map_err(|f|err(f,done()))?);
++    let evidence=Evidence{context,setup:a,writer:b,observer:c,preflight:preflights,baseline,before,after,events:trace.events,terminal,local_closed:true,remote:Remote::Unconfirmed};
++    oracle::verify(&evidence).map_err(|_|err(Failure::Oracle,done()))?;
++    Ok(evidence)
++}
++#[tokio::test] #[ignore = "isolated candidate; owner execution gate required"]
++async fn tx001_pg_commit(){assert!(run(Engine::Pg,Case::Commit).await.is_ok());}
++#[tokio::test] #[ignore = "isolated candidate; owner execution gate required"]
++async fn tx001_pg_rollback_callback(){assert!(run(Engine::Pg,Case::RollbackCallback).await.is_ok());}
++#[tokio::test] #[ignore = "isolated candidate; owner execution gate required"]
++async fn tx001_ms_commit(){assert!(run(Engine::Ms,Case::Commit).await.is_ok());}
++#[tokio::test] #[ignore = "isolated candidate; owner execution gate required"]
++async fn tx001_ms_rollback_callback(){assert!(run(Engine::Ms,Case::RollbackCallback).await.is_ok());}
+diff --git a/src/infrastructure/tx001_oracle.rs b/src/infrastructure/tx001_oracle.rs
+new file mode 100644
+--- /dev/null
++++ b/src/infrastructure/tx001_oracle.rs
+@@ -0,0 +1,113 @@
++//! Generic test-only oracle. No concrete adapter, no simulated engine.
++#![allow(dead_code)]
++use std::{future::Future, pin::Pin, sync::{Arc, Mutex}, time::Duration};
++pub type Fut<'a,T> = Pin<Box<dyn Future<Output=T> + Send + 'a>>;
++#[derive(Clone,Copy,Debug,PartialEq,Eq)] pub enum Engine { PostgreSql, SqlServer }
++#[derive(Clone,Copy,Debug,PartialEq,Eq)] pub enum Case { Commit, RollbackCallback }
++#[derive(Clone,Debug,PartialEq,Eq)] pub struct Row(pub i32,pub String);
++#[derive(Clone,Copy,Debug,PartialEq,Eq)] pub enum CallbackError { Deliberate, InsertFailed, ObservationFailed }
++#[derive(Clone,Copy,Debug,PartialEq,Eq)] pub enum Terminal { Committed, RolledBackCallback(CallbackError), Other }
++// Internal classification only; no public error variant or TASS ID.
++#[derive(Clone,Copy,Debug,PartialEq,Eq)] pub enum NativeClass { Duplicate, Other }
++#[derive(Clone,Debug,PartialEq,Eq)] pub struct Session { pub id:String, pub lifetime:String }
++#[derive(Clone,Copy,Debug,PartialEq,Eq)] pub enum Isolation { ReadCommitted }
++#[derive(Clone,Debug,PartialEq,Eq)] pub struct Context { pub run_case:String, pub engine:Engine, pub case:Case }
++#[derive(Clone,Debug,PartialEq,Eq)] pub struct Preflight {
++    pub context:Context, pub session:Session, pub seq:u64,
++    pub expected_database:String, pub observed_database:String,
++    pub trust_chain_verified:bool, pub server_name_verified:bool, pub encrypted:bool,
++    pub isolation:Isolation, pub rcsi:Option<bool>, pub evidence_ref:String,
++}
++#[derive(Clone,Copy,Debug,PartialEq,Eq)] pub enum ReadPhase { Baseline, Before, After }
++#[derive(Clone,Debug,PartialEq,Eq)] pub struct Read {
++    pub context:Context, pub session:Session, pub phase:ReadPhase,
++    pub record_id:String, pub seq:u64, pub rows:Vec<Row>, pub evidence_ref:String,
++}
++#[derive(Clone,Debug,PartialEq,Eq)] pub enum Stage {
++    BeginDispatch, BeginAck, CallbackStart, Admit, Dispatch, InsertAck(u64),
++    ReadAck(String), CallbackOk, CallbackErr(CallbackError), CommitHandoff, CommitAck,
++    RollbackHandoff, RollbackAck,
++}
++#[derive(Clone,Debug,PartialEq,Eq)] pub struct Event {
++    pub context:Context, pub session:Session, pub seq:u64, pub operation:String,
++    pub stage:Stage, pub evidence_ref:String,
++}
++#[derive(Clone,Debug,PartialEq,Eq)] pub enum Remote { ObservedRetired { original:Session, evidence_ref:String }, Unconfirmed }
++#[derive(Clone,Debug)] pub struct Evidence {
++    pub context:Context, pub setup:Session, pub writer:Session, pub observer:Session,
++    pub preflight:Vec<Preflight>, pub baseline:Read, pub before:Read, pub after:Read,
++    pub events:Vec<Event>, pub terminal:Terminal, pub local_closed:bool, pub remote:Remote,
++}
++#[derive(Clone,Copy,Debug,PartialEq,Eq)] pub enum Failure { Identity, Preflight, Rows, Events, Terminal, LocalClosure, Adapter, Deadline }
++#[derive(Clone,Copy,Debug)] pub struct Limits { pub operation:Duration, pub cleanup:Duration }
++fn row(id:i32,s:&str)->Row { Row(id,s.into()) }
++pub fn baseline()->Vec<Row>{vec![row(1,"baseline")]}
++pub fn inserts(case:Case)->Vec<Row>{match case {Case::Commit=>vec![row(10,"first"),row(11,"second")],Case::RollbackCallback=>vec![row(20,"rollback")]}}
++// Concrete implementation must use ORM mapping and actual scoped ORM execution.
++// All operations require bounded deadlines; owner must settle independently of caller.
++pub trait Scope: Send { fn insert<'a>(&'a mut self,row:&'a Row)->Fut<'a,Result<(),Failure>>; }
++pub trait Observer: Send { fn read_before<'a>(&'a mut self)->Fut<'a,Result<Read,Failure>>; }
++pub trait Adapter: Send {
++    fn prepare<'a>(&'a mut self,context:&'a Context,limits:Limits)->Fut<'a,Result<(),Failure>>;
++    fn transaction<'a,F>(&'a mut self,callback:F)->Fut<'a,Result<Terminal,Failure>>
++    where F:for<'tx> FnOnce(&'tx mut (dyn Scope+'tx), &'tx mut (dyn Observer+'tx))->Fut<'tx,Result<(),CallbackError>>+Send+'a;
++    fn collect<'a>(&'a mut self,terminal:Terminal)->Fut<'a,Result<Evidence,Failure>>;
++    // Must settle/close even after prepare/transaction/collect errors. No retry.
++    fn settle<'a>(&'a mut self,deadline:Duration)->Fut<'a,Result<(),Failure>>;
++}
++// The callback stores its actual observation outside the adapter's report.
++// The adapter cannot replace this record with a later read without detection.
++pub async fn run<A:Adapter>(a:&mut A,context:Context,limits:Limits)->Result<Evidence,Failure>{
++    if context.run_case.is_empty() || limits.operation.is_zero() || limits.cleanup.is_zero(){return Err(Failure::Adapter);}
++    let result=run_inner(a,context,limits).await;
++    let cleanup=a.settle(limits.cleanup).await;
++    match (result,cleanup) { (Ok(e),Ok(()))=>Ok(e), (Err(e),Ok(()))=>Err(e), (_,Err(e))=>Err(e) }
++}
++async fn run_inner<A:Adapter>(a:&mut A,context:Context,limits:Limits)->Result<Evidence,Failure>{
++    a.prepare(&context,limits).await?;
++    let captured=Arc::new(Mutex::new(None::<Read>));
++    let slot=Arc::clone(&captured); let case=context.case; let callback_context=context.clone();
++    let terminal=a.transaction(move |scope,observer| Box::pin(async move {
++        for r in inserts(case) { scope.insert(&r).await.map_err(|_|CallbackError::InsertFailed)?; }
++        let before=observer.read_before().await.map_err(|_|CallbackError::ObservationFailed)?;
++        if before.context!=callback_context || before.phase!=ReadPhase::Before || before.rows!=baseline(){return Err(CallbackError::ObservationFailed);}
++        *slot.lock().map_err(|_|CallbackError::ObservationFailed)?=Some(before);
++        match case {Case::Commit=>Ok(()),Case::RollbackCallback=>Err(CallbackError::Deliberate)}
++    })).await?;
++    let e=a.collect(terminal).await?;
++    let actual=captured.lock().map_err(|_|Failure::Adapter)?.take().ok_or(Failure::Rows)?;
++    if e.context!=context || e.terminal!=terminal || e.before!=actual{return Err(Failure::Adapter);}
++    verify(&e)?; Ok(e)
++}
++pub fn verify(e:&Evidence)->Result<(),Failure>{
++    let sessions=[&e.setup,&e.writer,&e.observer];
++    if sessions.iter().any(|s|s.id.is_empty()||s.lifetime.is_empty()) || e.setup.id==e.writer.id || e.setup.id==e.observer.id || e.writer.id==e.observer.id{return Err(Failure::Identity);}
++    let begin=e.events.first().ok_or(Failure::Events)?.seq;
++    if e.preflight.len()!=3{return Err(Failure::Preflight);}
++    let database=&e.preflight[0].expected_database;
++    for session in sessions {
++        let mut found=e.preflight.iter().filter(|p| &p.session==session);
++        let p=found.next().ok_or(Failure::Preflight)?;
++        if found.next().is_some() || p.context!=e.context || p.seq>=begin || database.is_empty() || &p.expected_database!=database || &p.observed_database!=database || !p.trust_chain_verified || !p.server_name_verified || !p.encrypted || p.evidence_ref.is_empty() || p.isolation!=Isolation::ReadCommitted || (e.context.engine==Engine::SqlServer && p.rcsi!=Some(true)) || (e.context.engine==Engine::PostgreSql && p.rcsi.is_some()){return Err(Failure::Preflight);}
++    }
++    let reads=[(&e.baseline,ReadPhase::Baseline),(&e.before,ReadPhase::Before),(&e.after,ReadPhase::After)];
++    for (r,phase) in reads {if r.context!=e.context || r.session!=e.observer || r.phase!=phase || r.record_id.is_empty() || r.evidence_ref.is_empty(){return Err(Failure::Rows);}}
++    if e.baseline.record_id==e.before.record_id || e.baseline.record_id==e.after.record_id || e.before.record_id==e.after.record_id || e.baseline.seq>=begin || e.preflight.iter().any(|p|p.seq>=e.baseline.seq){return Err(Failure::Events);}
++    let mut expected=baseline(); if e.context.case==Case::Commit{expected.extend(inserts(e.context.case));}
++    if e.baseline.rows!=baseline()||e.before.rows!=baseline()||e.after.rows!=expected{return Err(Failure::Rows);}
++    let mut stages=vec![("begin",Stage::BeginDispatch),("begin",Stage::BeginAck),("callback",Stage::CallbackStart),("insert-1",Stage::Admit),("insert-1",Stage::Dispatch),("insert-1",Stage::InsertAck(1))];
++    if e.context.case==Case::Commit{stages.extend([("insert-2",Stage::Admit),("insert-2",Stage::Dispatch),("insert-2",Stage::InsertAck(1))]);}
++    stages.push(("before",Stage::ReadAck(e.before.record_id.clone())));
++    match e.context.case {Case::Commit=>{if e.terminal!=Terminal::Committed{return Err(Failure::Terminal);} stages.extend([("callback",Stage::CallbackOk),("commit",Stage::CommitHandoff),("commit",Stage::CommitAck)]);},Case::RollbackCallback=>{if e.terminal!=Terminal::RolledBackCallback(CallbackError::Deliberate){return Err(Failure::Terminal);} stages.extend([("callback",Stage::CallbackErr(CallbackError::Deliberate)),("rollback",Stage::RollbackHandoff),("rollback",Stage::RollbackAck)]);}}
++    stages.push(("after",Stage::ReadAck(e.after.record_id.clone())));
++    if e.events.len()!=stages.len() || e.events.windows(2).any(|w|w[0].seq>=w[1].seq){return Err(Failure::Events);}
++    for (event,(op,stage)) in e.events.iter().zip(stages) {
++        let read=match op {"before"=>Some(&e.before),"after"=>Some(&e.after),_=>None};
++        let session=read.map(|r|&r.session).unwrap_or(&e.writer);
++        if event.context!=e.context || &event.session!=session || event.operation!=op || event.stage!=stage || event.evidence_ref.is_empty(){return Err(Failure::Events);}
++        if let Some(r)=read {if event.seq!=r.seq || event.evidence_ref!=r.evidence_ref{return Err(Failure::Events);}}
++    }
++    if !e.local_closed{return Err(Failure::LocalClosure);}
++    if let Remote::ObservedRetired{original,evidence_ref}=&e.remote {if original!=&e.writer || evidence_ref.is_empty(){return Err(Failure::Identity);}}
++    Ok(())
++}

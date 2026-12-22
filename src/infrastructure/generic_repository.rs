@@ -445,3 +445,7 @@ async fn execute(db: &Arc<DatabaseRef>, sql: &str, params: &[SqlParam]) -> Resul
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tx001_bridge.rs"]
+mod tx001_bridge;
