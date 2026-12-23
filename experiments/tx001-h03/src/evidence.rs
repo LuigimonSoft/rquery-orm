@@ -83,6 +83,11 @@ pub(crate) struct Session {
     pub rcsi: Observed<bool>,
     pub local: Observed<LocalDisposition>,
     pub transport: Observed<TransportDisposition>,
+    // Canonical v2 observations, independently reconstructed from verified bytes.
+    // These digests do not demonstrate certificate trust or remote closure.
+    pub tls_protocol_digest: Observed<Digest>,
+    pub tls_cipher_digest: Observed<Digest>,
+    pub transport_lifetime_digest: Observed<Digest>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

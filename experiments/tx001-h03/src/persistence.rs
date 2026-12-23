@@ -148,6 +148,7 @@ struct Draft {
     role: Slot<Digest>, version: Slot<Digest>, encrypted: Slot<bool>, database: Slot<Digest>,
     identity: Slot<SessionIdentity>, isolation: Slot<Isolation>, rcsi: Slot<bool>,
     local: Slot<LocalDisposition>, transport: Slot<TransportDisposition>,
+    tls_protocol: Slot<Digest>, tls_cipher: Slot<Digest>, transport_lifetime: Slot<Digest>,
 }
 impl Draft {
     fn bind(self, run: Digest, engine: Engine, file: Digest) -> Session {
@@ -167,6 +168,9 @@ impl Draft {
             rcsi: self.rcsi.bind(run, engine, file),
             local: self.local.bind(run, engine, file),
             transport: self.transport.bind(run, engine, file),
+            tls_protocol_digest: self.tls_protocol.bind(run, engine, file),
+            tls_cipher_digest: self.tls_cipher.bind(run, engine, file),
+            transport_lifetime_digest: self.transport_lifetime.bind(run, engine, file),
         }
     }
 }
@@ -212,11 +216,12 @@ fn encode_observation(enc: &mut Encoder, capture: &Capture, m: Option<&crate::ca
         skipped || capture.engine == Engine::PostgreSql, boolean);
     let local = enc.field(r, "local-release", capture.local, skipped, local);
     let transport = enc.field(r, "transport-close", capture.transport, skipped, transport);
-    let _ = enc.field(r, "tls-protocol-digest", tls_version, skipped, digest_text);
-    let _ = enc.field(r, "tls-cipher-digest", tls_cipher, skipped, digest_text);
-    let _ = enc.field(r, "transport-lifetime-digest", transport_lifetime,
+    let tls_protocol = enc.field(r, "tls-protocol-digest", tls_version, skipped, digest_text);
+    let tls_cipher = enc.field(r, "tls-cipher-digest", tls_cipher, skipped, digest_text);
+    let transport_lifetime = enc.field(r, "transport-lifetime-digest", transport_lifetime,
         skipped || capture.engine == Engine::PostgreSql, digest_text);
-    Ok(Draft { role, version, encrypted, database, identity, isolation, rcsi, local, transport })
+    Ok(Draft { role, version, encrypted, database, identity, isolation, rcsi, local, transport,
+        tls_protocol, tls_cipher, transport_lifetime })
 }
 
 fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -246,9 +251,7 @@ pub(crate) struct Persisted {
     directory: PathBuf,
     data_digest: Digest,
     manifest_digest: Digest,
-    // Bound only after successfully writing and reading back the files.
-    dedicated: Session,
-    observer: Session,
+    // No cached observations: subsequent consumers decode verified storage.
     fixture: Fixture,
 }
 impl Persisted {
@@ -263,17 +266,23 @@ impl Persisted {
     }
 
     pub(crate) fn assess(&self) -> io::Result<ReviewReadiness> {
-        self.verify()?;
+        let restored = self.reconstruct()?;
         let controls = [Control::UntrustedChain, Control::WrongServerName,
             Control::RequiredTlsUnavailable, Control::WrongDatabase, Control::MandatoryMetadataDenied]
             .map(|control| ControlRecord { control, rejection: Observed::NotRun,
                 comparable_positive_baseline: Observed::NotRun, no_application_work: Observed::NotRun });
-        Ok(evidence::assess(&self.fixture, &self.dedicated, &self.observer, &controls))
+        Ok(evidence::assess(&self.fixture, &restored.dedicated.session, &restored.observer.session, &controls))
     }
 
-    pub(crate) fn sessions(&self) -> io::Result<(&Session, &Session)> {
-        self.verify()?;
-        Ok((&self.dedicated, &self.observer))
+    pub(crate) fn reconstruct(&self) -> io::Result<ReconstructedArchive> {
+        let restored = reconstruct_archive(&self.directory, &self.fixture, self.manifest_digest)?;
+        if restored.data_digest != self.data_digest { return Err(invalid()); }
+        Ok(restored)
+    }
+
+    pub(crate) fn sessions(&self) -> io::Result<(Session, Session)> {
+        let restored = self.reconstruct()?;
+        Ok((restored.dedicated.session, restored.observer.session))
     }
 }
 
@@ -316,16 +325,29 @@ pub(crate) fn persist_pair(directory: &Path, fixture: &Fixture, pair: &PairCaptu
         File::open(parent)?.sync_all()?;
     }
     let saved = Persisted { directory: directory.to_owned(), fixture: *fixture,
-        data_digest, manifest_digest,
-        dedicated: dedicated.bind(fixture.run, fixture.engine, data_digest),
-        observer: observer.bind(fixture.run, fixture.engine, data_digest) };
-    saved.verify()?;
+        data_digest, manifest_digest };
+    // Compare the independent reader with the transient writer view. Neither
+    // the writer view nor the original pair is retained by Persisted.
+    let restored = saved.reconstruct()?;
+    if restored.dedicated.session != dedicated.bind(fixture.run, fixture.engine, data_digest)
+        || restored.observer.session != observer.bind(fixture.run, fixture.engine, data_digest)
+        || recorded_value(restored.dedicated.failure) != Some(pair.dedicated.failure)
+        || recorded_value(restored.observer.failure) != Some(pair.observer.failure)
+        || recorded_value(restored.distinct_ids) != pair.distinct_ids {
+        return Err(invalid());
+    }
     Ok(saved)
 }
 
 // Offline verifier usable by an independent reader retaining the expected
 // manifest digest externally. Also checks framing and monotonic sequences.
 pub(crate) fn verify_archive(directory: &Path, fixture: &Fixture, expected_manifest: Digest) -> io::Result<Digest> {
+    Ok(read_verified_archive(directory, fixture, expected_manifest)?.0)
+}
+
+// Return the exact verified bytes, rather than re-reading unverified contents
+// during typed reconstruction. The trusted private directory assumption remains.
+fn read_verified_archive(directory: &Path, fixture: &Fixture, expected_manifest: Digest) -> io::Result<(Digest, Vec<u8>)> {
     let data = read_bounded(&directory.join(DATA))?;
     let manifest = read_bounded(&directory.join(MANIFEST))?;
     let data_digest = sha256(&data)?;
@@ -348,7 +370,7 @@ pub(crate) fn verify_archive(directory: &Path, fixture: &Fixture, expected_manif
         if fields.len() != 4 || fields[0] != (i + 1).to_string()
             || fields[1] != role || fields[2] != key || !valid_value(key, fields[3]) { return Err(invalid()); }
     }
-    Ok(data_digest)
+    Ok((data_digest, data))
 }
 
 fn valid_value(key: &str, value: &str) -> bool {
@@ -373,15 +395,141 @@ fn valid_value(key: &str, value: &str) -> bool {
     }
 }
 
+
+ // A typed offline view of verified canonical observations, not a runtime
+ // attestation. "none-recorded" is a recorded absence of a failure token,
+ // not proof of successful capture. Unknown/not-run states stay distinct.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ReconstructedSession {
+    pub session: Session,
+    pub failure: Observed<Option<Failure>>,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ReconstructedArchive {
+    pub data_digest: Digest,
+    pub manifest_digest: Digest,
+    pub fixture: Fixture,
+    pub dedicated: ReconstructedSession,
+    pub observer: ReconstructedSession,
+    pub distinct_ids: Observed<bool>,
+}
+
+fn recorded_value<T: Copy>(item: Observed<T>) -> Option<T> {
+    match item { Observed::Recorded { value, .. } => Some(value), _ => None }
+}
+fn decode_bool(s: &str) -> io::Result<bool> {
+    match s { "true" => Ok(true), "false" => Ok(false), _ => Err(invalid()) }
+}
+fn decode_identity(s: &str) -> io::Result<SessionIdentity> {
+    let (pid, lifetime) = s.split_once(':').ok_or_else(invalid)?;
+    let process_id = pid.parse::<u64>().map_err(|_| invalid())?;
+    if process_id.to_string() != pid { return Err(invalid()); }
+    Ok(SessionIdentity { process_id, lifetime: parse_digest(lifetime)? })
+}
+fn decode_isolation(s: &str) -> io::Result<Isolation> {
+    match s { "read-committed" => Ok(Isolation::ReadCommitted), "other" => Ok(Isolation::Other), _ => Err(invalid()) }
+}
+fn decode_local(s: &str) -> io::Result<LocalDisposition> {
+    match s { "released" => Ok(LocalDisposition::Released), "unconfirmed" => Ok(LocalDisposition::Unconfirmed), _ => Err(invalid()) }
+}
+fn decode_transport(s: &str) -> io::Result<TransportDisposition> {
+    match s { "closed-observed" => Ok(TransportDisposition::ClosedObserved), "unconfirmed" => Ok(TransportDisposition::Unconfirmed), _ => Err(invalid()) }
+}
+fn decode_failure(s: &str) -> io::Result<Option<Failure>> {
+    Ok(Some(match s {
+        "none-recorded" => return Ok(None),
+        "connect-deadline" => Failure::ConnectDeadline,
+        "acquire-unattributed" => Failure::AcquireUnattributed,
+        "query-deadline" => Failure::QueryDeadline,
+        "metadata-unavailable" => Failure::MetadataUnavailable,
+        "invalid-metadata" => Failure::InvalidMetadata,
+        "wrong-database" => Failure::WrongDatabase,
+        "wrong-role" => Failure::WrongRole,
+        "precondition-failed" => Failure::PreconditionFailed,
+        "close-unconfirmed" => Failure::CloseUnconfirmed,
+        "peer-unavailable" => Failure::PeerUnavailable,
+        _ => return Err(invalid()),
+    }))
+}
+
+struct ArchiveReader<'a> {
+    // These lines come only from one fully verified immutable byte buffer.
+    records: Vec<&'a str>,
+    fixture: &'a Fixture,
+    digest: Digest,
+}
+impl ArchiveReader<'_> {
+    fn read<T: Copy>(&self, index: usize, role: &str, field: &str,
+        parse: impl FnOnce(&str) -> io::Result<T>) -> io::Result<Observed<T>> {
+        let line = self.records.get(index).ok_or_else(invalid)?;
+        let mut parts = line.split('\t');
+        let sequence = u64::try_from(index + 1).map_err(|_| invalid())?;
+        if parts.next() != Some(sequence.to_string().as_str())
+            || parts.next() != Some(role) || parts.next() != Some(field) { return Err(invalid()); }
+        let value = parts.next().ok_or_else(invalid)?;
+        if parts.next().is_some() || !valid_value(field, value) { return Err(invalid()); }
+        match value {
+            "unavailable" => Ok(Observed::Unavailable),
+            "not-run" => Ok(Observed::NotRun),
+            _ => Ok(Observed::Recorded { value: parse(value)?, evidence: EvidenceRef {
+                run: self.fixture.run, engine: self.fixture.engine, file: self.digest, sequence,
+            } }),
+        }
+    }
+    fn session(&self, offset: usize, r: &str) -> io::Result<ReconstructedSession> {
+        // Keep canonical order and exact field names explicit; each reference
+        // is obtained from a record, never from a caller's in-memory claims.
+        Ok(ReconstructedSession {
+            failure: self.read(offset,r,"failure",decode_failure)?,
+            session: Session {
+                role: self.read(offset+1,r,"ordinary-role",parse_digest)?,
+                ordinary_permissions: self.read(offset+2,r,"ordinary-permissions",decode_bool)?,
+                fixture_binding: self.read(offset+3,r,"fixture-binding",parse_digest)?,
+                server_version: self.read(offset+4,r,"version",parse_digest)?,
+                tls_destination: self.read(offset+5,r,"tls-destination",parse_digest)?,
+                certificate_profile: self.read(offset+6,r,"certificate-profile",parse_digest)?,
+                tls_chain_validated: self.read(offset+7,r,"tls-chain",decode_bool)?,
+                tls_name_validated: self.read(offset+8,r,"tls-name",decode_bool)?,
+                transport_encrypted: self.read(offset+9,r,"effective-encryption",decode_bool)?,
+                database: self.read(offset+10,r,"database",parse_digest)?,
+                identity: self.read(offset+11,r,"session-identity",decode_identity)?,
+                isolation: self.read(offset+12,r,"isolation",decode_isolation)?,
+                rcsi: self.read(offset+13,r,"rcsi",decode_bool)?,
+                local: self.read(offset+14,r,"local-release",decode_local)?,
+                transport: self.read(offset+15,r,"transport-close",decode_transport)?,
+                tls_protocol_digest: self.read(offset+16,r,"tls-protocol-digest",parse_digest)?,
+                tls_cipher_digest: self.read(offset+17,r,"tls-cipher-digest",parse_digest)?,
+                transport_lifetime_digest: self.read(offset+18,r,"transport-lifetime-digest",parse_digest)?,
+            },
+        })
+    }
+}
+
+// Independent reader needs only an archive directory, the expected declaration
+// and a separately supplied manifest digest. It never needs a PairCapture,
+// Draft, Persisted or runtime connection. The caller's expected digest is
+// not evidence that independent custody actually took place.
+pub(crate) fn reconstruct_archive(directory: &Path, fixture: &Fixture,
+    expected_manifest: Digest) -> io::Result<ReconstructedArchive> {
+    let (digest, data) = read_verified_archive(directory, fixture, expected_manifest)?;
+    let text = std::str::from_utf8(&data).map_err(|_| invalid())?;
+    let reader = ArchiveReader { records: text.lines().skip(3).collect(), fixture, digest };
+    Ok(ReconstructedArchive {
+        data_digest: digest, manifest_digest: expected_manifest, fixture: *fixture,
+        dedicated: reader.session(0,"dedicated")?,
+        observer: reader.session(KEYS.len(),"observer")?,
+        distinct_ids: reader.read(2*KEYS.len(),"pair","distinct-ids",decode_bool)?,
+    })
+}
+
 // Resolve one reference against the verified canonical record. The caller
 // supplies the expected role, field and canonical value, not a free-form query.
 pub(crate) fn verify_reference(directory: &Path, fixture: &Fixture, expected_manifest: Digest,
     reference: EvidenceRef, role_label: &str, field: &str, value: &str) -> io::Result<()> {
     if reference.run != fixture.run || reference.engine != fixture.engine || reference.sequence == 0
         || !valid_value(field, value) { return Err(invalid()); }
-    let digest = verify_archive(directory, fixture, expected_manifest)?;
-    let data = read_bounded(&directory.join(DATA))?;
-    if digest != reference.file || sha256(&data)? != digest { return Err(invalid()); }
+    let (digest, data) = read_verified_archive(directory, fixture, expected_manifest)?;
+    if digest != reference.file { return Err(invalid()); }
     let text = std::str::from_utf8(&data).map_err(|_| invalid())?;
     let index = usize::try_from(reference.sequence - 1).map_err(|_| invalid())?;
     let record = text.lines().skip(3).nth(index).ok_or_else(invalid)?;
@@ -1498,6 +1646,157 @@ mod offline_tests {
             assert_eq!(report.fixture_mismatches,vec![FixtureMismatch { role:r,field:FixtureField::Version,
                 first_event:if engine == Engine::PostgreSql {9} else {11} }]);
             assert_eq!(report.review,JournalReview::BlockedFixtureMismatch);
+        }
+    }
+
+    fn assert_archive_value<T: Copy + PartialEq + std::fmt::Debug>(
+        item: Observed<T>, value: T, f: &Fixture, digest: Digest, sequence: u64,
+    ) {
+        assert_eq!(item, Observed::Recorded { value, evidence: EvidenceRef {
+            run: f.run, engine: f.engine, file: digest, sequence,
+        } });
+    }
+
+    #[test]
+    fn reconstructed_partial_archive_survives_writer_and_pair_drop() {
+        let t = Temp::new(); let f = fixture(); let path = t.0.join("detached-partial");
+        let (data, manifest) = {
+            let p = pair();
+            let writer = persist_pair(&path,&f,&p).unwrap();
+            writer.digests()
+        };
+        let restored = reconstruct_archive(&path,&f,manifest).unwrap();
+        assert_eq!(restored.fixture,f);
+        assert_eq!(restored.data_digest,data); assert_eq!(restored.manifest_digest,manifest);
+        assert_archive_value(restored.dedicated.failure,Some(Failure::MetadataUnavailable),&f,data,1);
+        assert_archive_value(restored.observer.failure,Some(Failure::PeerUnavailable),&f,data,20);
+        assert_archive_value(restored.dedicated.session.local,LocalDisposition::Released,&f,data,15);
+        assert_archive_value(restored.dedicated.session.transport,TransportDisposition::Unconfirmed,&f,data,16);
+        let d = restored.dedicated.session; let o = restored.observer.session;
+        assert_eq!(d.database,Observed::Unavailable); assert_eq!(o.database,Observed::NotRun);
+        assert_eq!(d.identity,Observed::Unavailable); assert_eq!(o.identity,Observed::NotRun);
+        assert_eq!(d.transport_encrypted,Observed::Unavailable); assert_eq!(o.transport_encrypted,Observed::NotRun);
+        assert_eq!(d.rcsi,Observed::NotRun); assert_eq!(o.rcsi,Observed::NotRun);
+        assert_eq!(d.tls_protocol_digest,Observed::Unavailable); assert_eq!(o.tls_protocol_digest,Observed::NotRun);
+        assert_eq!(d.tls_cipher_digest,Observed::Unavailable); assert_eq!(o.tls_cipher_digest,Observed::NotRun);
+        assert_eq!(d.transport_lifetime_digest,Observed::NotRun); assert_eq!(o.transport_lifetime_digest,Observed::NotRun);
+        assert_eq!(d.ordinary_permissions,Observed::Unavailable); assert_eq!(o.ordinary_permissions,Observed::Unavailable);
+        assert_eq!(restored.distinct_ids,Observed::Unavailable);
+    }
+
+    #[test]
+    fn reconstructed_complete_archive_retains_typed_fields_and_references_both_engines() {
+        let t = Temp::new();
+        for (i,engine) in [Engine::PostgreSql,Engine::SqlServer].into_iter().enumerate() {
+            let path = t.0.join(format!("detached-complete-{i}"));
+            let f = semantic_fixture(engine);
+            let (data,manifest) = {
+                let mut captures = Vec::new();
+                for (r,pid) in [(Role::Dedicated,42),(Role::Observer,43)] {
+                    let mut m = semantic_metadata(engine,r,pid);
+                    if engine == Engine::SqlServer {
+                        m.encrypted = Some(true); m.transport_lifetime = Some(format!("synthetic-connect-{pid}"));
+                    }
+                    let db = m.database.clone(); let mut c = Capture::acquired(engine,r);
+                    c.record(m,&db); c.finish(if engine == Engine::PostgreSql {
+                        TransportDisposition::ClosedObserved
+                    } else { TransportDisposition::Unconfirmed });
+                    captures.push(c);
+                }
+                let b = captures.pop().unwrap(); let a = captures.pop().unwrap();
+                let p = PairCapture::new(a,b);
+                let writer = persist_pair(&path,&f,&p).unwrap();
+                assert!(matches!(writer.assess().unwrap(),ReviewReadiness::Blocked(_)));
+                writer.digests()
+            };
+            let restored = reconstruct_archive(&path,&f,manifest).unwrap();
+            assert_archive_value(restored.distinct_ids,true,&f,data,39);
+            for (r,role_digest,pid,base) in [
+                (restored.dedicated,f.dedicated_role,42,0),
+                (restored.observer,f.observer_role,43,19),
+            ] {
+                let s = r.session;
+                let failure = if engine == Engine::SqlServer { Some(Failure::CloseUnconfirmed) } else { None };
+                assert_archive_value(r.failure,failure,&f,data,base+1);
+                assert_archive_value(s.role,role_digest,&f,data,base+2);
+                assert_archive_value(s.server_version,f.version,&f,data,base+5);
+                assert_archive_value(s.transport_encrypted,true,&f,data,base+10);
+                assert_archive_value(s.database,f.database,&f,data,base+11);
+                assert_archive_value(s.identity,SessionIdentity { process_id:pid,
+                    lifetime:sha256(format!("synthetic-life-{pid}").as_bytes()).unwrap() },&f,data,base+12);
+                assert_archive_value(s.isolation,Isolation::ReadCommitted,&f,data,base+13);
+                assert_archive_value(s.local,LocalDisposition::Released,&f,data,base+15);
+                if engine == Engine::SqlServer {
+                    assert_archive_value(s.rcsi,true,&f,data,base+14);
+                    assert_archive_value(s.transport,TransportDisposition::Unconfirmed,&f,data,base+16);
+                    assert_archive_value(s.transport_lifetime_digest,sha256(format!("synthetic-connect-{pid}").as_bytes()).unwrap(),&f,data,base+19);
+                    assert_eq!(s.tls_protocol_digest,Observed::Unavailable);
+                    assert_eq!(s.tls_cipher_digest,Observed::Unavailable);
+                } else {
+                    assert_archive_value(s.transport,TransportDisposition::ClosedObserved,&f,data,base+16);
+                    assert_archive_value(s.tls_protocol_digest,sha256(b"synthetic-protocol").unwrap(),&f,data,base+17);
+                    assert_archive_value(s.tls_cipher_digest,sha256(b"synthetic-cipher").unwrap(),&f,data,base+18);
+                    assert_eq!(s.rcsi,Observed::NotRun); assert_eq!(s.transport_lifetime_digest,Observed::NotRun);
+                }
+                assert_eq!(s.ordinary_permissions,Observed::Unavailable);
+                assert_eq!(s.fixture_binding,Observed::Unavailable);
+                assert_eq!(s.tls_destination,Observed::Unavailable);
+                assert_eq!(s.certificate_profile,Observed::Unavailable);
+                assert_eq!(s.tls_chain_validated,Observed::Unavailable);
+                assert_eq!(s.tls_name_validated,Observed::Unavailable);
+            }
+        }
+    }
+
+    #[test]
+    fn reconstructed_archive_rejects_altered_content_manifest_and_declared_fixture() {
+        let t = Temp::new(); let f = fixture(); let path = t.0.join("detached-corruption");
+        let (_,expected) = persist_pair(&path,&f,&pair()).unwrap().digests();
+        let data_file = path.join(DATA); let manifest_file = path.join(MANIFEST);
+        let original_data = fs::read(&data_file).unwrap(); let original_manifest = fs::read(&manifest_file).unwrap();
+        assert!(reconstruct_archive(&path,&f,expected).is_ok());
+        let mut wrong = f; wrong.run = Digest([99;32]);
+        assert!(reconstruct_archive(&path,&wrong,expected).is_err());
+        wrong = f; wrong.engine = Engine::SqlServer;
+        assert!(reconstruct_archive(&path,&wrong,expected).is_err());
+        assert!(reconstruct_archive(&path,&f,Digest([0;32])).is_err());
+        let changed = String::from_utf8(original_data.clone()).unwrap()
+            .replace("\tfailure\tmetadata-unavailable\n","\tfailure\tinvalid-metadata\n");
+        assert_ne!(changed.as_bytes(),original_data.as_slice());
+        let changed_digest = sha256(changed.as_bytes()).unwrap();
+        let new_manifest = manifest_bytes(&f,changed_digest,changed.len());
+        fs::write(&data_file,&changed).unwrap(); fs::write(&manifest_file,&new_manifest).unwrap();
+        // A self-consistent replacement still fails against the separately retained digest.
+        assert!(reconstruct_archive(&path,&f,expected).is_err());
+        fs::write(&data_file,&original_data).unwrap(); fs::write(&manifest_file,&original_manifest).unwrap();
+        assert!(reconstruct_archive(&path,&f,expected).is_ok());
+        fs::remove_file(&manifest_file).unwrap();
+        assert!(reconstruct_archive(&path,&f,expected).is_err());
+        fs::write(&manifest_file,&original_manifest).unwrap(); fs::remove_file(&data_file).unwrap();
+        assert!(reconstruct_archive(&path,&f,expected).is_err());
+    }
+
+    #[test]
+    fn reconstructed_archive_rejects_noncanonical_records_even_with_matching_digests() {
+        let t = Temp::new(); let f = fixture(); let path = t.0.join("detached-grammar");
+        let (_,expected) = persist_pair(&path,&f,&pair()).unwrap().digests();
+        let original = fs::read_to_string(path.join(DATA)).unwrap();
+        assert!(reconstruct_archive(&path,&f,expected).is_ok());
+        for malformed in [
+            original.replace("1\tdedicated\tfailure","01\tdedicated\tfailure"),
+            original.replace("1\tdedicated\tfailure","1\tobserver\tfailure"),
+            original.replace("\tordinary-role\t","\tversion\t"),
+            original.replace("\tordinary-permissions\tunavailable","\tordinary-permissions\ttrue"),
+            original.replace("\tlocal-release\treleased","\tlocal-release\tunknown"),
+            original.replace("h03-capture-v2","h03-capture-v1"),
+        ] {
+            assert_ne!(malformed,original);
+            let digest = sha256(malformed.as_bytes()).unwrap();
+            let manifest = manifest_bytes(&f,digest,malformed.len());
+            let supplied = sha256(manifest.as_bytes()).unwrap();
+            fs::write(path.join(DATA),malformed).unwrap(); fs::write(path.join(MANIFEST),manifest).unwrap();
+            assert!(verify_archive(&path,&f,supplied).is_err());
+            assert!(reconstruct_archive(&path,&f,supplied).is_err());
         }
     }
 }

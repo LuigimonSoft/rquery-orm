@@ -1,4 +1,4 @@
-# H03-CAP-F01 — offline evidence persistence v1
+# H03-CAP-F01 — offline evidence persistence (historical v1 description)
 
 Base: 3eca1b3def0f27d394bf10bf90cdbfc55e940e25. Scope: experimental package only.
 Neither driver coordinator, Cargo manifest/lock, V3, nor disabled main behavior changes.
@@ -54,3 +54,32 @@ hashing of real metadata, tests or engines are executed as part of this change.
 The offline archive checker validates bytes and record grammar, not authenticity.
 
 CI: existing compile-only `cargo check --locked --bin tx001-h03`.
+
+## PERSIST-F01-A — independent archive reconstruction (v2)
+
+The historical v1 description above is not the current format or CI. The
+experimental journal and archive now use v2; the current CI is standalone
+`cargo check` plus synthetic offline persistence tests. The journal's
+incremental recovery and causal assessment remain unchanged.
+
+The v2 archive comprises `capture.v2` and `manifest.v2`, with 19 canonical
+fields for each session followed by the distinct-ids observation for the pair.
+`reconstruct_archive(directory, expected_fixture, expected_manifest_digest)`
+first verifies the exact manifest, the data digest, framing, sequence, field
+order and grammar, then reconstructs all typed observations and references
+from the same verified byte buffer. No writer, in-memory PairCapture, or
+connection is required. The transport-lifetime, TLS protocol and TLS cipher
+digests are retained in the typed Session; failure tokens and distinct IDs
+are retained separately. A recorded none-recorded failure token does not
+assert success. Unavailable and not-run remain distinct.
+
+`Persisted` no longer retains typed sessions. Its session access and offline
+assessment both reconstruct verified storage. The writer compares the typed
+readback against its transient encoding view before returning. An independent
+reader can work after the original writer and pair are destroyed.
+
+This intervention does not supply independent custody or authenticity of the
+expected manifest digest, reconstruct typed journal events, authenticate
+fixtures/TLS, establish remote session closure, or authorize any runtime
+consumer. The existing trusted private directory assumption remains. The
+v2 byte format is unchanged and v1 is not silently reinterpreted.
