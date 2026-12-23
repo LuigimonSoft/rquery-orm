@@ -98,17 +98,20 @@ pub(crate) async fn capture_pair(dedicated_password: &str, observer_password: &s
             Capture::not_acquired(Engine::PostgreSql, Role::Dedicated, e),
             Capture::not_acquired(Engine::PostgreSql, Role::Observer, Failure::PeerUnavailable)),
     };
+    let mut first = observe_capture(&a, Role::Dedicated, &budget).await;
+    // Stop before observer acquisition on any detected mandatory failure.
+    if first.failure.is_some() {
+        first.finish(a.close(&budget).await);
+        return PairCapture::new(first, Capture::not_acquired(Engine::PostgreSql, Role::Observer, Failure::PeerUnavailable));
+    }
     let b = match Session::acquire(Role::Observer, observer_password, &budget).await {
         Ok(s) => s,
         Err(e) => {
-            let mut first = Capture::acquired(Engine::PostgreSql, Role::Dedicated);
-            first.failure = Some(Failure::PeerUnavailable);
             first.finish(a.close(&budget).await);
             return PairCapture::new(first, Capture::not_acquired(Engine::PostgreSql, Role::Observer, e));
         }
     };
-    // Both owned sessions remain alive while the metadata is obtained.
-    let mut first = observe_capture(&a, Role::Dedicated, &budget).await;
+    // Keep the dedicated owner alive during observer observation.
     let mut second = observe_capture(&b, Role::Observer, &budget).await;
     let (a_close, b_close) = tokio::join!(a.close(&budget), b.close(&budget));
     first.finish(a_close);

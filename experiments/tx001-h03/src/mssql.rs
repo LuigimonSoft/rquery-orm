@@ -99,17 +99,21 @@ pub(crate) async fn capture_pair(dedicated_password: &str, observer_password: &s
             Capture::not_acquired(Engine::SqlServer, Role::Dedicated, e),
             Capture::not_acquired(Engine::SqlServer, Role::Observer, Failure::PeerUnavailable)),
     };
+    let mut first = observe_capture(&mut a, Role::Dedicated, &budget).await;
+    // Stop before observer acquisition on any detected mandatory failure.
+    if first.failure.is_some() {
+        drop(a);
+            first.finish(TransportDisposition::Unconfirmed);
+        return PairCapture::new(first, Capture::not_acquired(Engine::SqlServer, Role::Observer, Failure::PeerUnavailable));
+    }
     let mut b = match acquire(Role::Observer, observer_password, &budget).await {
         Ok(s) => s,
         Err(e) => {
-            let mut first = Capture::acquired(Engine::SqlServer, Role::Dedicated);
-            first.failure = Some(Failure::PeerUnavailable);
             drop(a);
             first.finish(TransportDisposition::Unconfirmed);
             return PairCapture::new(first, Capture::not_acquired(Engine::SqlServer, Role::Observer, e));
         }
     };
-    let mut first = observe_capture(&mut a, Role::Dedicated, &budget).await;
     let mut second = observe_capture(&mut b, Role::Observer, &budget).await;
     // Synchronous local release is not independently observed transport closure.
     drop(a);
