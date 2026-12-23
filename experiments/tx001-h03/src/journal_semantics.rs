@@ -7,8 +7,19 @@ pub(crate) enum SemanticState { Incomplete, Complete, Invalid, Unavailable }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum JournalReview {
     BlockedStructure, BlockedSemantics, BlockedInterrupted,
-    BlockedCapture, BlockedIndependentEvidence,
+    BlockedCapture, BlockedFixtureMismatch, BlockedFixtureIncomplete, BlockedIndependentEvidence,
 }
+// Correspondence with the bound declaration is independent of capture validity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FixtureField { Database, Role, Version }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FixtureMismatch {
+    pub role: Role,
+    pub field: FixtureField,
+    pub first_event: usize,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FixtureConsistency { Unobserved, Partial, Consistent, Discrepant }
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct SemanticAssessment {
     pub structural: JournalState,
@@ -18,6 +29,11 @@ pub(crate) struct SemanticAssessment {
     pub reason: Option<&'static str>,
     pub expected_tip_matched: bool,
     pub review: JournalReview,
+    // Only internal digest correspondence, not external fixture attestation.
+    pub fixture_consistency: FixtureConsistency,
+    pub fixture_observed_fields: usize,
+    pub fixture_mismatches: Vec<FixtureMismatch>,
+    pub capture_failed: bool,
 }
 
 const FAIL: usize = 0;
@@ -180,6 +196,7 @@ impl<'a> Machine<'a> {
                 } else { previous.values[FAIL] }) => State::Settled(s),
             _ => return Err("invalid-snapshot-transition-or-values"),
         };
+        self.failed |= s.values[FAIL] != "none-recorded";
         self.sessions[role] = next;
         Ok(())
     }
@@ -196,6 +213,7 @@ impl<'a> Machine<'a> {
         if body.lines().nth(2 * KEYS.len()).and_then(|l| l.split('\t').nth(3)) != Some(distinct) {
             return Err("terminal-distinct-ids-mismatch");
         }
+        let mut failed = self.failed;
         for (snapshot, terminal) in [(a,d), (b,o)] {
             let failure = if distinct == "false" && snapshot.values[FAIL] == "none-recorded" {
                 "precondition-failed"
@@ -203,8 +221,9 @@ impl<'a> Machine<'a> {
             if !terminal.same_except(snapshot, &[FAIL]) || terminal.values[FAIL] != failure {
                 return Err("terminal-snapshot-mismatch");
             }
-            self.failed |= failure != "none-recorded";
+            failed |= failure != "none-recorded";
         }
+        self.failed = failed;
         self.terminal = true;
         Ok(())
     }
@@ -225,6 +244,33 @@ impl<'a> Machine<'a> {
     }
 }
 
+// Compare observations only after structural and causal validation. Never
+// count unavailable/not-run fields as matches or interpret a digest match as
+// proof of origin. Causal invariants ensure later snapshots cannot rewrite
+// the accepted metadata; report each role/field discrepancy once.
+fn observe_fixture(f: &Fixture, event: &str, seq: usize, seen: &mut [[bool; 3]; 2],
+    mismatches: &mut Vec<FixtureMismatch>) {
+    let Some((head, body)) = event.split_once('\n') else { return; };
+    let (role, slot) = match head {
+        "snapshot\tdedicated" | "basic-provisional\tdedicated" => (Role::Dedicated, 0),
+        "snapshot\tobserver" | "basic-provisional\tobserver" => (Role::Observer, 1),
+        _ => return, // terminal must match the already evaluated snapshots
+    };
+    let Some(snapshot) = Snapshot::parse(body.lines()) else { return; };
+    for (i, (index, field, expected)) in [
+        (DB, FixtureField::Database, f.database),
+        (ROLE, FixtureField::Role, if slot == 0 { f.dedicated_role } else { f.observer_role }),
+        (VERSION, FixtureField::Version, f.version),
+    ].into_iter().enumerate() {
+        if let Ok(observed) = parse_digest(snapshot.values[index]) {
+            seen[slot][i] = true;
+            if observed != expected && !mismatches.iter().any(|m| m.role == role && m.field == field) {
+                mismatches.push(FixtureMismatch { role, field, first_event: seq });
+            }
+        }
+    }
+}
+
 pub(super) fn assess(recovered: &Recovered) -> SemanticAssessment {
     let mut report = SemanticAssessment {
         structural: recovered.state,
@@ -232,8 +278,11 @@ pub(super) fn assess(recovered: &Recovered) -> SemanticAssessment {
         expected_tip_matched: recovered.state != JournalState::Corrupt
             && recovered.expected_tip == Some(recovered.tip),
         review: JournalReview::BlockedInterrupted,
+        fixture_consistency: FixtureConsistency::Unobserved,
+        fixture_observed_fields: 0, fixture_mismatches: Vec::new(), capture_failed: false,
     };
     let mut machine = Machine::new();
+    let mut fixture_seen = [[false; 3]; 2];
     match Expected::new(recovered.fixture.engine) {
         Ok(expected) => {
             for (i, event) in recovered.records.iter().enumerate() {
@@ -244,15 +293,24 @@ pub(super) fn assess(recovered: &Recovered) -> SemanticAssessment {
                     break;
                 }
                 report.valid_events += 1;
+                observe_fixture(&recovered.fixture, event, i+1, &mut fixture_seen, &mut report.fixture_mismatches);
             }
             if report.semantic != SemanticState::Invalid && machine.terminal { report.semantic = SemanticState::Complete; }
         }
         Err(_) => { report.semantic = SemanticState::Unavailable; report.reason = Some("semantic-hashing-unavailable"); }
     }
+    report.capture_failed = machine.failed;
+    report.fixture_observed_fields = fixture_seen.iter().flatten().filter(|seen| **seen).count();
+    report.fixture_consistency = if !report.fixture_mismatches.is_empty() { FixtureConsistency::Discrepant }
+        else if report.fixture_observed_fields == 6 { FixtureConsistency::Consistent }
+        else if report.fixture_observed_fields != 0 { FixtureConsistency::Partial }
+        else { FixtureConsistency::Unobserved };
     report.review = if recovered.state == JournalState::Corrupt { JournalReview::BlockedStructure }
         else if matches!(report.semantic, SemanticState::Invalid | SemanticState::Unavailable) { JournalReview::BlockedSemantics }
+        else if report.fixture_consistency == FixtureConsistency::Discrepant { JournalReview::BlockedFixtureMismatch }
         else if recovered.state != JournalState::Terminal || report.semantic != SemanticState::Complete { JournalReview::BlockedInterrupted }
         else if machine.failed { JournalReview::BlockedCapture }
+        else if report.fixture_consistency != FixtureConsistency::Consistent { JournalReview::BlockedFixtureIncomplete }
         else { JournalReview::BlockedIndependentEvidence };
     // Even a complete, consistent, externally matched chain lacks independent
     // proof of transport trust, ordinary permissions, fixture identity, timing,

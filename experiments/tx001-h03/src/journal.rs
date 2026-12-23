@@ -9,7 +9,8 @@ use std::future::Future;
 
 #[path = "journal_semantics.rs"]
 mod semantics;
-pub(crate) use semantics::{SemanticAssessment, SemanticState, JournalReview};
+pub(crate) use semantics::{SemanticAssessment, SemanticState, JournalReview,
+    FixtureConsistency, FixtureField, FixtureMismatch};
 
 const MAX_EVENTS: usize = 32;
 

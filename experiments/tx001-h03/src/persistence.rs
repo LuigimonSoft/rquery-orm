@@ -944,6 +944,20 @@ mod offline_tests {
         assert!(!polled.get());
     }
 
+    // The older structural-only fixtures use placeholder digests. Semantic
+    // success tests must bind the declaration to the synthetic observations.
+    fn semantic_fixture(engine: Engine) -> Fixture {
+        let mut f = fixture();
+        f.engine = engine;
+        let d = semantic_metadata(engine, Role::Dedicated, 42);
+        let o = semantic_metadata(engine, Role::Observer, 43);
+        f.database = sha256(d.database.as_bytes()).unwrap();
+        f.version = sha256(d.version.as_bytes()).unwrap();
+        f.dedicated_role = sha256(d.login.as_bytes()).unwrap();
+        f.observer_role = sha256(o.login.as_bytes()).unwrap();
+        f
+    }
+
     fn semantic_metadata(engine: Engine, role: Role, id: u64) -> crate::capture::Metadata {
         crate::capture::Metadata {
             database: match engine { Engine::PostgreSql => crate::postgres::DATABASE, Engine::SqlServer => crate::mssql::DATABASE }.into(),
@@ -988,7 +1002,7 @@ mod offline_tests {
         use journal::{Journal, JournalState, JournalReview, SemanticState, recover};
         let t = Temp::new();
         for (i, engine) in [Engine::PostgreSql, Engine::SqlServer].into_iter().enumerate() {
-            let mut f = fixture(); f.engine = engine;
+            let f = semantic_fixture(engine);
             let path = t.0.join(format!("valid-{i}"));
             let mut j = Journal::create(&path, &f).unwrap();
             let mut a = semantic_observe(&mut j, engine, Role::Dedicated, 42);
@@ -1011,7 +1025,7 @@ mod offline_tests {
     #[test]
     fn semantic_rejects_hash_valid_out_of_order_and_duplicate_phases() {
         use journal::{Journal, JournalState, JournalReview, SemanticState, Stage, recover};
-        let t = Temp::new(); let f = fixture();
+        let t = Temp::new(); let f = semantic_fixture(Engine::PostgreSql);
         for (i, phases) in [
             vec![(Role::Observer, Stage::Acquire)],
             vec![(Role::Dedicated, Stage::Acquire), (Role::Dedicated, Stage::Acquire)],
@@ -1033,7 +1047,7 @@ mod offline_tests {
     #[test]
     fn semantic_f05_failure_and_skipped_observer_vs_invalid_acquisition() {
         use journal::{Journal, JournalState, JournalReview, SemanticState, Stage, recover};
-        let t = Temp::new(); let f = fixture();
+        let t = Temp::new(); let f = semantic_fixture(Engine::PostgreSql);
         for bad in [false, true] {
             let path = t.0.join(if bad {"bad"} else {"good"});
             let mut j = Journal::create(&path, &f).unwrap();
@@ -1068,7 +1082,7 @@ mod offline_tests {
     #[test]
     fn semantic_rejects_hash_valid_terminal_and_changed_close_metadata() {
         use journal::{Journal, JournalState, JournalReview, SemanticState, recover};
-        let t = Temp::new(); let f = fixture();
+        let t = Temp::new(); let f = semantic_fixture(Engine::PostgreSql);
         for bad_close in [false,true] {
             let path = t.0.join(if bad_close {"close"} else {"terminal"});
             let mut j = Journal::create(&path,&f).unwrap();
@@ -1091,7 +1105,7 @@ mod offline_tests {
     #[test]
     fn semantic_sql_provisional_prefix_and_transport_contradiction() {
         use journal::{Journal, JournalState, JournalReview, SemanticState, Stage, recover};
-        let t = Temp::new(); let mut f = fixture(); f.engine = Engine::SqlServer;
+        let t = Temp::new(); let f = semantic_fixture(Engine::SqlServer);
         let path = t.0.join("provisional");
         let mut j = Journal::create(&path,&f).unwrap();
         j.phase(Role::Dedicated,Stage::Acquire).unwrap();
@@ -1130,7 +1144,7 @@ mod offline_tests {
     #[test]
     fn semantic_acquisition_failure_and_duplicate_identity_are_conservative() {
         use journal::{Journal, JournalReview, SemanticState, Stage, recover};
-        let t = Temp::new(); let f = fixture();
+        let t = Temp::new(); let f = semantic_fixture(Engine::PostgreSql);
         let path = t.0.join("acquisition");
         let mut j = Journal::create(&path,&f).unwrap();
         j.phase(Role::Dedicated,Stage::Acquire).unwrap();
@@ -1158,7 +1172,7 @@ mod offline_tests {
     #[test]
     fn semantic_sql_stable_time_and_transport_are_independent() {
         use journal::{Journal, JournalState, JournalReview, SemanticState, Stage, recover};
-        let t = Temp::new(); let mut f = fixture(); f.engine = Engine::SqlServer;
+        let t = Temp::new(); let f = semantic_fixture(Engine::SqlServer);
         // Valid extension, substituted stable time, missing or empty connect_time,
         // and fabricated connect_time in the absence of an encryption observation.
         for mode in 0..5 {
@@ -1208,7 +1222,7 @@ mod offline_tests {
     #[test]
     fn semantic_sql_transport_failure_retains_stable_provisional_identity() {
         use journal::{Journal, JournalState, JournalReview, SemanticState, Stage, recover};
-        let t = Temp::new(); let mut f = fixture(); f.engine = Engine::SqlServer;
+        let t = Temp::new(); let f = semantic_fixture(Engine::SqlServer);
         for (i, cause) in [Failure::QueryDeadline, Failure::MetadataUnavailable, Failure::InvalidMetadata].into_iter().enumerate() {
             let path = t.0.join(format!("transport-failure-{i}"));
             let mut j = Journal::create(&path, &f).unwrap();
@@ -1249,7 +1263,7 @@ mod offline_tests {
         use journal::{Journal, JournalState, JournalReview, SemanticState, Stage, recover};
         let t = Temp::new();
         for (i, engine) in [Engine::PostgreSql, Engine::SqlServer].into_iter().enumerate() {
-            let mut f = fixture(); f.engine = engine;
+            let f = semantic_fixture(engine);
             let path = t.0.join(format!("observer-failure-{i}"));
             let mut j = Journal::create(&path, &f).unwrap();
             let mut a = semantic_observe(&mut j, engine, Role::Dedicated, 42);
@@ -1265,6 +1279,225 @@ mod offline_tests {
             assert!(actual.records.iter().any(|row| row.starts_with("snapshot\tobserver\n")
                 && row.contains("\tfailure\tconnect-deadline\n")));
             assert!(!actual.records.iter().any(|x| x == "phase\tobserver\tacquired\n"));
+        }
+    }
+
+    #[test]
+    fn fixture_matching_complete_never_grants_authority() {
+        use journal::{Journal, JournalState, JournalReview, SemanticState, FixtureConsistency, recover};
+        let t = Temp::new();
+        for (i, engine) in [Engine::PostgreSql, Engine::SqlServer].into_iter().enumerate() {
+            let f = semantic_fixture(engine);
+            let path = t.0.join(format!("matching-{i}"));
+            let mut j = Journal::create(&path,&f).unwrap();
+            let mut a = semantic_observe(&mut j,engine,Role::Dedicated,42);
+            let prefix = recover(&path,&f,None).unwrap().assess();
+            assert_eq!(prefix.fixture_consistency,FixtureConsistency::Partial);
+            assert_eq!(prefix.fixture_observed_fields,3);
+            assert!(prefix.fixture_mismatches.is_empty());
+            assert_eq!(prefix.review,JournalReview::BlockedInterrupted);
+            let mut b = semantic_observe(&mut j,engine,Role::Observer,43);
+            semantic_close(&mut j,&mut a); semantic_close(&mut j,&mut b);
+            j.finish(PairCapture::new(a,b)).unwrap();
+            let recovered = recover(&path,&f,None).unwrap();
+            let report = recover(&path,&f,Some(recovered.tip)).unwrap().assess();
+            assert_eq!(report.structural,JournalState::Terminal);
+            assert_eq!(report.semantic,SemanticState::Complete);
+            assert_eq!(report.fixture_consistency,FixtureConsistency::Consistent);
+            assert_eq!(report.fixture_observed_fields,6);
+            assert!(report.fixture_mismatches.is_empty());
+            assert!(report.expected_tip_matched);
+            assert_eq!(report.capture_failed,engine == Engine::SqlServer);
+            assert_eq!(report.review,if engine == Engine::PostgreSql {
+                JournalReview::BlockedIndependentEvidence
+            } else { JournalReview::BlockedCapture });
+        }
+    }
+
+    #[test]
+    fn fixture_each_declared_digest_mismatch_blocks_valid_terminal() {
+        use journal::{Journal, JournalState, JournalReview, SemanticState, FixtureConsistency, FixtureField, FixtureMismatch, recover};
+        let t = Temp::new();
+        let other = sha256(b"unrelated-synthetic-declaration").unwrap();
+        for (i, engine) in [Engine::PostgreSql, Engine::SqlServer].into_iter().enumerate() {
+            for index in 0..4 {
+                let mut f = semantic_fixture(engine);
+                let mut expected = Vec::new();
+                let observer_event = if engine == Engine::PostgreSql { 9 } else { 11 };
+                match index {
+                    0 => {
+                        f.database = other;
+                        expected.push(FixtureMismatch { role:Role::Dedicated,field:FixtureField::Database,first_event:5 });
+                        expected.push(FixtureMismatch { role:Role::Observer,field:FixtureField::Database,first_event:observer_event });
+                    }
+                    1 => {
+                        f.version = other;
+                        expected.push(FixtureMismatch { role:Role::Dedicated,field:FixtureField::Version,first_event:5 });
+                        expected.push(FixtureMismatch { role:Role::Observer,field:FixtureField::Version,first_event:observer_event });
+                    }
+                    2 => {
+                        f.dedicated_role = other;
+                        expected.push(FixtureMismatch { role:Role::Dedicated,field:FixtureField::Role,first_event:5 });
+                    }
+                    _ => {
+                        f.observer_role = other;
+                        expected.push(FixtureMismatch { role:Role::Observer,field:FixtureField::Role,first_event:observer_event });
+                    }
+                }
+                let path = t.0.join(format!("mismatch-{i}-{index}"));
+                let mut j = Journal::create(&path,&f).unwrap();
+                let mut a = semantic_observe(&mut j,engine,Role::Dedicated,42);
+                let mut b = semantic_observe(&mut j,engine,Role::Observer,43);
+                semantic_close(&mut j,&mut a); semantic_close(&mut j,&mut b);
+                j.finish(PairCapture::new(a,b)).unwrap();
+                let recovered = recover(&path,&f,None).unwrap();
+                let report = recover(&path,&f,Some(recovered.tip)).unwrap().assess();
+                assert_eq!(report.structural,JournalState::Terminal);
+                assert_eq!(report.semantic,SemanticState::Complete);
+                assert_eq!(report.first_invalid_event,None);
+                assert_eq!(report.valid_events,recovered.records.len());
+                assert!(report.expected_tip_matched);
+                assert_eq!(report.fixture_consistency,FixtureConsistency::Discrepant);
+                assert_eq!(report.fixture_observed_fields,6);
+                assert_eq!(report.fixture_mismatches,expected);
+                assert_eq!(report.capture_failed,engine == Engine::SqlServer);
+                assert_eq!(report.review,JournalReview::BlockedFixtureMismatch);
+                // Changing the declaration after recovery cannot turn the
+                // existing chain into an internally matching chain.
+                let different = semantic_fixture(engine);
+                assert_eq!(recover(&path,&different,Some(recovered.tip)).unwrap().state,JournalState::Corrupt);
+            }
+        }
+    }
+
+    #[test]
+    fn fixture_wrong_database_or_role_is_separately_a_capture_failure() {
+        use journal::{Journal, JournalState, JournalReview, SemanticState, FixtureConsistency, FixtureField, FixtureMismatch, Stage, recover};
+        let t = Temp::new();
+        for (i, engine) in [Engine::PostgreSql, Engine::SqlServer].into_iter().enumerate() {
+            for wrong_role in [false,true] {
+                for declare_wrong_value in [false,true] {
+                    let mut f = semantic_fixture(engine);
+                    let mut m = semantic_metadata(engine,Role::Dedicated,42);
+                    let (field,cause) = if wrong_role {
+                        m.login = "synthetic-wrong-role".into();
+                        if declare_wrong_value { f.dedicated_role = sha256(m.login.as_bytes()).unwrap(); }
+                        (FixtureField::Role,Failure::WrongRole)
+                    } else {
+                        m.database = "synthetic-wrong-database".into();
+                        if declare_wrong_value { f.database = sha256(m.database.as_bytes()).unwrap(); }
+                        (FixtureField::Database,Failure::WrongDatabase)
+                    };
+                    let path = t.0.join(format!("wrong-{i}-{wrong_role}-{declare_wrong_value}"));
+                    let mut j = Journal::create(&path,&f).unwrap();
+                    let r = Role::Dedicated;
+                    j.phase(r,Stage::Acquire).unwrap(); j.phase(r,Stage::Acquired).unwrap();
+                    j.phase(r,Stage::Observe).unwrap();
+                    if engine == Engine::SqlServer { j.basic(r,&m).unwrap(); }
+                    let mut a = Capture::acquired(engine,r);
+                    let db = if engine == Engine::SqlServer { crate::mssql::DATABASE } else { crate::postgres::DATABASE };
+                    a.record(m,db);
+                    assert_eq!(a.failure,Some(cause));
+                    j.snapshot(&a).unwrap();
+                    let b = Capture::not_acquired(engine,Role::Observer,Failure::PeerUnavailable);
+                    j.snapshot(&b).unwrap(); semantic_close(&mut j,&mut a);
+                    assert_eq!(a.failure,Some(cause)); j.finish(PairCapture::new(a,b)).unwrap();
+                    let recovered = recover(&path,&f,None).unwrap(); let report = recovered.assess();
+                    assert_eq!(report.structural,JournalState::Terminal);
+                    assert_eq!(report.semantic,SemanticState::Complete);
+                    assert!(report.capture_failed);
+                    assert_eq!(report.fixture_observed_fields,3);
+                    assert!(!recovered.records.iter().any(|x| x == "phase\tobserver\tacquire\n"));
+                    if declare_wrong_value {
+                        assert_eq!(report.fixture_consistency,FixtureConsistency::Partial);
+                        assert!(report.fixture_mismatches.is_empty());
+                        assert_eq!(report.review,JournalReview::BlockedCapture);
+                    } else {
+                        assert_eq!(report.fixture_consistency,FixtureConsistency::Discrepant);
+                        assert_eq!(report.fixture_mismatches,vec![FixtureMismatch { role:r,field,first_event:5 }]);
+                        assert_eq!(report.review,JournalReview::BlockedFixtureMismatch);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fixture_missing_and_provisional_observations_remain_conservative() {
+        use journal::{Journal, JournalReview, JournalState, SemanticState, FixtureConsistency, FixtureField, FixtureMismatch, Stage, recover};
+        let t = Temp::new(); let mut f = semantic_fixture(Engine::SqlServer);
+        let path = t.0.join("no-metadata");
+        let mut j = Journal::create(&path,&f).unwrap();
+        let start = recover(&path,&f,None).unwrap().assess();
+        assert_eq!(start.fixture_consistency,FixtureConsistency::Unobserved);
+        assert_eq!(start.fixture_observed_fields,0);
+        j.phase(Role::Dedicated,Stage::Acquire).unwrap();
+        let a = Capture::not_acquired(f.engine,Role::Dedicated,Failure::ConnectDeadline);
+        let b = Capture::not_acquired(f.engine,Role::Observer,Failure::PeerUnavailable);
+        j.snapshot(&a).unwrap(); j.snapshot(&b).unwrap(); j.finish(PairCapture::new(a,b)).unwrap();
+        let no = recover(&path,&f,None).unwrap().assess();
+        assert_eq!(no.semantic,SemanticState::Complete);
+        assert_eq!(no.fixture_consistency,FixtureConsistency::Unobserved);
+        assert_eq!(no.fixture_observed_fields,0); assert!(no.fixture_mismatches.is_empty());
+        assert!(no.capture_failed); assert_eq!(no.review,JournalReview::BlockedCapture);
+
+        f.version = sha256(b"synthetic-wrong-version").unwrap();
+        let path = t.0.join("provisional-mismatch");
+        let mut j = Journal::create(&path,&f).unwrap();
+        let r = Role::Dedicated;
+        j.phase(r,Stage::Acquire).unwrap(); j.phase(r,Stage::Acquired).unwrap(); j.phase(r,Stage::Observe).unwrap();
+        j.basic(r,&semantic_metadata(f.engine,r,42)).unwrap();
+        let prefix = recover(&path,&f,None).unwrap();
+        let report = prefix.assess();
+        assert_eq!(report.structural,JournalState::Interrupted);
+        assert_eq!(report.semantic,SemanticState::Incomplete);
+        assert_eq!(report.fixture_consistency,FixtureConsistency::Discrepant);
+        assert_eq!(report.fixture_observed_fields,3);
+        assert_eq!(report.fixture_mismatches,vec![FixtureMismatch { role:r,field:FixtureField::Version,first_event:5 }]);
+        assert_eq!(report.review,JournalReview::BlockedFixtureMismatch);
+        assert!(!report.capture_failed);
+        // A later invalid transition cannot remove the prior mismatch or
+        // transform the recovered prefix into independent evidence.
+        j.phase(Role::Observer,Stage::Acquire).unwrap();
+        let invalid = recover(&path,&f,None).unwrap();
+        let report = invalid.assess();
+        assert_eq!(report.structural,JournalState::Interrupted);
+        assert_eq!(report.semantic,SemanticState::Invalid);
+        assert_eq!(report.first_invalid_event,Some(6));
+        assert_eq!(report.valid_events,5);
+        assert_eq!(&invalid.records[..5],prefix.records.as_slice());
+        assert_eq!(report.fixture_consistency,FixtureConsistency::Discrepant);
+        assert_eq!(report.fixture_mismatches.len(),1);
+        assert_eq!(report.review,JournalReview::BlockedSemantics);
+    }
+
+    #[test]
+    fn fixture_observed_version_change_on_one_session_is_attributed_to_that_role() {
+        use journal::{Journal, JournalReview, SemanticState, FixtureConsistency, FixtureMismatch, FixtureField, Stage, recover};
+        let t = Temp::new();
+        for (i,engine) in [Engine::PostgreSql,Engine::SqlServer].into_iter().enumerate() {
+            let f = semantic_fixture(engine);
+            let path = t.0.join(format!("observer-version-{i}"));
+            let mut j = Journal::create(&path,&f).unwrap();
+            let mut a = semantic_observe(&mut j,engine,Role::Dedicated,42);
+            let r = Role::Observer;
+            j.phase(r,Stage::Acquire).unwrap(); j.phase(r,Stage::Acquired).unwrap(); j.phase(r,Stage::Observe).unwrap();
+            let mut m = semantic_metadata(engine,r,43);
+            m.version = "synthetic-different-observed-version".into();
+            if engine == Engine::SqlServer {
+                j.basic(r,&m).unwrap(); j.phase(r,Stage::Transport).unwrap();
+                m.encrypted = Some(true); m.transport_lifetime = Some("synthetic-transport".into());
+            }
+            let mut b = Capture::acquired(engine,r); let db = m.database.clone(); b.record(m,&db);
+            assert_eq!(b.failure,None); j.snapshot(&b).unwrap();
+            semantic_close(&mut j,&mut a); semantic_close(&mut j,&mut b); j.finish(PairCapture::new(a,b)).unwrap();
+            let report = recover(&path,&f,None).unwrap().assess();
+            assert_eq!(report.semantic,SemanticState::Complete);
+            assert_eq!(report.fixture_consistency,FixtureConsistency::Discrepant);
+            assert_eq!(report.fixture_observed_fields,6);
+            assert_eq!(report.fixture_mismatches,vec![FixtureMismatch { role:r,field:FixtureField::Version,
+                first_event:if engine == Engine::PostgreSql {9} else {11} }]);
+            assert_eq!(report.review,JournalReview::BlockedFixtureMismatch);
         }
     }
 }
