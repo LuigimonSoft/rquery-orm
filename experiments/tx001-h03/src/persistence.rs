@@ -18,6 +18,9 @@ pub(crate) mod journal;
 #[path = "custody.rs"]
 pub(crate) mod custody;
 
+#[path = "acceptance.rs"]
+pub(crate) mod acceptance;
+
 const DATA: &str = "capture.v2";
 const MANIFEST: &str = "manifest.v2";
 const MAX_FILE: usize = 64 * 1024;
@@ -2099,5 +2102,216 @@ mod offline_tests {
         let report = custody::verify_final_custody(bytes.as_bytes(),&expected,&partial,&ad).unwrap();
         assert_eq!(report.consistency,CustodyConsistency::BlockedJournal);
         assert_eq!(report.independent_authority,IndependentAuthority::NotEstablished);
+    }
+
+    fn assert_offline_authority_blocked(r: &acceptance::OfflineAssessment) {
+        use acceptance::{AcceptanceDisposition,Blocker};
+        assert_eq!(r.disposition(),AcceptanceDisposition::Blocked);
+        for b in [Blocker::NegativeControlsUnverified,Blocker::IndependentCustodyUnverified,
+            Blocker::ExperimentalAuthenticityUnverified,Blocker::TimelyWorkerCompletionUnverified,
+            Blocker::ExternalAuthorizationUnavailable] {
+            assert!(r.blockers().contains(&b),"missing operational block: {b:?}");
+        }
+    }
+
+    #[test]
+    fn acceptance_consistent_dossiers_still_block_both_engines() {
+        use acceptance::Blocker; use custody::CustodyConsistency;
+        use journal::{JournalReview,SemanticState};
+        let t = Temp::new();
+        for (i,engine) in [Engine::PostgreSql,Engine::SqlServer].into_iter().enumerate() {
+            let f = semantic_fixture(engine);
+            let jd = t.0.join(format!("acceptance-j-{i}")); let ad = t.0.join(format!("acceptance-a-{i}"));
+            let (tip,manifest) = linked_archives(&jd,&ad,&f,42);
+            let data = sha256(&fs::read(ad.join(DATA)).unwrap()).unwrap();
+            let (_,bytes,expected) = synthetic_custody(f,tip,manifest,data);
+            let report = acceptance::assess_final(Some(bytes.as_bytes()),Some(&expected),&jd,&ad);
+            assert_offline_authority_blocked(&report);
+            assert_eq!(report.custody(),Some(CustodyConsistency::ConsistentDeclaration));
+            let j = report.journal().unwrap();
+            assert_eq!(j.semantic,SemanticState::Complete); assert!(j.expected_tip_matched);
+            assert_eq!(j.review,if engine == Engine::PostgreSql {
+                JournalReview::BlockedIndependentEvidence
+            } else {JournalReview::BlockedCapture});
+            assert!(report.blockers().contains(&Blocker::Journal(j.review)));
+            assert!(report.blockers().contains(&Blocker::ArchiveEvidenceBlocked));
+            let Some(ReviewReadiness::Blocked(findings)) = report.archive() else {panic!("archive cannot pass")};
+            for check in ["ordinary-permissions","tls-chain","tls-name","fixture-binding"] {
+                assert!(findings.iter().any(|f| f.check == check && f.issue == evidence::Issue::Missing));
+            }
+            assert!(findings.iter().any(|f| f.check == "control-rejection" && f.issue == evidence::Issue::NotRun));
+            if engine == Engine::SqlServer {
+                assert!(report.blockers().contains(&Blocker::CaptureFailed));
+                for role in [Role::Dedicated,Role::Observer] {
+                    assert!(report.blockers().contains(&Blocker::RecordedFailure(role,Failure::CloseUnconfirmed)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn acceptance_missing_or_invalid_custody_cannot_fallback_to_unpinned_bytes() {
+        use acceptance::Blocker;
+        let t = Temp::new(); let f = semantic_fixture(Engine::PostgreSql);
+        let jd = t.0.join("acceptance-unpinned-j"); let ad = t.0.join("acceptance-unpinned-a");
+        let (tip,manifest) = linked_archives(&jd,&ad,&f,42);
+        let data = sha256(&fs::read(ad.join(DATA)).unwrap()).unwrap();
+        let (_,bytes,expected) = synthetic_custody(f,tip,manifest,data);
+        for (receipt,pin,block) in [
+            (None,Some(&expected),Blocker::MissingDeclaration),
+            (Some(bytes.as_bytes()),None,Blocker::MissingExpectation),
+            (Some(b"invalid".as_slice()),Some(&expected),Blocker::InvalidDeclaration)
+        ] {
+            let report = acceptance::assess_final(receipt,pin,&jd,&ad);
+            assert_offline_authority_blocked(&report);
+            assert!(report.blockers().contains(&block));
+            assert!(report.custody().is_none() && report.journal().is_none() && report.archive().is_none());
+        }
+    }
+
+    #[test]
+    fn acceptance_terminal_with_valid_hashes_but_invalid_semantics_is_blocked() {
+        use acceptance::Blocker; use custody::CustodyConsistency;
+        use journal::{Journal,JournalState,SemanticState,JournalReview};
+        let t = Temp::new(); let f = semantic_fixture(Engine::PostgreSql);
+        let jd = t.0.join("acceptance-invalid-j"); let ad = t.0.join("acceptance-invalid-a");
+        let mut j = Journal::create(&jd,&f).unwrap();
+        let mut a = semantic_observe(&mut j,f.engine,Role::Dedicated,42);
+        let mut b = semantic_observe(&mut j,f.engine,Role::Observer,43);
+        semantic_close(&mut j,&mut a); semantic_close(&mut j,&mut b);
+        a.metadata.as_mut().unwrap().process_id = 44;
+        let pair = PairCapture::new(a,b); j.finish(pair.clone()).unwrap();
+        let (data,manifest) = persist_pair(&ad,&f,&pair).unwrap().digests();
+        let tip = journal::recover(&jd,&f,None).unwrap().tip;
+        let (_,bytes,expected) = synthetic_custody(f,tip,manifest,data);
+        let report = acceptance::assess_final(Some(bytes.as_bytes()),Some(&expected),&jd,&ad);
+        assert_offline_authority_blocked(&report);
+        let j = report.journal().unwrap();
+        assert_eq!(j.structural,JournalState::Terminal); assert!(j.expected_tip_matched);
+        assert_eq!(j.semantic,SemanticState::Invalid); assert_eq!(j.first_invalid_event,Some(14));
+        assert_eq!(report.custody(),Some(CustodyConsistency::BlockedJournal));
+        assert!(report.blockers().contains(&Blocker::JournalSemantics));
+        assert!(report.blockers().contains(&Blocker::Journal(JournalReview::BlockedSemantics)));
+    }
+
+    #[test]
+    fn acceptance_preserves_journal_diagnosis_when_archive_missing_and_suffix_corrupt() {
+        use acceptance::Blocker; use journal::{JournalState,JournalReview};
+        let t = Temp::new(); let f = semantic_fixture(Engine::PostgreSql);
+        let jd = t.0.join("acceptance-damaged-j"); let ad = t.0.join("acceptance-damaged-a");
+        let (tip,manifest) = linked_archives(&jd,&ad,&f,42);
+        let data = sha256(&fs::read(ad.join(DATA)).unwrap()).unwrap();
+        let (_,bytes,expected) = synthetic_custody(f,tip,manifest,data);
+        let mut paths:Vec<_> = fs::read_dir(&jd).unwrap().map(|e|e.unwrap().path()).collect(); paths.sort();
+        fs::write(paths.last().unwrap(),b"damaged suffix").unwrap();
+        fs::remove_file(ad.join(MANIFEST)).unwrap();
+        let report = acceptance::assess_final(Some(bytes.as_bytes()),Some(&expected),&jd,&ad);
+        assert_offline_authority_blocked(&report);
+        let j = report.journal().unwrap();
+        assert_eq!(j.structural,JournalState::Corrupt); assert_eq!(j.valid_events,paths.len()-1);
+        assert_eq!(j.review,JournalReview::BlockedStructure); assert!(!j.expected_tip_matched);
+        for b in [Blocker::CustodyCorrelationUnavailable,Blocker::ArchiveReadUnavailable,
+            Blocker::JournalStructure,Blocker::JournalTipUnverified,Blocker::JournalIncomplete] {
+            assert!(report.blockers().contains(&b));
+        }
+        assert!(report.archive().is_none());
+    }
+
+    #[test]
+    fn acceptance_fixture_and_capture_blocks_accumulate_and_terminal_mismatch_blocks() {
+        use acceptance::Blocker; use custody::CustodyConsistency;
+        let t = Temp::new(); let mut f = semantic_fixture(Engine::SqlServer); f.version = Digest([99;32]);
+        let jd = t.0.join("acceptance-discrepant-j"); let ad = t.0.join("acceptance-discrepant-a");
+        let (tip,manifest) = linked_archives(&jd,&ad,&f,42);
+        let data = sha256(&fs::read(ad.join(DATA)).unwrap()).unwrap();
+        let (_,bytes,expected) = synthetic_custody(f,tip,manifest,data);
+        let report = acceptance::assess_final(Some(bytes.as_bytes()),Some(&expected),&jd,&ad);
+        assert_offline_authority_blocked(&report);
+        assert_eq!(report.custody(),Some(CustodyConsistency::ConsistentDeclaration));
+        assert!(report.blockers().contains(&Blocker::FixtureDiscrepant));
+        assert!(report.blockers().contains(&Blocker::CaptureFailed));
+        assert!(report.blockers().contains(&Blocker::RecordedFailure(Role::Dedicated,Failure::CloseUnconfirmed)));
+        let other_j = t.0.join("acceptance-other-j"); let other_a = t.0.join("acceptance-other-a");
+        let (_,manifest) = linked_archives(&other_j,&other_a,&f,99);
+        let data = sha256(&fs::read(other_a.join(DATA)).unwrap()).unwrap();
+        let (_,bytes,expected) = synthetic_custody(f,tip,manifest,data);
+        let mismatch = acceptance::assess_final(Some(bytes.as_bytes()),Some(&expected),&jd,&other_a);
+        assert_offline_authority_blocked(&mismatch);
+        assert_eq!(mismatch.custody(),Some(CustodyConsistency::MismatchedTerminal {first_sequence:12}));
+        assert!(mismatch.blockers().contains(&Blocker::Custody(CustodyConsistency::MismatchedTerminal {first_sequence:12})));
+    }
+
+    #[test]
+    fn acceptance_even_a_terminal_written_after_worker_timeout_cannot_prove_timeliness() {
+        use acceptance::Blocker; use custody::CustodyConsistency;
+        use journal::{Journal,BlockingDisposition,wait_worker,SemanticState};
+        use std::sync::mpsc; use std::time::Duration;
+        let t = Temp::new(); let f = semantic_fixture(Engine::PostgreSql);
+        let jd = t.0.join("acceptance-late-j"); let ad = t.0.join("acceptance-late-a");
+        let mut j = Journal::create(&jd,&f).unwrap();
+        let mut a = semantic_observe(&mut j,f.engine,Role::Dedicated,42);
+        let mut b = semantic_observe(&mut j,f.engine,Role::Observer,43);
+        semantic_close(&mut j,&mut a); semantic_close(&mut j,&mut b);
+        let pair = PairCapture::new(a,b);
+        let (data,manifest) = persist_pair(&ad,&f,&pair).unwrap().digests();
+        let (started_tx,started_rx) = mpsc::channel();
+        let (release_tx,release_rx) = mpsc::channel();
+        let (done_tx,done_rx) = mpsc::channel();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        rt.block_on(async {
+            let worker = tokio::task::spawn_blocking(move || -> io::Result<()> {
+                started_tx.send(()).unwrap(); release_rx.recv().unwrap();
+                let result = j.finish(pair).map(|_| ());
+                done_tx.send(result.is_ok()).unwrap(); result
+            });
+            started_rx.recv().unwrap();
+            let (result,disposition) = wait_worker(Instant::now()-Duration::from_secs(1),worker).await;
+            // Always release the worker before asserting (runtime shutdown
+            // must not wait on a worker indefinitely if an assertion fails).
+            let pending = done_rx.try_recv();
+            release_tx.send(()).unwrap(); let completed = done_rx.recv().unwrap();
+            assert!(matches!(pending,Err(mpsc::TryRecvError::Empty)));
+            assert!(completed);
+            assert_eq!(result.unwrap_err().kind(),io::ErrorKind::TimedOut);
+            assert_eq!(disposition,BlockingDisposition::Unconfirmed);
+        });
+        let tip = journal::recover(&jd,&f,None).unwrap().tip;
+        let (_,bytes,expected) = synthetic_custody(f,tip,manifest,data);
+        let report = acceptance::assess_final(Some(bytes.as_bytes()),Some(&expected),&jd,&ad);
+        assert_offline_authority_blocked(&report);
+        assert_eq!(report.custody(),Some(CustodyConsistency::ConsistentDeclaration));
+        assert_eq!(report.journal().unwrap().semantic,SemanticState::Complete);
+        assert!(report.blockers().contains(&Blocker::TimelyWorkerCompletionUnverified));
+    }
+
+    #[test]
+    fn acceptance_partial_journal_and_wrong_archive_data_remain_separate_blocks() {
+        use acceptance::Blocker; use custody::CustodyConsistency;
+        use journal::{Journal,JournalReview,SemanticState};
+        let t = Temp::new(); let f = semantic_fixture(Engine::PostgreSql);
+        let jd = t.0.join("acceptance-partial-j"); let ad = t.0.join("acceptance-partial-a");
+        let mut j = Journal::create(&jd,&f).unwrap();
+        let mut a = semantic_observe(&mut j,f.engine,Role::Dedicated,42);
+        let mut b = semantic_observe(&mut j,f.engine,Role::Observer,43);
+        semantic_close(&mut j,&mut a); semantic_close(&mut j,&mut b);
+        let pair = PairCapture::new(a,b);
+        let (data,manifest) = persist_pair(&ad,&f,&pair).unwrap().digests();
+        let tip = journal::recover(&jd,&f,None).unwrap().tip;
+        let (_,bytes,expected) = synthetic_custody(f,tip,manifest,data);
+        let report = acceptance::assess_final(Some(bytes.as_bytes()),Some(&expected),&jd,&ad);
+        assert_offline_authority_blocked(&report);
+        assert_eq!(report.custody(),Some(CustodyConsistency::BlockedJournal));
+        assert_eq!(report.journal().unwrap().semantic,SemanticState::Incomplete);
+        assert_eq!(report.journal().unwrap().review,JournalReview::BlockedInterrupted);
+        assert!(report.blockers().contains(&Blocker::JournalIncomplete));
+        assert!(report.journal().unwrap().expected_tip_matched);
+        j.finish(pair).unwrap();
+        let tip = journal::recover(&jd,&f,None).unwrap().tip;
+        let (_,bytes,expected) = synthetic_custody(f,tip,manifest,Digest([99;32]));
+        let report = acceptance::assess_final(Some(bytes.as_bytes()),Some(&expected),&jd,&ad);
+        assert_offline_authority_blocked(&report);
+        assert_eq!(report.custody(),Some(CustodyConsistency::MismatchedArchiveData));
+        assert!(report.blockers().contains(&Blocker::Custody(CustodyConsistency::MismatchedArchiveData)));
+        assert!(report.archive().is_none());
     }
 }

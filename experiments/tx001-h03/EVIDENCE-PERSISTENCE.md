@@ -144,3 +144,45 @@ operational proofs and their review are required separately before any
 runtime acceptance. F01-D must enforce mandatory acceptance-consumer
 controls rather than relying on this diagnostic consistency result.
 All newly exercised receipts and provenance identifiers are synthetic.
+
+
+## F01-D — Mandatory offline acceptance assessment (no execution authority)
+
+The new `acceptance::assess_final` boundary takes receipt bytes, a separately
+retained custody expectation, and journal/archive directories. It cannot
+take a caller-constructed correlation/semantic/custody report, a boolean
+proof of TLS or permissions, an asserted worker disposition, or an offline
+PASS as evidence. Missing or invalid receipt/expectation blocks evaluation
+without a fallback to unpinned bytes.
+
+After verifying the declaration it uses F01-C custody verification, which
+includes F01-B chain verification, causal assessment, fixture consistency,
+and exact terminal/39-record archive correlation. It reconstructs the
+archive against the same pinned manifest and redundant data digest and invokes
+the existing evidence policy with all independent negative-control evidence
+explicitly NotRun. The second archive read is independently checked against
+those same digests; a failed read cannot substitute unverified observations.
+The report retains the journal assessment (including invalid-event boundary
+and fixture discrepancies), custody consistency, archive findings, recorded
+per-session causes and missing pair separation. If correlation fails due to
+an unavailable archive or journal, it attempts pinned journal diagnosis
+separately and retains both blocks rather than inventing a successful capture.
+
+The private report fields are derived only from this assessment. Its only
+decision variant is Blocked. A complete terminal and consistent receipt,
+including after a late blocking-worker completion, cannot establish timely
+settlement, independent custody, actual experimental provenance, negative
+control execution, or permission from Luis. These are explicit unconditional
+blockers in this offline revision. No caller-provided timing flag can remove
+them: a future independently controlled mechanism must record and corroborate
+the absolute deadline, worker start and joined result, dispatch and settlement
+identity and the same run/fixture/evidence digests. A timed-out worker that
+later finishes must not retroactively qualify as timely completion.
+
+The older recovery, reference and correlation APIs remain diagnostic only.
+They must never be used as substitutes for the mandatory acceptance assessment.
+There is no runtime consumer in this revision, nor a positive authorization
+type; a future real consumer must be independently reviewed to enforce this
+boundary and all external proof/authorization requirements. The main entry
+point, gate, production code, prior wire formats and dependencies are untouched.
+All tests use synthetic storage and (where applicable) synthetic workers only.
