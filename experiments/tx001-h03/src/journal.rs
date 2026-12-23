@@ -4,6 +4,7 @@
 //! detecting deleted suffixes or a rewritten chain requires an externally held tip.
 use super::*;
 use crate::capture::Metadata;
+use std::future::Future;
 
 const MAX_EVENTS: usize = 32;
 
@@ -67,10 +68,11 @@ impl Journal {
     }
 
     fn append(&mut self, payload: &str) -> io::Result<()> {
-        if self.unusable || self.sequence >= MAX_EVENTS { return Err(invalid()); }
+        if self.unusable { return Err(invalid()); }
         // Poison on any failed write, sync, or readback. Never overwrite or
         // attempt to turn a partial write into a completed event.
         self.unusable = true;
+        if self.sequence >= MAX_EVENTS { return Err(invalid()); }
         let sequence = self.sequence + 1;
         let body = header(self.binding, sequence, self.tip) + payload;
         let digest = sha256(body.as_bytes())?;
@@ -90,35 +92,139 @@ impl Journal {
         self.append(&format!("phase\t{}\t{}\n", role(r), stage.label()))
     }
 
-    pub(crate) fn snapshot(&mut self, capture: &Capture) -> io::Result<()> {
-        if capture.engine != self.fixture.engine { return Err(invalid()); }
-        let mut enc = Encoder { text: format!("snapshot\t{}\n", role(capture.role)), sequence: 0 };
-        encode_capture(&mut enc, capture)?;
-        self.append(&enc.text)
+    // Poison even if canonicalization/hash fails before a file is opened.
+    fn encode_append(&mut self, build: impl FnOnce(&Self) -> io::Result<String>) -> io::Result<()> {
+        if self.unusable { return Err(invalid()); }
+        let payload = match build(self) {
+            Ok(payload) => payload,
+            Err(error) => { self.unusable = true; return Err(error); }
+        };
+        self.append(&payload)
     }
 
-    // SQL Server's first result is deliberately provisional: transport is
-    // unobserved and failure classification is not yet final.
+    pub(crate) fn snapshot(&mut self, capture: &Capture) -> io::Result<()> {
+        self.encode_append(|j| {
+            if capture.engine != j.fixture.engine { return Err(invalid()); }
+            let mut enc = Encoder { text: format!("snapshot\t{}\n", role(capture.role)), sequence: 0 };
+            encode_capture(&mut enc, capture)?;
+            Ok(enc.text)
+        })
+    }
+
+    // Provisional metadata is not a completed transport observation.
     pub(crate) fn basic(&mut self, r: Role, metadata: &Metadata) -> io::Result<()> {
-        if self.fixture.engine != Engine::SqlServer { return Err(invalid()); }
-        let c = Capture::acquired(Engine::SqlServer, r);
-        let mut enc = Encoder { text: format!("basic-provisional\t{}\n", role(r)), sequence: 0 };
-        encode_observation(&mut enc, &c, Some(metadata))?;
-        self.append(&enc.text)
+        self.encode_append(|j| {
+            if j.fixture.engine != Engine::SqlServer { return Err(invalid()); }
+            let c = Capture::acquired(Engine::SqlServer, r);
+            let mut enc = Encoder { text: format!("basic-provisional\t{}\n", role(r)), sequence: 0 };
+            encode_observation(&mut enc, &c, Some(metadata))?;
+            Ok(enc.text)
+        })
+    }
+
+    fn terminal(&mut self, pair: &PairCapture) -> io::Result<()> {
+        self.encode_append(|j| {
+            if pair.dedicated.engine != j.fixture.engine || pair.observer.engine != j.fixture.engine
+                || pair.dedicated.role != Role::Dedicated || pair.observer.role != Role::Observer {
+                return Err(invalid());
+            }
+            let mut enc = Encoder { text: "terminal\n".into(), sequence: 0 };
+            encode_capture(&mut enc, &pair.dedicated)?;
+            encode_capture(&mut enc, &pair.observer)?;
+            enc.field("pair", "distinct-ids", pair.distinct_ids, false, boolean);
+            Ok(enc.text)
+        })?;
+        self.unusable = true;
+        Ok(())
     }
 
     pub(crate) fn finish(&mut self, pair: PairCapture) -> io::Result<PairCapture> {
-        if pair.dedicated.engine != self.fixture.engine || pair.observer.engine != self.fixture.engine
-            || pair.dedicated.role != Role::Dedicated || pair.observer.role != Role::Observer {
-            return Err(invalid());
-        }
-        let mut enc = Encoder { text: "terminal\n".into(), sequence: 0 };
-        encode_capture(&mut enc, &pair.dedicated)?;
-        encode_capture(&mut enc, &pair.observer)?;
-        enc.field("pair", "distinct-ids", pair.distinct_ids, false, boolean);
-        self.append(&enc.text)?;
-        self.unusable = true;
+        self.terminal(&pair)?;
         Ok(pair)
+    }
+}
+
+// The return channel is redacted and independent of the failed journal.
+// It reports only observed local/transport dispositions, not remote settlement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PrimaryCause { Capture(Role, Failure), Persistence }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Outcome {
+    pub failure: Option<Failure>,
+    pub local: Option<LocalDisposition>,
+    pub transport: Option<TransportDisposition>,
+}
+impl From<&Capture> for Outcome {
+    fn from(c: &Capture) -> Self {
+        Self { failure: c.failure, local: c.local, transport: c.transport }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct CoordinationError {
+    pub primary: PrimaryCause,
+    pub persistence: io::ErrorKind,
+    pub dedicated: Outcome,
+    pub observer: Outcome,
+}
+
+pub(crate) struct Settlement {
+    primary: Option<PrimaryCause>,
+    persistence: Option<io::ErrorKind>,
+}
+
+fn observed_cause(c: &Capture) -> Option<PrimaryCause> {
+    c.failure.filter(|f| *f != Failure::PeerUnavailable)
+        .map(|f| PrimaryCause::Capture(c.role, f))
+}
+
+impl Settlement {
+    pub(crate) fn new(first: &Capture, second: &Capture, work: io::Result<()>) -> Self {
+        let mut s = Self { primary: observed_cause(first).or_else(|| observed_cause(second)), persistence: None };
+        s.note(work);
+        s
+    }
+
+    fn note(&mut self, result: io::Result<()>) {
+        if let Err(error) = result {
+            if self.persistence.is_none() {
+                self.persistence = Some(error.kind());
+                if self.primary.is_none() { self.primary = Some(PrimaryCause::Persistence); }
+            }
+        }
+    }
+
+    // No journal operations after its first failure; still attempt each
+    // owned close. The supplied close uses the original shared budget.
+    // Cancellation of this settlement itself remains an unconfirmed case.
+    pub(crate) async fn close_owned<T, F, Fut>(&mut self, journal: &mut Journal,
+        owner: Option<T>, capture: &mut Capture, close: F)
+    where F: FnOnce(T) -> Fut, Fut: Future<Output = TransportDisposition> {
+        if let Some(owner) = owner {
+            if self.persistence.is_none() {
+                self.note(journal.phase(capture.role, Stage::Close));
+            }
+            capture.finish(close(owner).await);
+            if self.primary.is_none() { self.primary = observed_cause(capture); }
+            if self.persistence.is_none() { self.note(journal.snapshot(capture)); }
+        }
+    }
+
+    pub(crate) fn finish(mut self, journal: &mut Journal, first: Capture, second: Capture)
+        -> Result<PairCapture, CoordinationError> {
+        let pair = PairCapture::new(first, second);
+        if self.primary.is_none() {
+            self.primary = observed_cause(&pair.dedicated).or_else(|| observed_cause(&pair.observer));
+        }
+        if self.persistence.is_none() { self.note(journal.terminal(&pair)); }
+        match self.persistence {
+            Some(persistence) => Err(CoordinationError {
+                primary: self.primary.unwrap_or(PrimaryCause::Persistence), persistence,
+                dedicated: Outcome::from(&pair.dedicated), observer: Outcome::from(&pair.observer),
+            }),
+            None => Ok(pair),
+        }
     }
 }
 

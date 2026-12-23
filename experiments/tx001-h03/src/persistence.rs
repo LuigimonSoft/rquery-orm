@@ -521,4 +521,117 @@ mod offline_tests {
         assert_eq!(gap.state, JournalState::Corrupt);
         assert_eq!(gap.records.len(), 1);
     }
+
+    #[test]
+    fn journal_preappend_hash_failure_poisoned() {
+        use super::journal::{Journal, Stage, recover};
+        let t = Temp::new();
+        let mut f = fixture();
+        f.engine = Engine::SqlServer;
+        let metadata = || crate::capture::Metadata {
+            database: "x".repeat(MAX_FILE + 1), login: "synthetic-role".into(),
+            version: "synthetic-version".into(), process_id: 42,
+            lifetime: "synthetic-lifetime".into(), isolation: Isolation::ReadCommitted,
+            encrypted: None, tls_version: None, tls_cipher: None, rcsi: Some(true),
+        };
+        for boundary in 0..3 {
+            let path = t.0.join(format!("preappend-{boundary}"));
+            let mut j = Journal::create(&path, &f).unwrap();
+            let tip = recover(&path, &f, None).unwrap().tip;
+            let mut first = Capture::acquired(f.engine, Role::Dedicated);
+            first.metadata = Some(metadata());
+            let second = Capture::not_acquired(f.engine, Role::Observer, Failure::PeerUnavailable);
+            let error = match boundary {
+                0 => j.snapshot(&first),
+                1 => j.basic(Role::Dedicated, &metadata()),
+                _ => j.finish(PairCapture::new(first, second)).map(|_| ()),
+            };
+            assert_eq!(error.unwrap_err().kind(), io::ErrorKind::InvalidData);
+            assert!(j.require_new(f.engine).is_err());
+            assert!(j.phase(Role::Observer, Stage::Acquire).is_err());
+            let recovered = recover(&path, &f, Some(tip)).unwrap();
+            assert_eq!(recovered.records, vec!["start\n".to_string()]);
+            assert_eq!(recovered.state, super::journal::JournalState::Interrupted);
+        }
+    }
+
+    #[test]
+    fn journal_write_fault_still_settles_both_owners() {
+        use super::journal::{Journal, JournalState, PrimaryCause, Settlement, Stage, recover};
+        use std::cell::Cell;
+        let t = Temp::new(); let f = fixture(); let path = t.0.join("journal");
+        let mut j = Journal::create(&path, &f).unwrap();
+        j.phase(Role::Dedicated, Stage::Acquire).unwrap();
+        let prior_tip = recover(&path, &f, None).unwrap().tip;
+        // A real create_new collision, not a mocked success.
+        let blocked = path.join("event-000003.v1");
+        fs::write(&blocked, b"injected-collision").unwrap();
+        let mut first = Capture::acquired(f.engine, Role::Dedicated);
+        first.failure = Some(Failure::MetadataUnavailable);
+        let mut second = Capture::acquired(f.engine, Role::Observer);
+        let work = j.snapshot(&first);
+        assert_eq!(work.as_ref().unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert!(j.phase(Role::Observer, Stage::Acquire).is_err());
+        let calls = Cell::new(0);
+        let mut settlement = Settlement::new(&first, &second, work);
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        runtime.block_on(async {
+            settlement.close_owned(&mut j, Some(Role::Dedicated), &mut first, |role| { let calls = &calls; async move {
+                assert_eq!(role, Role::Dedicated);
+                calls.set(calls.get() + 1);
+                TransportDisposition::Unconfirmed
+            }}).await;
+            settlement.close_owned(&mut j, Some(Role::Observer), &mut second, |role| { let calls = &calls; async move {
+                assert_eq!(role, Role::Observer);
+                calls.set(calls.get() + 1);
+                TransportDisposition::Unconfirmed
+            }}).await;
+        });
+        let Err(error) = settlement.finish(&mut j, first, second) else { panic!("incorrect success"); };
+        assert_eq!(calls.get(), 2);
+        assert_eq!(error.primary, PrimaryCause::Capture(Role::Dedicated, Failure::MetadataUnavailable));
+        assert_eq!(error.persistence, io::ErrorKind::AlreadyExists);
+        assert_eq!(error.dedicated.failure, Some(Failure::MetadataUnavailable));
+        assert_eq!(error.dedicated.local, Some(LocalDisposition::Released));
+        assert_eq!(error.observer.local, Some(LocalDisposition::Released));
+        assert_eq!(error.dedicated.transport, Some(TransportDisposition::Unconfirmed));
+        assert_eq!(error.observer.transport, Some(TransportDisposition::Unconfirmed));
+        assert_eq!(error.observer.failure, Some(Failure::CloseUnconfirmed));
+        assert_eq!(fs::read(&blocked).unwrap(), b"injected-collision");
+        let recovered = recover(&path, &f, None).unwrap();
+        assert_eq!(recovered.state, JournalState::Corrupt);
+        assert_eq!(recovered.tip, prior_tip);
+        assert_eq!(recovered.records.len(), 2);
+    }
+
+    #[test]
+    fn journal_close_checkpoint_fault_retains_persistence_primary() {
+        use super::journal::{Journal, PrimaryCause, Settlement, recover};
+        use std::cell::Cell;
+        let t = Temp::new(); let f = fixture(); let path = t.0.join("journal");
+        let mut j = Journal::create(&path, &f).unwrap();
+        // The first close phase succeeds (event 2); its snapshot fails at 3.
+        fs::write(path.join("event-000003.v1"), b"collision").unwrap();
+        let mut first = Capture::acquired(f.engine, Role::Dedicated);
+        let mut second = Capture::acquired(f.engine, Role::Observer);
+        let calls = Cell::new(0);
+        let mut settlement = Settlement::new(&first, &second, Ok(()));
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        runtime.block_on(async {
+            settlement.close_owned(&mut j, Some(()), &mut first, |_| async {
+                calls.set(calls.get() + 1); TransportDisposition::ClosedObserved
+            }).await;
+            settlement.close_owned(&mut j, Some(()), &mut second, |_| async {
+                calls.set(calls.get() + 1); TransportDisposition::Unconfirmed
+            }).await;
+        });
+        let Err(error) = settlement.finish(&mut j, first, second) else { panic!("incorrect success"); };
+        assert_eq!(calls.get(), 2);
+        assert_eq!(error.primary, PrimaryCause::Persistence);
+        assert_eq!(error.persistence, io::ErrorKind::AlreadyExists);
+        assert_eq!(error.dedicated.transport, Some(TransportDisposition::ClosedObserved));
+        assert_eq!(error.observer.transport, Some(TransportDisposition::Unconfirmed));
+        assert_eq!(error.observer.failure, Some(Failure::CloseUnconfirmed));
+        assert_eq!(recover(&path, &f, None).unwrap().records.len(), 2);
+    }
 }

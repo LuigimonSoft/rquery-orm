@@ -1,7 +1,7 @@
 //! Fixed local SQL Server fixture. No arbitrary destinations or SQL.
 #![allow(dead_code)]
 use crate::capture::{bounded, Budget, Capture, Failure, Metadata, PairCapture, Role};
-use crate::persistence::journal::{Journal, Stage};
+use crate::persistence::journal::{CoordinationError, Journal, Settlement, Stage};
 use std::io;
 use crate::evidence::{Engine, Isolation, TransportDisposition};
 use std::net::Ipv4Addr;
@@ -75,14 +75,23 @@ async fn transport(client: &mut Client, budget: &Budget, m: &mut Metadata) -> Re
     Ok(())
 }
 
-async fn observe_capture(client: &mut Client, role: Role, budget: &Budget, journal: &mut Journal) -> io::Result<Capture> {
-    let mut result = Capture::acquired(Engine::SqlServer, role);
+async fn observe_capture(client: &mut Client, result: &mut Capture, budget: &Budget,
+    journal: &mut Journal) -> io::Result<()> {
+    let role = result.role;
     match basic(client, budget).await {
         Ok(mut m) => {
-            journal.basic(role, &m)?;
-            // Do not continue on an unexpected logical database or login.
+            // Record only the facts already known if persistence fails before
+            // the mandatory transport query. Never invent a transport result.
+            if let Err(error) = journal.basic(role, &m) {
+                if m.database != DATABASE || m.login != role.login() { result.record(m, DATABASE); }
+                else { result.metadata = Some(m); }
+                return Err(error);
+            }
             let more = if m.database == DATABASE && m.login == role.login() {
-                journal.phase(role, Stage::Transport)?;
+                if let Err(error) = journal.phase(role, Stage::Transport) {
+                    result.metadata = Some(m);
+                    return Err(error);
+                }
                 transport(client, budget, &mut m).await
             } else { Ok(()) };
             result.record(m, DATABASE);
@@ -92,63 +101,67 @@ async fn observe_capture(client: &mut Client, role: Role, budget: &Budget, journ
         }
         Err(e) => result.failure = Some(e),
     }
-    Ok(result)
+    Ok(())
 }
 
 pub(crate) async fn capture_pair(dedicated_password: &str, observer_password: &str,
-    journal: &mut Journal) -> io::Result<PairCapture> {
-    journal.require_new(Engine::SqlServer)?;
+    journal: &mut Journal) -> Result<PairCapture, CoordinationError> {
     let budget = Budget::new();
-    journal.phase(Role::Dedicated, Stage::Acquire)?;
-    let mut a = match acquire(Role::Dedicated, dedicated_password, &budget).await {
-        Ok(s) => s,
-        Err(e) => {
-            let first = Capture::not_acquired(Engine::SqlServer, Role::Dedicated, e);
-            let second = Capture::not_acquired(Engine::SqlServer, Role::Observer, Failure::PeerUnavailable);
-            journal.snapshot(&first)?;
-            journal.snapshot(&second)?;
-            return journal.finish(PairCapture::new(first, second));
+    let mut a = None;
+    let mut b = None;
+    let mut first = Capture::not_acquired(Engine::SqlServer, Role::Dedicated, Failure::PeerUnavailable);
+    let mut second = Capture::not_acquired(Engine::SqlServer, Role::Observer, Failure::PeerUnavailable);
+
+    // Only this scope acquires or queries. Any journal failure exits it;
+    // resources remain owned by the outer scope for explicit settlement.
+    let work = async {
+        journal.require_new(Engine::SqlServer)?;
+        journal.phase(Role::Dedicated, Stage::Acquire)?;
+        match acquire(Role::Dedicated, dedicated_password, &budget).await {
+            Ok(owner) => {
+                a = Some(owner);
+                first = Capture::acquired(Engine::SqlServer, Role::Dedicated);
+            }
+            Err(error) => {
+                first.failure = Some(error);
+                journal.snapshot(&first)?;
+                journal.snapshot(&second)?;
+                return Ok(());
+            }
         }
-    };
-    journal.phase(Role::Dedicated, Stage::Acquired)?;
-    journal.phase(Role::Dedicated, Stage::Observe)?;
-    let mut first = observe_capture(&mut a, Role::Dedicated, &budget, journal).await?;
-    journal.snapshot(&first)?;
-    // Preserve F05: no observer acquisition after a detected mandatory failure.
-    if first.failure.is_some() {
-        let second = Capture::not_acquired(Engine::SqlServer, Role::Observer, Failure::PeerUnavailable);
-        journal.snapshot(&second)?;
-        journal.phase(Role::Dedicated, Stage::Close)?;
-        drop(a);
-    first.finish(TransportDisposition::Unconfirmed);
+        journal.phase(Role::Dedicated, Stage::Acquired)?;
+        journal.phase(Role::Dedicated, Stage::Observe)?;
+        observe_capture(a.as_mut().expect("owned session"), &mut first, &budget, journal).await?;
         journal.snapshot(&first)?;
-        return journal.finish(PairCapture::new(first, second));
-    }
-    journal.phase(Role::Observer, Stage::Acquire)?;
-    let mut b = match acquire(Role::Observer, observer_password, &budget).await {
-        Ok(s) => s,
-        Err(e) => {
-            let second = Capture::not_acquired(Engine::SqlServer, Role::Observer, e);
+        // F05: no observer acquisition after a detected mandatory failure
+        // or any failed persistence checkpoint.
+        if first.failure.is_some() {
             journal.snapshot(&second)?;
-            journal.phase(Role::Dedicated, Stage::Close)?;
-            drop(a);
-            first.finish(TransportDisposition::Unconfirmed);
-            journal.snapshot(&first)?;
-            return journal.finish(PairCapture::new(first, second));
+            return Ok(());
         }
-    };
-    journal.phase(Role::Observer, Stage::Acquired)?;
-    journal.phase(Role::Observer, Stage::Observe)?;
-    // Dedicated owner remains alive through observer observation.
-    let mut second = observe_capture(&mut b, Role::Observer, &budget, journal).await?;
-    journal.snapshot(&second)?;
-    journal.phase(Role::Dedicated, Stage::Close)?;
-    drop(a);
-        first.finish(TransportDisposition::Unconfirmed);
-    journal.snapshot(&first)?;
-    journal.phase(Role::Observer, Stage::Close)?;
-    drop(b);
-    second.finish(TransportDisposition::Unconfirmed);
-    journal.snapshot(&second)?;
-    journal.finish(PairCapture::new(first, second))
+        journal.phase(Role::Observer, Stage::Acquire)?;
+        match acquire(Role::Observer, observer_password, &budget).await {
+            Ok(owner) => {
+                b = Some(owner);
+                second = Capture::acquired(Engine::SqlServer, Role::Observer);
+            }
+            Err(error) => {
+                second.failure = Some(error);
+                journal.snapshot(&second)?;
+                return Ok(());
+            }
+        }
+        journal.phase(Role::Observer, Stage::Acquired)?;
+        journal.phase(Role::Observer, Stage::Observe)?;
+        observe_capture(b.as_mut().expect("owned session"), &mut second, &budget, journal).await?;
+        journal.snapshot(&second)?;
+        Ok(())
+    }.await;
+
+    // Preserve the first observed cause and separate journal error. A failed
+    // checkpoint must not bypass either owned resource's close attempt.
+    let mut settlement = Settlement::new(&first, &second, work);
+    settlement.close_owned(journal, a, &mut first, |owner| async move { drop(owner); TransportDisposition::Unconfirmed }).await;
+    settlement.close_owned(journal, b, &mut second, |owner| async move { drop(owner); TransportDisposition::Unconfirmed }).await;
+    settlement.finish(journal, first, second)
 }
