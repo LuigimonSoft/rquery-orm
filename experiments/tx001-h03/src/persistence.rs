@@ -10,6 +10,9 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+#[path = "journal.rs"]
+pub(crate) mod journal;
+
 const DATA: &str = "capture.v1";
 const MANIFEST: &str = "manifest.v1";
 const MAX_FILE: usize = 64 * 1024;
@@ -141,8 +144,11 @@ fn hash_text(value: Option<&str>) -> io::Result<Option<Digest>> {
 fn digest_text(d: Digest) -> String { hex(&d.0) }
 
 fn encode_capture(enc: &mut Encoder, capture: &Capture) -> io::Result<Draft> {
+    encode_observation(enc, capture, capture.metadata.as_ref())
+}
+
+fn encode_observation(enc: &mut Encoder, capture: &Capture, m: Option<&crate::capture::Metadata>) -> io::Result<Draft> {
     let r = role(capture.role);
-    let m = capture.metadata.as_ref();
     let skipped = m.is_none() && capture.failure == Some(Failure::PeerUnavailable) && capture.local.is_none();
     let role_digest = hash_text(m.map(|m| m.login.as_str()))?;
     let version = hash_text(m.map(|m| m.version.as_str()))?;
@@ -414,5 +420,105 @@ mod offline_tests {
         assert!(persist_pair(&path, &f, &p).is_err());
         a.verify().unwrap();
         assert!(persist_pair(&t.0.join("missing").join("child"), &f, &p).is_err());
+    }
+
+    #[test]
+    fn journal_cancelled_future_preserves_provisional_metadata() {
+        use super::journal::{Journal, JournalState, Stage, recover};
+        use std::{future::{Future, pending}, task::{Context, Poll, Wake, Waker}, sync::Arc};
+        struct Noop;
+        impl Wake for Noop { fn wake(self: Arc<Self>) {} }
+        let t = Temp::new(); let mut f = fixture(); f.engine = Engine::SqlServer;
+        let path = t.0.join("journal");
+        let mut j = Journal::create(&path, &f).unwrap();
+        let mut work = Box::pin(async {
+            j.phase(Role::Dedicated, Stage::Acquire).unwrap();
+            j.phase(Role::Dedicated, Stage::Acquired).unwrap();
+            j.phase(Role::Dedicated, Stage::Observe).unwrap();
+            let metadata = crate::capture::Metadata {
+                database: "synthetic-db".into(), login: "synthetic-role".into(),
+                version: "synthetic-version".into(), process_id: 42,
+                lifetime: "synthetic-lifetime".into(), isolation: Isolation::ReadCommitted,
+                encrypted: None, tls_version: None, tls_cipher: None, rcsi: Some(true),
+            };
+            j.basic(Role::Dedicated, &metadata).unwrap();
+            j.phase(Role::Dedicated, Stage::Transport).unwrap();
+            pending::<()>().await;
+        });
+        let waker = Waker::from(Arc::new(Noop));
+        assert_eq!(work.as_mut().poll(&mut Context::from_waker(&waker)), Poll::Pending);
+        drop(work); drop(j);
+        let recovered = recover(&path, &f, None).unwrap();
+        assert_eq!(recovered.state, JournalState::Interrupted);
+        assert_eq!(recovered.records.len(), 6);
+        assert_eq!(recovered.records[5], "phase\tdedicated\ttransport\n");
+        let basic = &recovered.records[4];
+        assert!(basic.starts_with("basic-provisional\tdedicated\n"));
+        assert!(basic.contains(&format!("\tdatabase\t{}\n", hex(&sha256(b"synthetic-db").unwrap().0))));
+        assert!(basic.contains("\teffective-encryption\tunavailable\n"));
+        assert!(basic.contains("\tlocal-release\tunavailable\n"));
+        assert!(basic.contains("\ttransport-close\tunavailable\n"));
+        assert!(!basic.contains("synthetic-"));
+    }
+
+    #[test]
+    fn journal_preserves_failure_and_unconfirmed_transport() {
+        use super::journal::{Journal, JournalState, Stage, recover};
+        let t = Temp::new(); let f = fixture(); let path = t.0.join("journal");
+        let mut j = Journal::create(&path, &f).unwrap();
+        j.require_new(Engine::PostgreSql).unwrap();
+        assert!(j.require_new(Engine::SqlServer).is_err());
+        j.phase(Role::Dedicated, Stage::Acquire).unwrap();
+        j.phase(Role::Dedicated, Stage::Acquired).unwrap();
+        j.phase(Role::Dedicated, Stage::Observe).unwrap();
+        let mut first = Capture::acquired(Engine::PostgreSql, Role::Dedicated);
+        first.failure = Some(Failure::MetadataUnavailable);
+        j.snapshot(&first).unwrap();
+        let second = Capture::not_acquired(Engine::PostgreSql, Role::Observer, Failure::PeerUnavailable);
+        j.snapshot(&second).unwrap();
+        j.phase(Role::Dedicated, Stage::Close).unwrap();
+        first.finish(TransportDisposition::Unconfirmed);
+        j.snapshot(&first).unwrap();
+        let pair = j.finish(PairCapture::new(first, second)).unwrap();
+        assert_eq!(pair.dedicated.failure, Some(Failure::MetadataUnavailable));
+        assert!(j.phase(Role::Observer, Stage::Acquire).is_err());
+        assert!(Journal::create(&path, &f).is_err());
+        let recovered = recover(&path, &f, None).unwrap();
+        assert_eq!(recovered.state, JournalState::Terminal);
+        let terminal = recovered.records.last().unwrap();
+        assert!(terminal.contains("\tdedicated\tfailure\tmetadata-unavailable\n"));
+        assert!(terminal.contains("\tdedicated\ttransport-close\tunconfirmed\n"));
+        assert!(terminal.contains("\tobserver\tdatabase\tnot-run\n"));
+        let saved = persist_pair(&t.0.join("final"), &f, &pair).unwrap();
+        assert!(matches!(saved.assess().unwrap(), ReviewReadiness::Blocked(_)));
+        let mut wrong = f; wrong.run = Digest([99;32]);
+        assert_eq!(recover(&path, &wrong, None).unwrap().state, JournalState::Corrupt);
+        fs::remove_file(path.join("event-000009.v1")).unwrap();
+        assert_eq!(recover(&path, &f, None).unwrap().state, JournalState::Interrupted);
+        assert_eq!(recover(&path, &f, Some(recovered.tip)).unwrap().state, JournalState::Corrupt);
+    }
+
+    #[test]
+    fn journal_corruption_preserves_verified_prefix() {
+        use super::journal::{Journal, JournalState, Stage, recover};
+        let t = Temp::new(); let f = fixture(); let path = t.0.join("journal");
+        let mut j = Journal::create(&path, &f).unwrap();
+        j.phase(Role::Dedicated, Stage::Acquire).unwrap();
+        j.phase(Role::Dedicated, Stage::Acquired).unwrap();
+        drop(j);
+        let valid = recover(&path, &f, None).unwrap();
+        assert_eq!(valid.records.len(), 3);
+        let last = path.join("event-000003.v1");
+        let original = fs::read(&last).unwrap();
+        fs::write(&last, &original[..original.len()-1]).unwrap();
+        let partial = recover(&path, &f, None).unwrap();
+        assert_eq!(partial.state, JournalState::Corrupt);
+        assert_eq!(partial.records, valid.records[..2]);
+        fs::write(&last, &original).unwrap();
+        assert_eq!(recover(&path, &f, Some(valid.tip)).unwrap().state, JournalState::Interrupted);
+        fs::remove_file(path.join("event-000002.v1")).unwrap();
+        let gap = recover(&path, &f, None).unwrap();
+        assert_eq!(gap.state, JournalState::Corrupt);
+        assert_eq!(gap.records.len(), 1);
     }
 }

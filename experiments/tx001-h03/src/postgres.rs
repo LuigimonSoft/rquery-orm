@@ -1,6 +1,8 @@
 //! Fixed local PostgreSQL fixture. No arbitrary destinations or SQL.
 #![allow(dead_code)]
 use crate::capture::{bounded, Budget, Capture, Failure, Metadata, PairCapture, Role};
+use crate::persistence::journal::{Journal, Stage};
+use std::io;
 use crate::evidence::{Engine, Isolation, TransportDisposition};
 use std::net::{IpAddr, Ipv4Addr};
 use tokio::task::JoinHandle;
@@ -90,31 +92,56 @@ async fn observe_capture(session: &Session, role: Role, budget: &Budget) -> Capt
     result
 }
 
-pub(crate) async fn capture_pair(dedicated_password: &str, observer_password: &str) -> PairCapture {
+pub(crate) async fn capture_pair(dedicated_password: &str, observer_password: &str,
+    journal: &mut Journal) -> io::Result<PairCapture> {
+    journal.require_new(Engine::PostgreSql)?;
     let budget = Budget::new();
+    journal.phase(Role::Dedicated, Stage::Acquire)?;
     let a = match Session::acquire(Role::Dedicated, dedicated_password, &budget).await {
         Ok(s) => s,
-        Err(e) => return PairCapture::new(
-            Capture::not_acquired(Engine::PostgreSql, Role::Dedicated, e),
-            Capture::not_acquired(Engine::PostgreSql, Role::Observer, Failure::PeerUnavailable)),
+        Err(e) => {
+            let first = Capture::not_acquired(Engine::PostgreSql, Role::Dedicated, e);
+            let second = Capture::not_acquired(Engine::PostgreSql, Role::Observer, Failure::PeerUnavailable);
+            journal.snapshot(&first)?;
+            journal.snapshot(&second)?;
+            return journal.finish(PairCapture::new(first, second));
+        }
     };
+    journal.phase(Role::Dedicated, Stage::Acquired)?;
+    journal.phase(Role::Dedicated, Stage::Observe)?;
     let mut first = observe_capture(&a, Role::Dedicated, &budget).await;
-    // Stop before observer acquisition on any detected mandatory failure.
+    journal.snapshot(&first)?;
+    // Preserve F05: no observer acquisition after a detected mandatory failure.
     if first.failure.is_some() {
+        let second = Capture::not_acquired(Engine::PostgreSql, Role::Observer, Failure::PeerUnavailable);
+        journal.snapshot(&second)?;
+        journal.phase(Role::Dedicated, Stage::Close)?;
         first.finish(a.close(&budget).await);
-        return PairCapture::new(first, Capture::not_acquired(Engine::PostgreSql, Role::Observer, Failure::PeerUnavailable));
+        journal.snapshot(&first)?;
+        return journal.finish(PairCapture::new(first, second));
     }
+    journal.phase(Role::Observer, Stage::Acquire)?;
     let b = match Session::acquire(Role::Observer, observer_password, &budget).await {
         Ok(s) => s,
         Err(e) => {
+            let second = Capture::not_acquired(Engine::PostgreSql, Role::Observer, e);
+            journal.snapshot(&second)?;
+            journal.phase(Role::Dedicated, Stage::Close)?;
             first.finish(a.close(&budget).await);
-            return PairCapture::new(first, Capture::not_acquired(Engine::PostgreSql, Role::Observer, e));
+            journal.snapshot(&first)?;
+            return journal.finish(PairCapture::new(first, second));
         }
     };
-    // Keep the dedicated owner alive during observer observation.
+    journal.phase(Role::Observer, Stage::Acquired)?;
+    journal.phase(Role::Observer, Stage::Observe)?;
+    // Dedicated owner remains alive through observer observation.
     let mut second = observe_capture(&b, Role::Observer, &budget).await;
-    let (a_close, b_close) = tokio::join!(a.close(&budget), b.close(&budget));
-    first.finish(a_close);
-    second.finish(b_close);
-    PairCapture::new(first, second)
+    journal.snapshot(&second)?;
+    journal.phase(Role::Dedicated, Stage::Close)?;
+    first.finish(a.close(&budget).await);
+    journal.snapshot(&first)?;
+    journal.phase(Role::Observer, Stage::Close)?;
+    second.finish(b.close(&budget).await);
+    journal.snapshot(&second)?;
+    journal.finish(PairCapture::new(first, second))
 }

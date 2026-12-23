@@ -1,6 +1,8 @@
 //! Fixed local SQL Server fixture. No arbitrary destinations or SQL.
 #![allow(dead_code)]
 use crate::capture::{bounded, Budget, Capture, Failure, Metadata, PairCapture, Role};
+use crate::persistence::journal::{Journal, Stage};
+use std::io;
 use crate::evidence::{Engine, Isolation, TransportDisposition};
 use std::net::Ipv4Addr;
 use tokio::net::TcpStream;
@@ -73,12 +75,14 @@ async fn transport(client: &mut Client, budget: &Budget, m: &mut Metadata) -> Re
     Ok(())
 }
 
-async fn observe_capture(client: &mut Client, role: Role, budget: &Budget) -> Capture {
+async fn observe_capture(client: &mut Client, role: Role, budget: &Budget, journal: &mut Journal) -> io::Result<Capture> {
     let mut result = Capture::acquired(Engine::SqlServer, role);
     match basic(client, budget).await {
         Ok(mut m) => {
+            journal.basic(role, &m)?;
             // Do not continue on an unexpected logical database or login.
             let more = if m.database == DATABASE && m.login == role.login() {
+                journal.phase(role, Stage::Transport)?;
                 transport(client, budget, &mut m).await
             } else { Ok(()) };
             result.record(m, DATABASE);
@@ -88,37 +92,63 @@ async fn observe_capture(client: &mut Client, role: Role, budget: &Budget) -> Ca
         }
         Err(e) => result.failure = Some(e),
     }
-    result
+    Ok(result)
 }
 
-pub(crate) async fn capture_pair(dedicated_password: &str, observer_password: &str) -> PairCapture {
+pub(crate) async fn capture_pair(dedicated_password: &str, observer_password: &str,
+    journal: &mut Journal) -> io::Result<PairCapture> {
+    journal.require_new(Engine::SqlServer)?;
     let budget = Budget::new();
+    journal.phase(Role::Dedicated, Stage::Acquire)?;
     let mut a = match acquire(Role::Dedicated, dedicated_password, &budget).await {
         Ok(s) => s,
-        Err(e) => return PairCapture::new(
-            Capture::not_acquired(Engine::SqlServer, Role::Dedicated, e),
-            Capture::not_acquired(Engine::SqlServer, Role::Observer, Failure::PeerUnavailable)),
+        Err(e) => {
+            let first = Capture::not_acquired(Engine::SqlServer, Role::Dedicated, e);
+            let second = Capture::not_acquired(Engine::SqlServer, Role::Observer, Failure::PeerUnavailable);
+            journal.snapshot(&first)?;
+            journal.snapshot(&second)?;
+            return journal.finish(PairCapture::new(first, second));
+        }
     };
-    let mut first = observe_capture(&mut a, Role::Dedicated, &budget).await;
-    // Stop before observer acquisition on any detected mandatory failure.
+    journal.phase(Role::Dedicated, Stage::Acquired)?;
+    journal.phase(Role::Dedicated, Stage::Observe)?;
+    let mut first = observe_capture(&mut a, Role::Dedicated, &budget, journal).await?;
+    journal.snapshot(&first)?;
+    // Preserve F05: no observer acquisition after a detected mandatory failure.
     if first.failure.is_some() {
+        let second = Capture::not_acquired(Engine::SqlServer, Role::Observer, Failure::PeerUnavailable);
+        journal.snapshot(&second)?;
+        journal.phase(Role::Dedicated, Stage::Close)?;
         drop(a);
-            first.finish(TransportDisposition::Unconfirmed);
-        return PairCapture::new(first, Capture::not_acquired(Engine::SqlServer, Role::Observer, Failure::PeerUnavailable));
+    first.finish(TransportDisposition::Unconfirmed);
+        journal.snapshot(&first)?;
+        return journal.finish(PairCapture::new(first, second));
     }
+    journal.phase(Role::Observer, Stage::Acquire)?;
     let mut b = match acquire(Role::Observer, observer_password, &budget).await {
         Ok(s) => s,
         Err(e) => {
+            let second = Capture::not_acquired(Engine::SqlServer, Role::Observer, e);
+            journal.snapshot(&second)?;
+            journal.phase(Role::Dedicated, Stage::Close)?;
             drop(a);
             first.finish(TransportDisposition::Unconfirmed);
-            return PairCapture::new(first, Capture::not_acquired(Engine::SqlServer, Role::Observer, e));
+            journal.snapshot(&first)?;
+            return journal.finish(PairCapture::new(first, second));
         }
     };
-    let mut second = observe_capture(&mut b, Role::Observer, &budget).await;
-    // Synchronous local release is not independently observed transport closure.
+    journal.phase(Role::Observer, Stage::Acquired)?;
+    journal.phase(Role::Observer, Stage::Observe)?;
+    // Dedicated owner remains alive through observer observation.
+    let mut second = observe_capture(&mut b, Role::Observer, &budget, journal).await?;
+    journal.snapshot(&second)?;
+    journal.phase(Role::Dedicated, Stage::Close)?;
     drop(a);
+        first.finish(TransportDisposition::Unconfirmed);
+    journal.snapshot(&first)?;
+    journal.phase(Role::Observer, Stage::Close)?;
     drop(b);
-    first.finish(TransportDisposition::Unconfirmed);
     second.finish(TransportDisposition::Unconfirmed);
-    PairCapture::new(first, second)
+    journal.snapshot(&second)?;
+    journal.finish(PairCapture::new(first, second))
 }
