@@ -186,3 +186,33 @@ type; a future real consumer must be independently reviewed to enforce this
 boundary and all external proof/authorization requirements. The main entry
 point, gate, production code, prior wire formats and dependencies are untouched.
 All tests use synthetic storage and (where applicable) synthetic workers only.
+
+
+### PERSIST-F01-D-P2-01 — Accumulated diagnostic provenance
+
+The offline assessment retains the entire typed causal journal prefix,
+including events and their original field references, independently of
+whether the final archive is absent, invalid, or consistent. It separately
+retains the original custody/correlation report, including both the custody
+summary and the correlation state (and first differing canonical row).
+A fresh typed recovery is pinned to the same declared journal tip. If the
+two reads disagree, the assessment preserves both results and records a
+diagnostic disagreement blocker; a later read cannot erase earlier blocks.
+
+Recorded individual causes carry role, cause, original EvidenceRef and
+explicit source. Journal sources identify the event ordinal, chain and
+full-file digests and whether the expected tip matched. Only the causally
+accepted events are used; corruption or an invalid suffix cannot generate
+a terminal observation. Archive sources identify the verified manifest
+and data digests and whether the redundant declared data digest matched.
+A manifest-verified but data-discrepant archive can be examined separately
+as a diagnostic, not as archive evidence-policy acceptance. An unverified
+archive produces no archive observations or failure references. Values
+none-recorded, unavailable and not-run do not fabricate causes.
+
+Summary blockers are accumulated without erasing their individual
+diagnostic references. In particular, a custody data-digest discrepancy
+cannot suppress an independently determined terminal discrepancy. All
+operational blockers and the sole Blocked disposition remain unchanged.
+No wire formats, subordinate verification mechanisms or runtime controls
+are altered.

@@ -2314,4 +2314,157 @@ mod offline_tests {
         assert!(report.blockers().contains(&Blocker::Custody(CustodyConsistency::MismatchedArchiveData)));
         assert!(report.archive().is_none());
     }
+
+    fn failed_acceptance_dossier(jd: &Path, ad: &Path, f: &Fixture, cause: Failure) -> (Digest,Digest,Digest) {
+        use journal::{Journal,Stage};
+        let mut j = Journal::create(jd,f).unwrap();
+        let r = Role::Dedicated;
+        j.phase(r,Stage::Acquire).unwrap(); j.phase(r,Stage::Acquired).unwrap();
+        j.phase(r,Stage::Observe).unwrap();
+        let m = semantic_metadata(f.engine,r,42);
+        j.basic(r,&m).unwrap(); j.phase(r,Stage::Transport).unwrap();
+        let mut a = Capture::acquired(f.engine,r); a.record(m,crate::mssql::DATABASE);
+        a.failure = Some(cause); j.snapshot(&a).unwrap();
+        let b = Capture::not_acquired(f.engine,Role::Observer,Failure::PeerUnavailable);
+        j.snapshot(&b).unwrap(); semantic_close(&mut j,&mut a);
+        let pair = PairCapture::new(a,b); j.finish(pair.clone()).unwrap();
+        let (data,manifest) = persist_pair(ad,f,&pair).unwrap().digests();
+        (journal::recover(jd,f,None).unwrap().tip,manifest,data)
+    }
+
+    #[test]
+    fn acceptance_failed_journal_keeps_individual_causes_when_archive_is_missing_or_invalid() {
+        use acceptance::{Blocker,FailureDiagnostic,FailureSource};
+        use journal::{EventKind,JournalReview,SemanticState};
+        let t = Temp::new(); let f = semantic_fixture(Engine::SqlServer);
+        let jd = t.0.join("diagnostic-j"); let ad = t.0.join("diagnostic-a");
+        let (tip,manifest,data) = failed_acceptance_dossier(&jd,&ad,&f,Failure::QueryDeadline);
+        let (_,bytes,expected) = synthetic_custody(f,tip,manifest,data);
+        let assess = || acceptance::assess_final(Some(bytes.as_bytes()),Some(&expected),&jd,&ad);
+        let full = assess(); assert_offline_authority_blocked(&full);
+        let j = full.typed_journal().unwrap();
+        assert_eq!(j.report.semantic,SemanticState::Complete); assert!(j.report.expected_tip_matched);
+        assert_eq!(j.events.len(),11);
+        let EventKind::Snapshot { role:Role::Dedicated,observation,.. } = j.events[6].kind else {panic!("missing dedicated failure")};
+        assert_archive_value(observation.failure,Some(Failure::QueryDeadline),&f,j.events[6].source.file_digest,1);
+        assert_eq!(observation.session.transport_encrypted,Observed::Unavailable);
+        // Expected causes, event ordinals and field sequence are fixed by
+        // the synthetic scenario, not inferred from the evaluated report.
+        let mut expected_journal = Vec::new();
+        for (role,cause,ordinal,sequence) in [
+            (Role::Dedicated,Failure::QueryDeadline,7,1),
+            (Role::Observer,Failure::PeerUnavailable,8,1),
+            (Role::Dedicated,Failure::QueryDeadline,10,1),
+            (Role::Dedicated,Failure::QueryDeadline,11,1),
+            (Role::Observer,Failure::PeerUnavailable,11,20),
+        ] {
+            let event = j.events[ordinal-1].source;
+            let file = sha256(&fs::read(jd.join(format!("event-{ordinal:06}.v2"))).unwrap()).unwrap();
+            assert_eq!(event.event_sequence,ordinal); assert_eq!(event.file_digest,file);
+            let reference = EvidenceRef {run:f.run,engine:f.engine,file,sequence};
+            expected_journal.push(FailureDiagnostic {role,cause,reference,
+                source:FailureSource::Journal {event,expected_tip_matched:true}});
+        }
+        let mut expected_full = expected_journal.clone();
+        for (role,cause,sequence) in [(Role::Dedicated,Failure::QueryDeadline,1),
+            (Role::Observer,Failure::PeerUnavailable,20)] {
+            expected_full.push(FailureDiagnostic {role,cause,
+                reference: EvidenceRef {run:f.run,engine:f.engine,file:data,sequence},
+                source:FailureSource::Archive {manifest_digest:manifest,data_digest:data,declared_data_matched:true}});
+        }
+        assert_eq!(full.failure_diagnostics(),expected_full.as_slice());
+        assert_eq!(full.blockers().iter().filter(|b| **b==Blocker::RecordedFailure(Role::Dedicated,Failure::QueryDeadline)).count(),1);
+        let original = fs::read(ad.join(MANIFEST)).unwrap();
+        for missing in [true,false] {
+            if missing {fs::remove_file(ad.join(MANIFEST)).unwrap();}
+            else {fs::write(ad.join(MANIFEST),b"invalid manifest").unwrap();}
+            let report = assess(); assert_offline_authority_blocked(&report);
+            assert_eq!(report.journal().unwrap().review,JournalReview::BlockedCapture);
+            assert_eq!(report.typed_journal().unwrap().events,j.events);
+            assert_eq!(report.failure_diagnostics(),expected_journal.as_slice());
+            assert!(report.archive_diagnostic().is_none() && report.archive().is_none());
+            assert!(report.custody_report().is_none());
+            for b in [Blocker::CustodyCorrelationUnavailable,Blocker::ArchiveReadUnavailable,Blocker::CaptureFailed,
+                Blocker::RecordedFailure(Role::Dedicated,Failure::QueryDeadline),Blocker::RecordedFailure(Role::Observer,Failure::PeerUnavailable)] {
+                assert!(report.blockers().contains(&b));
+            }
+        }
+        fs::write(ad.join(MANIFEST),original).unwrap();
+        assert_eq!(assess().failure_diagnostics(),expected_full.as_slice());
+    }
+
+    #[test]
+    fn acceptance_corrupt_suffix_preserves_causal_failure_references_without_tip_confirmation() {
+        use acceptance::{Blocker,FailureSource}; use journal::JournalState;
+        let t = Temp::new(); let f = semantic_fixture(Engine::SqlServer);
+        let jd = t.0.join("diagnostic-corrupt-j"); let ad = t.0.join("diagnostic-corrupt-a");
+        let (tip,manifest,data) = failed_acceptance_dossier(&jd,&ad,&f,Failure::MetadataUnavailable);
+        let (_,bytes,expected) = synthetic_custody(f,tip,manifest,data);
+        fs::write(jd.join("event-000011.v2"),b"corrupt terminal").unwrap();
+        fs::remove_file(ad.join(MANIFEST)).unwrap();
+        let report = acceptance::assess_final(Some(bytes.as_bytes()),Some(&expected),&jd,&ad);
+        assert_offline_authority_blocked(&report);
+        let typed = report.typed_journal().unwrap();
+        assert_eq!(typed.report.structural,JournalState::Corrupt);
+        assert_eq!(typed.events.len(),10); assert!(!typed.report.expected_tip_matched);
+        assert!(report.blockers().contains(&Blocker::JournalTipUnverified));
+        assert!(report.blockers().contains(&Blocker::JournalStructure));
+        assert!(report.blockers().contains(&Blocker::RecordedFailure(Role::Dedicated,Failure::MetadataUnavailable)));
+        assert!(report.blockers().contains(&Blocker::RecordedFailure(Role::Observer,Failure::PeerUnavailable)));
+        let diagnostics = report.failure_diagnostics();
+        assert_eq!(diagnostics.len(),3);
+        for (d,(ordinal,role,cause)) in diagnostics.iter().zip([
+            (7,Role::Dedicated,Failure::MetadataUnavailable),
+            (8,Role::Observer,Failure::PeerUnavailable),
+            (10,Role::Dedicated,Failure::MetadataUnavailable)
+        ]) {
+            assert_eq!(d.role,role); assert_eq!(d.cause,cause);
+            let FailureSource::Journal {event,expected_tip_matched} = d.source else {panic!("not journal evidence")};
+            assert!(!expected_tip_matched); assert_eq!(event.event_sequence,ordinal);
+            assert_eq!(event,typed.events[ordinal-1].source); assert_eq!(d.reference.sequence,1);
+            assert_eq!(d.reference.file,sha256(&fs::read(jd.join(format!("event-{ordinal:06}.v2"))).unwrap()).unwrap());
+            assert_eq!(d.reference.run,f.run); assert_eq!(d.reference.engine,f.engine);
+        }
+        assert!(report.archive_diagnostic().is_none());
+    }
+
+    #[test]
+    fn acceptance_simultaneous_data_and_terminal_discrepancies_retain_both_reports_and_sources() {
+        use acceptance::{Blocker,FailureSource}; use custody::CustodyConsistency;
+        use journal::{CorrelationState,JournalReview};
+        let t = Temp::new(); let f = semantic_fixture(Engine::SqlServer);
+        let jd = t.0.join("diagnostic-main-j"); let ad = t.0.join("diagnostic-main-a");
+        let (tip,_,_) = failed_acceptance_dossier(&jd,&ad,&f,Failure::QueryDeadline);
+        let other_j = t.0.join("diagnostic-other-j"); let other_a = t.0.join("diagnostic-other-a");
+        let (_,manifest,data) = failed_acceptance_dossier(&other_j,&other_a,&f,Failure::MetadataUnavailable);
+        let wrong_data = Digest([99;32]); assert_ne!(wrong_data,data);
+        let (_,bytes,expected) = synthetic_custody(f,tip,manifest,wrong_data);
+        let report = acceptance::assess_final(Some(bytes.as_bytes()),Some(&expected),&jd,&other_a);
+        assert_offline_authority_blocked(&report);
+        assert_eq!(report.custody(),Some(CustodyConsistency::MismatchedArchiveData));
+        let c = report.custody_report().unwrap();
+        assert_eq!(c.correlation.state,CorrelationState::Mismatch {first_sequence:1});
+        assert_eq!(c.correlation.archive_digest,data); assert_eq!(c.correlation.manifest_digest,manifest);
+        assert_eq!(c.correlation.journal_tip,tip); assert_eq!(c.declaration.archive_data,wrong_data);
+        assert_eq!(c.correlation.journal.review,JournalReview::BlockedCapture);
+        assert_eq!(report.typed_journal().unwrap().report,c.correlation.journal);
+        for b in [Blocker::Custody(CustodyConsistency::MismatchedArchiveData),
+            Blocker::Correlation(CorrelationState::Mismatch {first_sequence:1}),
+            Blocker::RecordedFailure(Role::Dedicated,Failure::QueryDeadline),
+            Blocker::RecordedFailure(Role::Dedicated,Failure::MetadataUnavailable)] {
+            assert!(report.blockers().contains(&b));
+        }
+        assert!(report.archive().is_none()); // no acceptance of the contradictory data digest
+        let restored = report.archive_diagnostic().unwrap(); assert_eq!(restored.data_digest,data);
+        assert_archive_value(restored.dedicated.failure,Some(Failure::MetadataUnavailable),&f,data,1);
+        let diagnostics = report.failure_diagnostics();
+        assert_eq!(diagnostics.len(),7);
+        assert!(diagnostics.iter().any(|d| d.role==Role::Dedicated && d.cause==Failure::QueryDeadline
+            && matches!(d.source,FailureSource::Journal {event,expected_tip_matched:true}
+                if event.event_sequence==7 && d.reference.file==event.file_digest && d.reference.sequence==1)));
+        assert!(diagnostics.iter().any(|d| d.role==Role::Dedicated && d.cause==Failure::MetadataUnavailable
+            && d.reference==EvidenceRef {run:f.run,engine:f.engine,file:data,sequence:1}
+            && d.source==FailureSource::Archive {manifest_digest:manifest,data_digest:data,declared_data_matched:false}));
+        assert!(!diagnostics.iter().any(|d| d.cause==Failure::MetadataUnavailable && matches!(d.source,FailureSource::Journal {..})));
+    }
 }
