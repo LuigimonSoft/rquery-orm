@@ -92,3 +92,55 @@ The v2 wire format is unchanged. `recover_typed` first verifies the chain and th
 Each typed event retains the chain ordinal, chain/body digest and full event-file SHA-256 computed from the same verified bytes. Field references identify the full event file and its local canonical row (not an archive row or a globally ordered event number). Unavailable and not-run fields have no observation reference. `verify_journal_reference` requires a separately supplied expected tip and checks the specific event, field, role and canonical value against a fresh recovery. Do not interchange journal and archive references.
 
 `correlate_final_archive` requires the expected journal tip and expected archive manifest digest. It compares all 39 canonical terminal rows to the verified final archive, only after a structurally terminal, semantically complete journal. Mismatches report the first differing row. A match is internal correspondence only: fixture mismatches and capture failures remain visible in the semantic report. No matching hash or terminal establishes timely worker completion, independent custody, experimental authenticity, or permission to execute. Those guarantees and mandatory acceptance-consumer controls remain pending in F01-C/D. No runtime entry point is enabled.
+
+
+## F01-C — Custody declaration and provenance consistency (offline)
+
+The existing journal and archive remain v2. The separate bounded canonical
+receipt uses `h03-custody-v1`, with LF endings, fixed field order and lowercase
+hex. It binds the run, engine, candidate SHA, lockfile and protocol, a
+domain-separated digest of all declared fixture fields, opaque custodian and
+record identifiers, final journal chain tip, archive manifest digest and
+archive data digest. The receipt digest is held separately, not embedded in
+the receipt. No credentials, raw server names or sensitive driver payloads
+are included. This is a new independent interchange format, not a change to
+the capture or journal format.
+
+The independent review procedure is deliberately external to the capture
+writer:
+
+1. Before runtime is ever authorized, Luis and the independent reviewer must
+   establish the expected fixture, source revision, lockfile, protocol,
+   intended custodian and record identity from independently verified sources.
+2. A future custodian must receive the original finalized artifact and digests
+   through an authenticated channel, record the exact receipt bytes in
+   separately controlled storage and retain its SHA-256 independently of the
+   capture writer. Preserve acquisition/transfer records and trusted source
+   references (candidate, CI/run/job, fixture provisioning, artifact digest).
+   Do not derive the expected receipt digest from the untrusted copy being
+   verified. Do not replace an absent pin with a newly computed one.
+3. A separate reviewer supplies the expected fixture, custodian, record and
+   pinned receipt digest along with the receipt bytes to the offline verifier.
+   The verifier checks exact canonical framing and all declarations, verifies
+   the journal and archive against the receipt's expected digests, compares
+   the final canonical observations and checks the redundant archive data
+   digest against the same verified archive bytes.
+4. Missing, inconsistent or unverifiable inputs must block acceptance. Keep
+   diagnostic reports and independent custody evidence; do not edit or
+   regenerate an original receipt to resolve a discrepancy. A new receipt
+   requires independent custody and an independently retained new pin.
+
+`verify_final_custody` produces a consistency report (including the unchanged
+journal assessment) or an error. ConsistentDeclaration means only that the
+supplied declaration and evidence correspond. It can coexist with capture
+failure or fixture discrepancy. The report has an explicit independent
+authority state of NotEstablished, even for a self-consistent declaration.
+A caller could supply a locally constructed receipt and a matching hash; the
+API cannot prove that its inputs were independently obtained, that the
+custodian exists, that a source revision was actually executed, or that a
+worker completed before a deadline. No signature, trusted timestamp,
+authenticated transfer or live custody storage is implemented here. Those
+operational proofs and their review are required separately before any
+runtime acceptance. F01-D must enforce mandatory acceptance-consumer
+controls rather than relying on this diagnostic consistency result.
+All newly exercised receipts and provenance identifiers are synthetic.

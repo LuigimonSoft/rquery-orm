@@ -15,6 +15,9 @@ use tokio::time::Instant;
 #[path = "journal.rs"]
 pub(crate) mod journal;
 
+#[path = "custody.rs"]
+pub(crate) mod custody;
+
 const DATA: &str = "capture.v2";
 const MANIFEST: &str = "manifest.v2";
 const MAX_FILE: usize = 64 * 1024;
@@ -1949,5 +1952,152 @@ mod offline_tests {
         let report = journal::correlate_final_archive(&jd,&ad,&f,tip,manifest).unwrap();
         assert_eq!(report.state,CorrelationState::Matched);
         assert_eq!(report.journal.review,JournalReview::BlockedCapture);
+    }
+
+    // The fixture, custodian identity, record locator and pinned digest are
+    // synthetic independent inputs; these tests never establish real custody.
+    fn synthetic_custody(f: Fixture, tip: Digest, manifest: Digest, data: Digest)
+        -> (custody::CustodyDeclaration,String,custody::CustodyExpectation) {
+        let d = custody::CustodyDeclaration { custodian:Digest([81;32]),record:Digest([82;32]),
+            journal_tip:tip,archive_manifest:manifest,archive_data:data };
+        let bytes = custody::declaration_bytes(&f,d).unwrap();
+        let expected = custody::CustodyExpectation { fixture:f,custodian:d.custodian,record:d.record,
+            receipt_digest:sha256(bytes.as_bytes()).unwrap() };
+        (d,bytes,expected)
+    }
+
+    #[test]
+    fn custody_pinned_declaration_correlates_both_engines_without_authority() {
+        use custody::{CustodyConsistency,IndependentAuthority};
+        use journal::JournalReview;
+        let t = Temp::new();
+        for (i,engine) in [Engine::PostgreSql,Engine::SqlServer].into_iter().enumerate() {
+            let f = semantic_fixture(engine); let jd = t.0.join(format!("custody-j-{i}"));
+            let ad = t.0.join(format!("custody-a-{i}"));
+            let (tip,manifest) = linked_archives(&jd,&ad,&f,42);
+            let data = sha256(&fs::read(ad.join(DATA)).unwrap()).unwrap();
+            let (d,bytes,expected) = synthetic_custody(f,tip,manifest,data);
+            assert_eq!(custody::verify_declaration(bytes.as_bytes(),&expected).unwrap(),d);
+            let report = custody::verify_final_custody(bytes.as_bytes(),&expected,&jd,&ad).unwrap();
+            assert_eq!(report.receipt_digest,expected.receipt_digest);
+            assert_eq!(report.declaration,d);
+            assert_eq!(report.consistency,CustodyConsistency::ConsistentDeclaration);
+            assert_eq!(report.independent_authority,IndependentAuthority::NotEstablished);
+            assert_eq!(report.correlation.journal_tip,tip);
+            assert_eq!(report.correlation.archive_digest,data);
+            assert_eq!(report.correlation.manifest_digest,manifest);
+            assert_eq!(report.correlation.journal.review,if engine == Engine::PostgreSql {
+                JournalReview::BlockedIndependentEvidence
+            } else { JournalReview::BlockedCapture });
+        }
+    }
+
+    #[test]
+    fn custody_declaration_requires_pinned_bytes_and_independent_identity() {
+        let f = semantic_fixture(Engine::PostgreSql);
+        let (d,bytes,expected) = synthetic_custody(f,Digest([71;32]),Digest([72;32]),Digest([73;32]));
+        assert_eq!(custody::verify_declaration(bytes.as_bytes(),&expected).unwrap(),d);
+        let mut modified = d; modified.journal_tip = Digest([99;32]);
+        let changed = custody::declaration_bytes(&f,modified).unwrap();
+        // An internally canonical replacement cannot satisfy the original pin.
+        assert!(custody::verify_declaration(changed.as_bytes(),&expected).is_err());
+        let mut wrong = expected; wrong.receipt_digest = Digest([0;32]);
+        assert!(custody::verify_declaration(bytes.as_bytes(),&wrong).is_err());
+        assert!(custody::verify_declaration(b"",&expected).is_err());
+        for changed in [
+            custody::CustodyDeclaration { custodian:Digest([91;32]),..d },
+            custody::CustodyDeclaration { record:Digest([92;32]),..d },
+        ] {
+            let replacement = custody::declaration_bytes(&f,changed).unwrap();
+            let repinned = custody::CustodyExpectation { receipt_digest:sha256(replacement.as_bytes()).unwrap(),..expected };
+            // A matching receipt hash is insufficient without the separately
+            // retained expected custodian and record identity.
+            assert!(custody::verify_declaration(replacement.as_bytes(),&repinned).is_err());
+        }
+        for absent in [
+            custody::CustodyDeclaration { journal_tip:Digest([0;32]),..d },
+            custody::CustodyDeclaration { archive_manifest:Digest([0;32]),..d },
+            custody::CustodyDeclaration { archive_data:Digest([0;32]),..d }
+        ] { assert!(custody::declaration_bytes(&f,absent).is_err()); }
+    }
+
+    #[test]
+    fn custody_binds_every_fixture_field_and_rejects_noncanonical_receipts() {
+        let f = semantic_fixture(Engine::PostgreSql);
+        let (d,bytes,expected) = synthetic_custody(f,Digest([71;32]),Digest([72;32]),Digest([73;32]));
+        let x = Digest([99;32]);
+        for altered in [
+            Fixture {run:x,..f}, Fixture {engine:Engine::SqlServer,..f},
+            Fixture {candidate_sha:[99;20],..f}, Fixture {lockfile:x,..f},
+            Fixture {protocol:x,..f}, Fixture {image:x,..f}, Fixture {instance:x,..f},
+            Fixture {version:x,..f}, Fixture {tls_destination:x,..f}, Fixture {certificate_profile:x,..f},
+            Fixture {database:x,..f}, Fixture {setup_role:x,..f}, Fixture {dedicated_role:x,..f},
+            Fixture {observer_role:x,..f}
+        ] {
+            let replacement = custody::declaration_bytes(&altered,d).unwrap();
+            assert_ne!(replacement,bytes);
+            let repinned = custody::CustodyExpectation {receipt_digest:sha256(replacement.as_bytes()).unwrap(),..expected};
+            assert!(custody::verify_declaration(replacement.as_bytes(),&repinned).is_err());
+        }
+        for malformed in [
+            bytes.replace("h03-custody-v1","h03-custody-v2"),
+            bytes.replace("\n","\r\n"), bytes.trim_end().to_owned(),
+            format!("{bytes}extra=unknown\n"),
+            bytes.lines().filter(|line|!line.starts_with("record=")).collect::<Vec<_>>().join("\n")+"\n",
+            bytes.replace("custodian=","record="),
+            format!("{bytes}{}", "x".repeat(2048)),
+        ] {
+            let repinned = custody::CustodyExpectation {receipt_digest:sha256(malformed.as_bytes()).unwrap(),..expected};
+            assert!(custody::verify_declaration(malformed.as_bytes(),&repinned).is_err());
+        }
+    }
+
+    #[test]
+    fn custody_blocks_wrong_tip_manifest_data_and_different_terminal() {
+        use custody::{CustodyConsistency,IndependentAuthority};
+        let t = Temp::new(); let f = semantic_fixture(Engine::PostgreSql);
+        let jd = t.0.join("custody-original-j"); let ad = t.0.join("custody-original-a");
+        let (tip,manifest) = linked_archives(&jd,&ad,&f,42);
+        let data = sha256(&fs::read(ad.join(DATA)).unwrap()).unwrap();
+        let (d,_,expected) = synthetic_custody(f,tip,manifest,data);
+        let verify = |decl: custody::CustodyDeclaration, archive: &Path| {
+            let bytes = custody::declaration_bytes(&f,decl).unwrap();
+            let pin = custody::CustodyExpectation {receipt_digest:sha256(bytes.as_bytes()).unwrap(),..expected};
+            custody::verify_final_custody(bytes.as_bytes(),&pin,&jd,archive)
+        };
+        assert_eq!(verify(custody::CustodyDeclaration {journal_tip:Digest([98;32]),..d},&ad).unwrap().consistency,
+            CustodyConsistency::BlockedJournal);
+        assert!(verify(custody::CustodyDeclaration {archive_manifest:Digest([98;32]),..d},&ad).is_err());
+        assert_eq!(verify(custody::CustodyDeclaration {archive_data:Digest([98;32]),..d},&ad).unwrap().consistency,
+            CustodyConsistency::MismatchedArchiveData);
+        let other_j = t.0.join("custody-other-j"); let other_a = t.0.join("custody-other-a");
+        let (_,other_manifest) = linked_archives(&other_j,&other_a,&f,99);
+        let other_data = sha256(&fs::read(other_a.join(DATA)).unwrap()).unwrap();
+        let report = verify(custody::CustodyDeclaration {archive_manifest:other_manifest,archive_data:other_data,..d},&other_a).unwrap();
+        assert_eq!(report.consistency,CustodyConsistency::MismatchedTerminal {first_sequence:12});
+        assert_eq!(report.independent_authority,IndependentAuthority::NotEstablished);
+    }
+
+    #[test]
+    fn custody_correspondence_does_not_override_fixture_mismatch_or_partial_journal() {
+        use custody::{CustodyConsistency,IndependentAuthority};
+        use journal::JournalReview;
+        let t = Temp::new(); let mut f = semantic_fixture(Engine::PostgreSql);
+        f.version = Digest([99;32]);
+        let jd = t.0.join("custody-discrepant-j"); let ad = t.0.join("custody-discrepant-a");
+        let (tip,manifest) = linked_archives(&jd,&ad,&f,42);
+        let data = sha256(&fs::read(ad.join(DATA)).unwrap()).unwrap();
+        let (_,bytes,expected) = synthetic_custody(f,tip,manifest,data);
+        let report = custody::verify_final_custody(bytes.as_bytes(),&expected,&jd,&ad).unwrap();
+        assert_eq!(report.consistency,CustodyConsistency::ConsistentDeclaration);
+        assert_eq!(report.correlation.journal.review,JournalReview::BlockedFixtureMismatch);
+        assert_eq!(report.independent_authority,IndependentAuthority::NotEstablished);
+        let partial = t.0.join("custody-interrupted-j");
+        journal::Journal::create(&partial,&f).unwrap();
+        let tip = journal::recover(&partial,&f,None).unwrap().tip;
+        let (_,bytes,expected) = synthetic_custody(f,tip,manifest,data);
+        let report = custody::verify_final_custody(bytes.as_bytes(),&expected,&partial,&ad).unwrap();
+        assert_eq!(report.consistency,CustodyConsistency::BlockedJournal);
+        assert_eq!(report.independent_authority,IndependentAuthority::NotEstablished);
     }
 }
