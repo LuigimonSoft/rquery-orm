@@ -1799,4 +1799,155 @@ mod offline_tests {
             assert!(reconstruct_archive(&path,&f,supplied).is_err());
         }
     }
+
+    fn linked_archives(jdir: &Path, adir: &Path, f: &Fixture, pid: u64) -> (Digest,Digest) {
+        let mut j = journal::Journal::create(jdir,f).unwrap();
+        let mut a = semantic_observe(&mut j,f.engine,Role::Dedicated,pid);
+        let mut b = semantic_observe(&mut j,f.engine,Role::Observer,pid+1);
+        semantic_close(&mut j,&mut a); semantic_close(&mut j,&mut b);
+        let pair = PairCapture::new(a,b);
+        j.finish(pair.clone()).unwrap();
+        let (_,manifest) = persist_pair(adir,f,&pair).unwrap().digests();
+        (journal::recover(jdir,f,None).unwrap().tip,manifest)
+    }
+
+    #[test]
+    fn typed_journal_terminal_references_and_archive_correlation() {
+        use journal::{EventKind,CorrelationState,SemanticState,JournalReview};
+        let t = Temp::new();
+        for (i,engine) in [Engine::PostgreSql,Engine::SqlServer].into_iter().enumerate() {
+            let f = semantic_fixture(engine);
+            let jd = t.0.join(format!("typed-j-{i}")); let ad = t.0.join(format!("typed-a-{i}"));
+            let (tip,manifest) = linked_archives(&jd,&ad,&f,42);
+            let typed = journal::recover_typed(&jd,&f,Some(tip)).unwrap();
+            assert_eq!(typed.fixture,f); assert_eq!(typed.tip,tip);
+            assert_eq!(typed.report.semantic,SemanticState::Complete);
+            assert_eq!(typed.events.len(),typed.structural_events);
+            let last = typed.events.last().unwrap();
+            assert_eq!(last.source.chain_digest,tip);
+            let EventKind::Terminal { dedicated,observer,distinct_ids } = last.kind else { panic!("missing terminal") };
+            let file = last.source.file_digest;
+            assert_ne!(file,tip);
+            assert_eq!(file,sha256(&fs::read(jd.join(format!("event-{:06}.v2",last.source.event_sequence))).unwrap()).unwrap());
+            assert_archive_value(distinct_ids,true,&f,file,39);
+            assert_archive_value(dedicated.session.identity,SessionIdentity {
+                process_id:42,lifetime:sha256(b"synthetic-life-42").unwrap()
+            },&f,file,12);
+            assert_archive_value(observer.session.database,f.database,&f,file,30);
+            let Observed::Recorded { evidence, .. } = distinct_ids else { panic!("missing pair observation") };
+            journal::verify_journal_reference(&jd,&f,tip,last.source,evidence,"pair","distinct-ids","true").unwrap();
+            let mut wrong = last.source; wrong.event_sequence -= 1;
+            assert!(journal::verify_journal_reference(&jd,&f,tip,wrong,evidence,"pair","distinct-ids","true").is_err());
+            let mut wrong = evidence; wrong.file = tip;
+            assert!(journal::verify_journal_reference(&jd,&f,tip,last.source,wrong,"pair","distinct-ids","true").is_err());
+            assert!(journal::verify_journal_reference(&jd,&f,tip,last.source,evidence,"pair","distinct-ids","false").is_err());
+            let archive = reconstruct_archive(&ad,&f,manifest).unwrap();
+            let Observed::Recorded { evidence, .. } = archive.distinct_ids else { panic!("missing pair observation") };
+            verify_reference(&ad,&f,manifest,evidence,"pair","distinct-ids","true").unwrap();
+            let report = journal::correlate_final_archive(&jd,&ad,&f,tip,manifest).unwrap();
+            assert_eq!(report.state,CorrelationState::Matched);
+            assert_eq!(report.archive_digest,archive.data_digest);
+            assert_eq!(report.manifest_digest,manifest); assert_eq!(report.journal_tip,tip);
+            assert_eq!(report.journal.review,if engine == Engine::PostgreSql {
+                JournalReview::BlockedIndependentEvidence
+            } else { JournalReview::BlockedCapture });
+            let (field,value,observed) = if engine == Engine::PostgreSql {
+                ("tls-protocol-digest",sha256(b"synthetic-protocol").unwrap(),dedicated.session.tls_protocol_digest)
+            } else {
+                ("transport-lifetime-digest",sha256(b"synthetic-transport").unwrap(),dedicated.session.transport_lifetime_digest)
+            };
+            let Observed::Recorded { value: actual,evidence } = observed else { panic!("missing digest") };
+            assert_eq!(actual,value);
+            journal::verify_journal_reference(&jd,&f,tip,last.source,evidence,"dedicated",field,&hex(&value.0)).unwrap();
+            assert!(journal::verify_journal_reference(&jd,&f,tip,last.source,evidence,"observer",field,&hex(&value.0)).is_err());
+        }
+    }
+
+    #[test]
+    fn typed_journal_partial_metadata_and_invalid_suffix_preserve_accepted_prefix() {
+        use journal::{EventKind,Journal,Stage,SemanticState,JournalState};
+        let t = Temp::new(); let f = semantic_fixture(Engine::SqlServer); let path = t.0.join("typed-partial");
+        let mut j = Journal::create(&path,&f).unwrap(); let r = Role::Dedicated;
+        j.phase(r,Stage::Acquire).unwrap(); j.phase(r,Stage::Acquired).unwrap();
+        j.phase(r,Stage::Observe).unwrap();
+        j.basic(r,&semantic_metadata(f.engine,r,42)).unwrap();
+        j.phase(r,Stage::Transport).unwrap();
+        let prefix_tip = journal::recover(&path,&f,None).unwrap().tip;
+        let typed = journal::recover_typed(&path,&f,Some(prefix_tip)).unwrap();
+        assert_eq!(typed.report.semantic,SemanticState::Incomplete); assert_eq!(typed.events.len(),6);
+        let event = typed.events[4];
+        let EventKind::Snapshot { role,provisional,observation } = event.kind else { panic!("missing snapshot") };
+        assert_eq!(role,r); assert!(provisional);
+        assert_archive_value(observation.session.identity,SessionIdentity {
+            process_id:42,lifetime:sha256(b"synthetic-life-42").unwrap()
+        },&f,event.source.file_digest,12);
+        assert_eq!(observation.session.transport_encrypted,Observed::Unavailable);
+        assert_eq!(observation.session.transport_lifetime_digest,Observed::Unavailable);
+        assert_eq!(observation.session.local,Observed::Unavailable);
+        let Observed::Recorded { evidence, .. } = observation.session.database else { panic!("missing database") };
+        journal::verify_journal_reference(&path,&f,prefix_tip,event.source,evidence,"dedicated","database",&hex(&f.database.0)).unwrap();
+        j.phase(Role::Observer,Stage::Acquire).unwrap();
+        let invalid_tip = journal::recover(&path,&f,None).unwrap().tip;
+        let invalid = journal::recover_typed(&path,&f,Some(invalid_tip)).unwrap();
+        assert_eq!(invalid.report.semantic,SemanticState::Invalid); assert_eq!(invalid.report.first_invalid_event,Some(7));
+        assert_eq!(invalid.structural_events,7); assert_eq!(invalid.events,typed.events);
+        assert!(journal::verify_journal_reference(&path,&f,invalid_tip,event.source,evidence,"dedicated","database",&hex(&f.database.0)).is_err());
+        let mut paths: Vec<_> = fs::read_dir(&path).unwrap().map(|e|e.unwrap().path()).collect();
+        paths.sort(); fs::write(paths.last().unwrap(),b"corrupt").unwrap();
+        let corrupted = journal::recover_typed(&path,&f,Some(prefix_tip)).unwrap();
+        assert_eq!(corrupted.report.structural,JournalState::Corrupt);
+        assert_eq!(corrupted.events,typed.events); assert!(!corrupted.report.expected_tip_matched);
+    }
+
+    #[test]
+    fn typed_journal_blocks_nonmatching_archive_and_wrong_expected_digests() {
+        use journal::CorrelationState;
+        let t = Temp::new(); let f = semantic_fixture(Engine::PostgreSql);
+        let jd = t.0.join("journal-one"); let ad = t.0.join("archive-one");
+        let (tip,manifest) = linked_archives(&jd,&ad,&f,42);
+        let other_j = t.0.join("journal-two"); let other_a = t.0.join("archive-two");
+        let (_,other_manifest) = linked_archives(&other_j,&other_a,&f,99);
+        let report = journal::correlate_final_archive(&jd,&other_a,&f,tip,other_manifest).unwrap();
+        assert_eq!(report.state,CorrelationState::Mismatch { first_sequence:12 });
+        assert_eq!(journal::correlate_final_archive(&jd,&ad,&f,Digest([0;32]),manifest).unwrap().state,
+            CorrelationState::BlockedJournal);
+        assert!(journal::correlate_final_archive(&jd,&ad,&f,tip,other_manifest).is_err());
+        let incomplete = t.0.join("incomplete"); journal::Journal::create(&incomplete,&f).unwrap();
+        let incomplete_tip = journal::recover(&incomplete,&f,None).unwrap().tip;
+        assert_eq!(journal::correlate_final_archive(&incomplete,&ad,&f,incomplete_tip,manifest).unwrap().state,
+            CorrelationState::BlockedJournal);
+    }
+
+    #[test]
+    fn typed_journal_transport_failure_correlates_without_inventing_observations() {
+        use journal::{EventKind,Stage,Journal,CorrelationState,JournalReview};
+        let t = Temp::new(); let f = semantic_fixture(Engine::SqlServer);
+        let jd = t.0.join("failed-j"); let ad = t.0.join("failed-a");
+        let mut j = Journal::create(&jd,&f).unwrap(); let r = Role::Dedicated;
+        j.phase(r,Stage::Acquire).unwrap(); j.phase(r,Stage::Acquired).unwrap(); j.phase(r,Stage::Observe).unwrap();
+        let m = semantic_metadata(f.engine,r,42);
+        j.basic(r,&m).unwrap(); j.phase(r,Stage::Transport).unwrap();
+        let mut a = Capture::acquired(f.engine,r); a.record(m,crate::mssql::DATABASE);
+        a.failure = Some(Failure::QueryDeadline); j.snapshot(&a).unwrap();
+        let b = Capture::not_acquired(f.engine,Role::Observer,Failure::PeerUnavailable);
+        j.snapshot(&b).unwrap(); semantic_close(&mut j,&mut a);
+        let pair = PairCapture::new(a,b); j.finish(pair.clone()).unwrap();
+        let (_,manifest) = persist_pair(&ad,&f,&pair).unwrap().digests();
+        let tip = journal::recover(&jd,&f,None).unwrap().tip;
+        let typed = journal::recover_typed(&jd,&f,Some(tip)).unwrap();
+        let last = typed.events.last().unwrap();
+        let EventKind::Terminal { dedicated,observer,distinct_ids } = last.kind else { panic!("missing terminal") };
+        assert_archive_value(dedicated.failure,Some(Failure::QueryDeadline),&f,last.source.file_digest,1);
+        assert_archive_value(dedicated.session.transport,TransportDisposition::Unconfirmed,&f,last.source.file_digest,16);
+        assert_eq!(dedicated.session.transport_lifetime_digest,Observed::Unavailable);
+        assert_eq!(observer.session.identity,Observed::NotRun);
+        assert_eq!(distinct_ids,Observed::Unavailable);
+        let Observed::Recorded { evidence, .. } = dedicated.failure else { panic!("missing failure") };
+        journal::verify_journal_reference(&jd,&f,tip,last.source,evidence,"dedicated","failure","query-deadline").unwrap();
+        let fake = EvidenceRef { run:f.run,engine:f.engine,file:last.source.file_digest,sequence:19 };
+        assert!(journal::verify_journal_reference(&jd,&f,tip,last.source,fake,"dedicated","transport-lifetime-digest","unavailable").is_err());
+        let report = journal::correlate_final_archive(&jd,&ad,&f,tip,manifest).unwrap();
+        assert_eq!(report.state,CorrelationState::Matched);
+        assert_eq!(report.journal.review,JournalReview::BlockedCapture);
+    }
 }

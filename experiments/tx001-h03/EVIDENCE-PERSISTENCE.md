@@ -83,3 +83,12 @@ expected manifest digest, reconstruct typed journal events, authenticate
 fixtures/TLS, establish remote session closure, or authorize any runtime
 consumer. The existing trusted private directory assumption remains. The
 v2 byte format is unchanged and v1 is not silently reinterpreted.
+
+
+## F01-B — Independent typed journal recovery (offline)
+
+The v2 wire format is unchanged. `recover_typed` first verifies the chain and then always evaluates its causal semantics before decoding the accepted prefix. Structural and semantic rejection remain visible even when earlier observations are recoverable. This is a diagnostic API, not an acceptance API.
+
+Each typed event retains the chain ordinal, chain/body digest and full event-file SHA-256 computed from the same verified bytes. Field references identify the full event file and its local canonical row (not an archive row or a globally ordered event number). Unavailable and not-run fields have no observation reference. `verify_journal_reference` requires a separately supplied expected tip and checks the specific event, field, role and canonical value against a fresh recovery. Do not interchange journal and archive references.
+
+`correlate_final_archive` requires the expected journal tip and expected archive manifest digest. It compares all 39 canonical terminal rows to the verified final archive, only after a structurally terminal, semantically complete journal. Mismatches report the first differing row. A match is internal correspondence only: fixture mismatches and capture failures remain visible in the semantic report. No matching hash or terminal establishes timely worker completion, independent custody, experimental authenticity, or permission to execute. Those guarantees and mandatory acceptance-consumer controls remain pending in F01-C/D. No runtime entry point is enabled.

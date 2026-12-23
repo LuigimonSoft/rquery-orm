@@ -12,9 +12,14 @@ mod semantics;
 pub(crate) use semantics::{SemanticAssessment, SemanticState, JournalReview,
     FixtureConsistency, FixtureField, FixtureMismatch};
 
+#[path = "journal_reconstruction.rs"]
+mod reconstruction;
+pub(crate) use reconstruction::{recover_typed, verify_journal_reference, correlate_final_archive,
+    TypedJournal, TypedEvent, EventSource, EventKind, CorrelationReport, CorrelationState};
+
 const MAX_EVENTS: usize = 32;
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Stage { Acquire, Acquired, Observe, Transport, Close }
 impl Stage {
     fn label(self) -> &'static str {
@@ -32,6 +37,9 @@ pub(crate) struct Recovered {
     pub tip: Digest,
     fixture: Fixture,
     expected_tip: Option<Digest>,
+    // Per accepted structural record: chain/body digest and exact file digest.
+    // Kept separately from diagnostic payloads; never supplied by the caller.
+    event_hashes: Vec<(Digest, Digest)>,
 }
 impl Recovered {
     // Structural recovery is preserved independently of semantic rejection.
@@ -413,7 +421,7 @@ fn valid_payload(payload: &str, sequence: usize, engine: Engine) -> bool {
 // Supply a privately retained tip when one exists to detect suffix deletion.
 pub(crate) fn recover(directory: &Path, fixture: &Fixture, expected_tip: Option<Digest>) -> io::Result<Recovered> {
     let binding = binding(fixture)?;
-    let mut result = Recovered { state: JournalState::Interrupted, records: Vec::new(), tip: Digest([0;32]), fixture: *fixture, expected_tip };
+    let mut result = Recovered { state: JournalState::Interrupted, records: Vec::new(), tip: Digest([0;32]), fixture: *fixture, expected_tip, event_hashes: Vec::new() };
     let mut names = Vec::new();
     for entry in fs::read_dir(directory)? {
         let entry = entry?;
@@ -426,7 +434,7 @@ pub(crate) fn recover(directory: &Path, fixture: &Fixture, expected_tip: Option<
     names.sort();
     for (i, file) in names.iter().enumerate() {
         let sequence = i+1;
-        let record = (|| -> io::Result<(Digest, String)> {
+        let record = (|| -> io::Result<(Digest, Digest, String)> {
             if result.state == JournalState::Terminal || file.as_os_str() != std::ffi::OsStr::new(&name(sequence)) { return Err(invalid()); }
             let bytes = read_bounded(&directory.join(file))?;
             let text = std::str::from_utf8(&bytes).map_err(|_| invalid())?;
@@ -436,12 +444,16 @@ pub(crate) fn recover(directory: &Path, fixture: &Fixture, expected_tip: Option<
             let h = header(binding, sequence, result.tip);
             let payload = body.strip_prefix(&h).ok_or_else(invalid)?;
             if !valid_payload(payload, sequence, fixture.engine) { return Err(invalid()); }
-            Ok((digest, payload.to_owned()))
+            // EvidenceRef.file refers to the exact complete event file, not
+            // the distinct chain digest computed over the body alone.
+            let file_digest = sha256(&bytes)?;
+            Ok((digest, file_digest, payload.to_owned()))
         })();
         match record {
-            Ok((digest, payload)) => {
+            Ok((digest, file_digest, payload)) => {
                 if payload.starts_with("terminal\n") { result.state = JournalState::Terminal; }
                 result.records.push(payload);
+                result.event_hashes.push((digest, file_digest));
                 result.tip = digest;
             }
             Err(_) => { result.state = JournalState::Corrupt; return Ok(result); }
