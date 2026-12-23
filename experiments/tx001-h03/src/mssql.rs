@@ -139,7 +139,8 @@ pub(crate) fn start_capture(dedicated_password: String, observer_password: Strin
         let mut progress = Progress::default();
         let result = capture_pair(&dedicated_password, &observer_password, &mut journal, &cancel, &mut progress).await;
         progress.observe_owner_return(&cancel, &mut journal);
-        OwnedCapture { journal, result, progress }
+        let exceptional = crate::persistence::exceptional::persist(&journal, &result, &progress).await;
+        OwnedCapture { journal, result, progress, exceptional }
     })
 }
 

@@ -96,7 +96,7 @@ fn header(binding: Digest, sequence: usize, prev: Digest) -> String {
     format!("h03-journal-v2\nfixture={}\nsequence={}\nprevious={}\n",
         hex(&binding.0), sequence, hex(&prev.0))
 }
-fn sync_directory(path: &Path) -> io::Result<()> {
+pub(super) fn sync_directory(path: &Path) -> io::Result<()> {
     check_worker_deadline()?;
     #[cfg(unix)] {
         let file = File::open(path)?;
@@ -141,6 +141,19 @@ impl Journal {
 
     // Retire without inventing a persistence error or changing worker disposition.
     pub(crate) fn retire(&mut self) { self.unusable = true; }
+
+    // Last checkpoint returned to this owner, not necessarily the final
+    // on-disk tip: an unconfirmed blocking worker can finish later.
+    pub(super) fn diagnostic_anchor(&self) -> super::exceptional::Anchor {
+        super::exceptional::Anchor { sequence: self.sequence, tip: self.tip,
+            work: self.work, retired: self.unusable }
+    }
+    pub(super) fn diagnostic_fixture(&self) -> Fixture { self.fixture }
+    pub(super) fn diagnostic_path(&self) -> io::Result<PathBuf> {
+        let mut name = self.directory.file_name().ok_or_else(invalid)?.to_os_string();
+        name.push(".exceptional-v1");
+        Ok(self.directory.with_file_name(name))
+    }
 
     pub(crate) fn budget(&self) -> Option<Budget> { self.budget }
     #[cfg(test)]
@@ -505,4 +518,23 @@ pub(crate) fn recover(directory: &Path, fixture: &Fixture, expected_tip: Option<
         result.state = JournalState::Corrupt;
     }
     Ok(result)
+}
+
+// The diagnostic anchor refers only to the last checkpoint acknowledged
+// by the owner. Do not treat a matching prefix as a terminal or a custody proof.
+pub(super) fn inspect_diagnostic_anchor(directory: &Path, fixture: &Fixture,
+    anchor: &super::exceptional::Anchor) -> super::exceptional::AnchorMatch {
+    use super::exceptional::AnchorMatch;
+    match recover(directory, fixture, None) {
+        Err(_) => AnchorMatch::Unavailable,
+        Ok(r) => {
+            if anchor.sequence == 0 || r.event_hashes.get(anchor.sequence - 1)
+                .map(|(chain, _)| *chain) != Some(anchor.tip) {
+                return AnchorMatch::NotVerified;
+            }
+            if r.state == JournalState::Corrupt { AnchorMatch::PrefixWithCorruption }
+            else if r.records.len() > anchor.sequence { AnchorMatch::PrefixWithSuffix }
+            else { AnchorMatch::ExactStructuralPrefix }
+        }
+    }
 }

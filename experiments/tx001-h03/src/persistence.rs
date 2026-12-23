@@ -27,6 +27,9 @@ pub(crate) mod supervision;
 #[path = "operations.rs"]
 pub(crate) mod operations;
 
+#[path = "exceptional.rs"]
+pub(crate) mod exceptional;
+
 const DATA: &str = "capture.v2";
 const MANIFEST: &str = "manifest.v2";
 const MAX_FILE: usize = 64 * 1024;
@@ -2801,6 +2804,192 @@ mod offline_tests {
             assert_eq!(progress.terminal, TerminalAttempt::ReturnedOk);
             assert!(progress.cancellation_at_owner_return);
             assert_eq!(super::journal::recover(&directory, &f, None).unwrap().state, JournalState::Terminal);
+        });
+    }
+
+    fn exceptional_fixture_run(f: &Fixture) -> (super::supervision::CaptureRun, super::operations::Progress) {
+        use super::operations::{AttemptState, Progress, TerminalAttempt};
+        use super::supervision::CaptureRun;
+        use super::journal::{CancelledCapture, PrimaryCause, Outcome, BlockingDisposition};
+        let result=CaptureRun::Cancelled(CancelledCapture {
+            primary:Some(PrimaryCause::Capture(Role::Dedicated,Failure::QueryDeadline)),
+            persistence:Some(io::ErrorKind::InvalidData),persistence_work:BlockingDisposition::Unconfirmed,
+            dedicated:Outcome{failure:Some(Failure::QueryDeadline),local:Some(LocalDisposition::Released),
+                transport:Some(TransportDisposition::Unconfirmed)},
+            observer:Outcome{failure:Some(Failure::PeerUnavailable),local:None,transport:None},
+        });
+        let mut progress=Progress::default();
+        progress.dedicated.driver_connect=AttemptState::ReturnedOk;
+        progress.dedicated.basic_observation=AttemptState::ReturnedLateError(Failure::MetadataUnavailable);
+        progress.dedicated.local_released=true;
+        if f.engine==Engine::PostgreSql {progress.dedicated.transport_wait=AttemptState::StartedUnconfirmed;}
+        progress.terminal=TerminalAttempt::NotAttempted;
+        progress.cancellation_at_owner_return=true;
+        (result,progress)
+    }
+
+    #[test]
+    fn exceptional_report_round_trips_both_engines_without_mutating_journal() {
+        use super::exceptional::{self,WriteDisposition,AnchorMatch};
+        use super::journal::{Journal,JournalState,Stage};
+        let t=Temp::new();
+        let rt=tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        rt.block_on(async {
+            for e in [Engine::PostgreSql,Engine::SqlServer] {
+                let mut f=fixture(); f.engine=e;
+                let directory=t.0.join(engine(e));
+                let mut j=Journal::create(&directory,&f).unwrap();
+                j.phase(Role::Dedicated,Stage::Acquire).unwrap();
+                j.test_budget(crate::capture::Budget::new());
+                j.retire();
+                let before=super::journal::recover(&directory,&f,None).unwrap();
+                let (result,progress)=exceptional_fixture_run(&f);
+                let path=j.diagnostic_path().unwrap();
+                let WriteDisposition::Written{digest}=exceptional::persist(&j,&result,&progress).await
+                    else {panic!("diagnostic not written");};
+                drop(j);drop(result);drop(progress);
+                let report=exceptional::verify(&path,&directory,&f,digest).unwrap();
+                assert_eq!(report.anchor_match,AnchorMatch::ExactStructuralPrefix);
+                assert_eq!(report.anchor.sequence,2);
+                assert!(report.anchor.retired);
+                for (k,v) in [("completion","cancelled"),("primary","dedicated:query-deadline"),
+                    ("persistence-error","invalid-data"),("persistence-work","unconfirmed"),
+                    ("terminal","not-attempted"),("cancel-at-owner-return","true"),
+                    ("dedicated.basic-observation","returned-late-error:metadata-unavailable"),
+                    ("dedicated.local","released"),("dedicated.transport","unconfirmed"),
+                    ("observer.failure","peer-unavailable"),("observer.driver-connect","not-reached"),
+                    ("observer.local","unavailable")] {
+                    let (value,reference)=report.field(k).unwrap();
+                    assert_eq!(value,v);
+                    exceptional::verify_reference(&path,&directory,&f,digest,&reference,k,v).unwrap();
+                }
+                let after=super::journal::recover(&directory,&f,None).unwrap();
+                assert_eq!(after.state,JournalState::Interrupted);
+                assert_eq!(after.records,before.records);assert_eq!(after.tip,before.tip);
+            }
+        });
+    }
+
+    #[test]
+    fn exceptional_report_requires_pinned_digest_fixture_and_canonical_fields() {
+        use super::exceptional::{self,WriteDisposition};
+        use super::journal::Journal;
+        let t=Temp::new();let f=fixture();let directory=t.0.join("j");
+        let mut j=Journal::create(&directory,&f).unwrap();
+        j.test_budget(crate::capture::Budget::new());j.retire();
+        let (result,progress)=exceptional_fixture_run(&f);
+        let rt=tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        let WriteDisposition::Written{digest}=rt.block_on(exceptional::persist(&j,&result,&progress))
+            else {panic!("diagnostic not written");};
+        let path=j.diagnostic_path().unwrap();let file=path.join("exceptional.v1");
+        let original=fs::read(&file).unwrap();
+        assert!(exceptional::verify(&path,&directory,&f,Digest([0;32])).is_err());
+        let mut wrong=f;wrong.instance=Digest([99;32]);
+        assert!(exceptional::verify(&path,&directory,&wrong,digest).is_err());
+        let report=exceptional::verify(&path,&directory,&f,digest).unwrap();
+        let (_,mut reference)=report.field("primary").unwrap();reference.sequence+=1;
+        assert!(exceptional::verify_reference(&path,&directory,&f,digest,&reference,"primary","dedicated:query-deadline").is_err());
+        let text=String::from_utf8(original.clone()).unwrap();
+        for changed in [text.replace("returned-late-error:metadata-unavailable","returned-late-error:invented"),
+            text.replace("journal-sequence\t1","journal-sequence\t01"),text.replace("terminal\tnot-attempted","terminal\tfailed"),
+            format!("{text}37\tunexpected\tfield\n"),text.replace('\n',"\r\n")] {
+            fs::write(&file,changed.as_bytes()).unwrap();
+            assert!(exceptional::verify(&path,&directory,&f,digest).is_err());
+            assert!(exceptional::verify(&path,&directory,&f,sha256(changed.as_bytes()).unwrap()).is_err());
+        }
+        let other_tip=text.replace(&hex(&report.anchor.tip.0),&hex(&[77;32]));
+        fs::write(&file,other_tip.as_bytes()).unwrap();
+        let alternate=exceptional::verify(&path,&directory,&f,sha256(other_tip.as_bytes()).unwrap()).unwrap();
+        assert_eq!(alternate.anchor_match,exceptional::AnchorMatch::NotVerified);
+        fs::write(&file,original).unwrap();assert!(exceptional::verify(&path,&directory,&f,digest).is_ok());
+    }
+
+    #[test]
+    fn exceptional_anchor_distinguishes_late_suffix_corruption_and_missing_prefix() {
+        use super::exceptional::{self,WriteDisposition,AnchorMatch};
+        use super::journal::{Journal,Stage};
+        let t=Temp::new();let f=fixture();let directory=t.0.join("j");
+        let mut j=Journal::create(&directory,&f).unwrap();j.test_budget(crate::capture::Budget::new());
+        let mut later=j.clone();j.retire();
+        let (result,progress)=exceptional_fixture_run(&f);
+        let rt=tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        let WriteDisposition::Written{digest}=rt.block_on(exceptional::persist(&j,&result,&progress))
+            else {panic!("diagnostic not written");};
+        let path=j.diagnostic_path().unwrap();
+        later.phase(Role::Dedicated,Stage::Acquire).unwrap();
+        assert_eq!(exceptional::verify(&path,&directory,&f,digest).unwrap().anchor_match,AnchorMatch::PrefixWithSuffix);
+        fs::write(directory.join("event-000002.v2"),b"corrupt").unwrap();
+        assert_eq!(exceptional::verify(&path,&directory,&f,digest).unwrap().anchor_match,AnchorMatch::PrefixWithCorruption);
+        fs::write(directory.join("event-000001.v2"),b"corrupt").unwrap();
+        let report=exceptional::verify(&path,&directory,&f,digest).unwrap();
+        assert_eq!(report.anchor_match,AnchorMatch::NotVerified);
+        assert_eq!(report.field("primary").unwrap().0,"dedicated:query-deadline");
+        assert_eq!(exceptional::verify(&path,&t.0.join("missing"),&f,digest).unwrap().anchor_match,AnchorMatch::Unavailable);
+    }
+
+    #[test]
+    fn exceptional_persistence_deadline_and_existing_destination_preserve_original() {
+        use super::exceptional::{self,WriteDisposition};
+        use super::journal::{Journal,BlockingDisposition};
+        let t=Temp::new();let f=fixture();let directory=t.0.join("j");
+        let mut j=Journal::create(&directory,&f).unwrap();j.retire();
+        let (result,progress)=exceptional_fixture_run(&f);
+        let rt=tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        rt.block_on(async {
+            j.test_budget(crate::capture::Budget::ending_at(Instant::now()));
+            let path=j.diagnostic_path().unwrap();
+            assert_eq!(exceptional::persist(&j,&result,&progress).await,
+                WriteDisposition::Failed{kind:io::ErrorKind::TimedOut,work:BlockingDisposition::NotStarted});
+            assert!(!path.exists());
+            j.test_budget(crate::capture::Budget::new());
+            let WriteDisposition::Written{digest}=exceptional::persist(&j,&result,&progress).await
+                else {panic!("diagnostic not written");};
+            assert_eq!(exceptional::persist(&j,&result,&progress).await,
+                WriteDisposition::Failed{kind:io::ErrorKind::AlreadyExists,work:BlockingDisposition::Joined});
+            assert!(exceptional::verify(&path,&directory,&f,digest).is_ok());
+            assert!(matches!(result,super::supervision::CaptureRun::Cancelled(_)));
+        });
+    }
+
+    #[test]
+    fn exceptional_pair_returned_with_failure_does_not_fabricate_primary_or_terminal() {
+        use super::exceptional::{self,WriteDisposition};
+        use super::journal::Journal;
+        use super::supervision::CaptureRun;
+        use super::operations::Progress;
+        let t=Temp::new();let f=fixture();let directory=t.0.join("j");
+        let mut j=Journal::create(&directory,&f).unwrap();j.test_budget(crate::capture::Budget::new());
+        let result=CaptureRun::Finished(Ok(pair()));
+        let rt=tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        let WriteDisposition::Written{digest}=rt.block_on(exceptional::persist(&j,&result,&Progress::default()))
+            else {panic!("diagnostic not written");};
+        let r=exceptional::verify(&j.diagnostic_path().unwrap(),&directory,&f,digest).unwrap();
+        assert_eq!(r.field("completion").unwrap().0,"pair-returned");
+        assert_eq!(r.field("primary").unwrap().0,"unavailable");
+        assert_eq!(r.field("terminal").unwrap().0,"not-attempted");
+        assert_eq!(r.field("dedicated.failure").unwrap().0,"metadata-unavailable");
+        assert_eq!(r.field("dedicated.transport").unwrap().0,"unconfirmed");
+    }
+
+    #[test]
+    fn exceptional_report_not_required_and_missing_budget_are_distinct() {
+        use super::exceptional::{self,WriteDisposition};
+        use super::journal::{Journal,BlockingDisposition};
+        use super::supervision::CaptureRun;
+        use super::operations::Progress;
+        let t=Temp::new();let f=fixture();let directory=t.0.join("j");
+        let j=Journal::create(&directory,&f).unwrap();
+        let mut a=Capture::acquired(f.engine,Role::Dedicated);
+        let mut b=Capture::acquired(f.engine,Role::Observer);
+        a.finish(TransportDisposition::ClosedObserved);b.finish(TransportDisposition::ClosedObserved);
+        let local=CaptureRun::Finished(Ok(PairCapture::new(a,b)));
+        let rt=tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        rt.block_on(async {
+            assert_eq!(exceptional::persist(&j,&local,&Progress::default()).await,WriteDisposition::NotRequired);
+            let (result,progress)=exceptional_fixture_run(&f);
+            assert_eq!(exceptional::persist(&j,&result,&progress).await,
+                WriteDisposition::Failed{kind:io::ErrorKind::InvalidInput,work:BlockingDisposition::NotStarted});
+            assert!(!j.diagnostic_path().unwrap().exists());
         });
     }
 }

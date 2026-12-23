@@ -288,3 +288,58 @@ Existing durable checkpoints, causal verification, custody and acceptance
 remain unchanged. There is no guarantee of recovery of this memory after
 owner panic, abort, process loss, or runtime shutdown. All newly tested
 operations are synthetic; no motor or production route is enabled.
+
+## H03-CAP-F04-C: exceptional completion diagnostic v1
+
+After supervised settlement, both coordinators attempt a redacted diagnostic
+for an interrupted or failed capture, including a returned pair with
+failures or missing/unconfirmed dispositions, or cancellation sampled after
+settlement. A completely satisfactory returned pair without sampled
+cancellation needs no exceptional record. This does not replace the
+existing final archive, journal, custody receipt, or acceptance evaluator.
+
+The sibling directory <journal-name>.exceptional-v1 contains exceptional.v1,
+a fixed ordered UTF-8/LF record with explicit field indices and a distinct
+domain-separated digest binding all declared fixture fields. It includes
+run, engine, candidate, the last owner-acknowledged journal chain tip and
+sequence, its worker disposition and retirement state, completion kind,
+primary and persistence diagnostics, terminal disposition, cancellation
+sample and both roles' redacted progress and local/transport outcomes.
+No raw metadata, passwords, or driver error text are written. OS error
+kinds are represented by a fixed redacted category (unlisted kinds are
+other-unclassified; the original in-memory result remains unchanged).
+
+Creation is exclusive in the same trusted private parent (0700 directory,
+0600 file on Unix); the writer synchronizes and rereads bytes. All hashing
+and filesystem work is on a blocking worker using only the remaining original
+budget after resource settlement. A deadline or failure returns its own
+WriteDisposition and never replaces the original cause or capture result.
+A timed-out worker can still write later: only Written supplies a digest
+returned opportunely to the owner. Never retry into an existing directory
+or derive an expected digest from the candidate file when reviewing it.
+The original journal is not modified or reopened. A missing budget or
+exhausted budget prevents the diagnostic write; no closure is inferred.
+
+The reader requires an independently supplied nonzero SHA-256 of the exact
+report and an expected fixture; it verifies strict line count, order, token
+grammar and binding before yielding fields from that same verified buffer.
+DiagnosticFieldRef is distinct from canonical EvidenceRef and includes run,
+engine, report digest and local record ordinal. References resolve only
+against independently verified bytes. The anchor comparison checks the
+recorded chain digest at the specified position using normal journal
+recovery; it distinguishes an exact structural prefix, a later suffix,
+a prefix with subsequent corruption, an unverified prefix and unavailable
+storage. A valid prefix does not establish semantic completeness, timeliness,
+or authenticity. A failed anchor check preserves the report for diagnosis,
+not acceptance. A journal worker might have written an unconfirmed suffix
+after the last owner-acknowledged checkpoint; the report never asserts
+the acknowledged tip is the last physical record.
+
+The cancellation flag is the existing post-settlement sample taken before
+the diagnostic worker starts; it cannot prove absence of a signal during
+or after the diagnostic write. The supervisor retains the separate live
+signal. No promise of recovery is made after panic, loss of supervisor,
+process loss or exhaustion of the global budget. The new reader is solely
+diagnostic; all existing offline acceptance blockers remain unconditional.
+No format of existing canonical evidence, gate, or runtime entry point
+is changed.

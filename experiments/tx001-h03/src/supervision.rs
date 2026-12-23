@@ -68,4 +68,5 @@ pub(crate) struct OwnedCapture {
     pub journal: Journal,
     pub result: CaptureRun,
     pub progress: super::operations::Progress,
+    pub exceptional: super::exceptional::WriteDisposition,
 }
