@@ -1,0 +1,345 @@
+//! H03 canonical, redacted evidence persistence. Offline only.
+#![allow(dead_code)]
+use crate::capture::{Capture, Failure, PairCapture, Role};
+use crate::evidence::{self, Control, ControlRecord, Digest, Engine, EvidenceRef, Fixture,
+    Isolation, LocalDisposition, Observed, ReviewReadiness, Session, SessionIdentity,
+    TransportDisposition};
+use std::fmt::Write as _;
+use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+const DATA: &str = "capture.v1";
+const MANIFEST: &str = "manifest.v1";
+const MAX_FILE: usize = 64 * 1024;
+
+fn invalid() -> io::Error { io::Error::new(io::ErrorKind::InvalidData, "invalid H03 evidence") }
+
+fn hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes { write!(&mut out, "{byte:02x}").expect("String write"); }
+    out
+}
+fn parse_digest(s: &str) -> io::Result<Digest> {
+    if s.len() != 64 || !s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return Err(invalid());
+    }
+    let mut bytes = [0; 32];
+    for (i, byte) in bytes.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&s[2*i..2*i+2], 16).map_err(|_| invalid())?;
+    }
+    Ok(Digest(bytes))
+}
+
+// Use the platform's established SHA-256 implementation; no new crate or
+// lockfile change. Linux preparation environment only, no shell or PATH lookup.
+fn sha256(bytes: &[u8]) -> io::Result<Digest> {
+    if bytes.len() > MAX_FILE { return Err(invalid()); }
+    let mut child = Command::new("/usr/bin/sha256sum")
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    let result = child.stdin.take().ok_or_else(invalid).and_then(|mut input| input.write_all(bytes));
+    if let Err(e) = result { let _ = child.kill(); let _ = child.wait(); return Err(e); }
+    let out = child.wait_with_output()?;
+    if !out.status.success() { return Err(invalid()); }
+    let line = std::str::from_utf8(&out.stdout).map_err(|_| invalid())?;
+    parse_digest(line.strip_suffix("  -\n").ok_or_else(invalid)?)
+}
+
+fn engine(e: Engine) -> &'static str {
+    match e { Engine::PostgreSql => "postgresql", Engine::SqlServer => "sqlserver" }
+}
+fn role(r: Role) -> &'static str {
+    match r { Role::Dedicated => "dedicated", Role::Observer => "observer" }
+}
+fn failure(f: Failure) -> &'static str {
+    match f {
+        Failure::ConnectDeadline => "connect-deadline",
+        Failure::AcquireUnattributed => "acquire-unattributed",
+        Failure::QueryDeadline => "query-deadline",
+        Failure::MetadataUnavailable => "metadata-unavailable",
+        Failure::InvalidMetadata => "invalid-metadata",
+        Failure::WrongDatabase => "wrong-database",
+        Failure::WrongRole => "wrong-role",
+        Failure::PreconditionFailed => "precondition-failed",
+        Failure::CloseUnconfirmed => "close-unconfirmed",
+        Failure::PeerUnavailable => "peer-unavailable",
+    }
+}
+fn boolean(v: bool) -> String { if v { "true" } else { "false" }.into() }
+fn isolation(v: Isolation) -> String {
+    match v { Isolation::ReadCommitted => "read-committed", Isolation::Other => "other" }.into()
+}
+fn local(v: LocalDisposition) -> String {
+    match v { LocalDisposition::Released => "released", LocalDisposition::Unconfirmed => "unconfirmed" }.into()
+}
+fn transport(v: TransportDisposition) -> String {
+    match v { TransportDisposition::ClosedObserved => "closed-observed", TransportDisposition::Unconfirmed => "unconfirmed" }.into()
+}
+
+// One line per observation. Field names and values are fixed tokens, numeric
+// values, or hex digests; never include raw database strings or driver errors.
+#[derive(Clone, Copy)]
+enum Slot<T> { Present(T, u64), Missing, NotRun }
+impl<T: Copy> Slot<T> {
+    fn bind(self, run: Digest, engine: Engine, file: Digest) -> Observed<T> {
+        match self {
+            Self::Present(value, sequence) => Observed::Recorded { value, evidence: EvidenceRef { run, engine, file, sequence } },
+            Self::Missing => Observed::Unavailable,
+            Self::NotRun => Observed::NotRun,
+        }
+    }
+}
+
+struct Encoder { text: String, sequence: u64 }
+impl Encoder {
+    fn line(&mut self, role: &'static str, field: &'static str, value: &str) -> u64 {
+        self.sequence += 1;
+        writeln!(&mut self.text, "{}\t{}\t{}\t{}", self.sequence, role, field, value).expect("String write");
+        self.sequence
+    }
+    fn field<T: Copy>(&mut self, role: &'static str, field: &'static str, value: Option<T>,
+        not_run: bool, encode: impl FnOnce(T) -> String) -> Slot<T> {
+        match value {
+            Some(v) => Slot::Present(v, self.line(role, field, &encode(v))),
+            None => { self.line(role, field, if not_run { "not-run" } else { "unavailable" });
+                if not_run { Slot::NotRun } else { Slot::Missing } }
+        }
+    }
+}
+
+struct Draft {
+    role: Slot<Digest>, version: Slot<Digest>, encrypted: Slot<bool>, database: Slot<Digest>,
+    identity: Slot<SessionIdentity>, isolation: Slot<Isolation>, rcsi: Slot<bool>,
+    local: Slot<LocalDisposition>, transport: Slot<TransportDisposition>,
+}
+impl Draft {
+    fn bind(self, run: Digest, engine: Engine, file: Digest) -> Session {
+        Session {
+            role: self.role.bind(run, engine, file),
+            ordinary_permissions: Observed::Unavailable,
+            fixture_binding: Observed::Unavailable,
+            server_version: self.version.bind(run, engine, file),
+            tls_destination: Observed::Unavailable,
+            certificate_profile: Observed::Unavailable,
+            tls_chain_validated: Observed::Unavailable,
+            tls_name_validated: Observed::Unavailable,
+            transport_encrypted: self.encrypted.bind(run, engine, file),
+            database: self.database.bind(run, engine, file),
+            identity: self.identity.bind(run, engine, file),
+            isolation: self.isolation.bind(run, engine, file),
+            rcsi: self.rcsi.bind(run, engine, file),
+            local: self.local.bind(run, engine, file),
+            transport: self.transport.bind(run, engine, file),
+        }
+    }
+}
+
+fn hash_text(value: Option<&str>) -> io::Result<Option<Digest>> {
+    value.map(|v| sha256(v.as_bytes())).transpose()
+}
+fn digest_text(d: Digest) -> String { hex(&d.0) }
+
+fn encode_capture(enc: &mut Encoder, capture: &Capture) -> io::Result<Draft> {
+    let r = role(capture.role);
+    let m = capture.metadata.as_ref();
+    let skipped = m.is_none() && capture.failure == Some(Failure::PeerUnavailable) && capture.local.is_none();
+    let role_digest = hash_text(m.map(|m| m.login.as_str()))?;
+    let version = hash_text(m.map(|m| m.version.as_str()))?;
+    let database = hash_text(m.map(|m| m.database.as_str()))?;
+    let identity = match m {
+        Some(m) => Some(SessionIdentity { process_id: m.process_id, lifetime: sha256(m.lifetime.as_bytes())? }),
+        None => None,
+    };
+    let tls_version = hash_text(m.and_then(|m| m.tls_version.as_deref()))?;
+    let tls_cipher = hash_text(m.and_then(|m| m.tls_cipher.as_deref()))?;
+
+    enc.line(r, "failure", capture.failure.map(failure).unwrap_or("none-recorded"));
+    // Match the existing validator's canonical observation order.
+    let role = enc.field(r, "ordinary-role", role_digest, skipped, digest_text);
+    enc.line(r, "ordinary-permissions", "unavailable");
+    enc.line(r, "fixture-binding", "unavailable");
+    let version = enc.field(r, "version", version, skipped, digest_text);
+    for field in ["tls-destination", "certificate-profile", "tls-chain", "tls-name"] {
+        enc.line(r, field, "unavailable");
+    }
+    let encrypted = enc.field(r, "effective-encryption", m.and_then(|m| m.encrypted), skipped, boolean);
+    let database = enc.field(r, "database", database, skipped, digest_text);
+    let identity = enc.field(r, "session-identity", identity, skipped,
+        |id| format!("{}:{}", id.process_id, hex(&id.lifetime.0)));
+    let isolation = enc.field(r, "isolation", m.map(|m| m.isolation), skipped, isolation);
+    let rcsi = enc.field(r, "rcsi", m.and_then(|m| m.rcsi),
+        skipped || capture.engine == Engine::PostgreSql, boolean);
+    let local = enc.field(r, "local-release", capture.local, skipped, local);
+    let transport = enc.field(r, "transport-close", capture.transport, skipped, transport);
+    let _ = enc.field(r, "tls-protocol-digest", tls_version, skipped, digest_text);
+    let _ = enc.field(r, "tls-cipher-digest", tls_cipher, skipped, digest_text);
+    Ok(Draft { role, version, encrypted, database, identity, isolation, rcsi, local, transport })
+}
+
+fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt; options.mode(0o600); }
+    let mut file = options.open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+fn read_bounded(path: &Path) -> io::Result<Vec<u8>> {
+    let mut data = Vec::new();
+    File::open(path)?.take((MAX_FILE + 1) as u64).read_to_end(&mut data)?;
+    if data.len() > MAX_FILE { return Err(invalid()); }
+    Ok(data)
+}
+
+pub(crate) struct Persisted {
+    directory: PathBuf,
+    data_digest: Digest,
+    manifest_digest: Digest,
+    // Bound only after successfully writing and reading back the files.
+    dedicated: Session,
+    observer: Session,
+    fixture: Fixture,
+}
+impl Persisted {
+    pub(crate) fn digests(&self) -> (Digest, Digest) { (self.data_digest, self.manifest_digest) }
+
+    // Recheck content and manifest against the independently retained digests.
+    // Digests assert byte integrity, NOT the origin or truth of observations.
+    pub(crate) fn verify(&self) -> io::Result<()> {
+        let digest = verify_archive(&self.directory, &self.fixture, self.manifest_digest)?;
+        if digest != self.data_digest { return Err(invalid()); }
+        Ok(())
+    }
+
+    pub(crate) fn assess(&self) -> io::Result<ReviewReadiness> {
+        self.verify()?;
+        let controls = [Control::UntrustedChain, Control::WrongServerName,
+            Control::RequiredTlsUnavailable, Control::WrongDatabase, Control::MandatoryMetadataDenied]
+            .map(|control| ControlRecord { control, rejection: Observed::NotRun,
+                comparable_positive_baseline: Observed::NotRun, no_application_work: Observed::NotRun });
+        Ok(evidence::assess(&self.fixture, &self.dedicated, &self.observer, &controls))
+    }
+
+    pub(crate) fn sessions(&self) -> io::Result<(&Session, &Session)> {
+        self.verify()?;
+        Ok((&self.dedicated, &self.observer))
+    }
+}
+
+fn manifest_bytes(f: &Fixture, data: Digest, len: usize) -> String {
+    // These are declared provenance values. No claims of attestation.
+    format!("h03-manifest-v1\nrun={}\nengine={}\ncandidate={}\nlock={}\nprotocol={}\nimage={}\ninstance={}\nversion={}\ntls-destination={}\ncertificate-profile={}\ndatabase={}\nsetup-role={}\ndedicated-role={}\nobserver-role={}\nfile={}\nbytes={}\nsha256={}\n",
+        hex(&f.run.0), engine(f.engine), hex(&f.candidate_sha), hex(&f.lockfile.0),
+        hex(&f.protocol.0), hex(&f.image.0), hex(&f.instance.0), hex(&f.version.0),
+        hex(&f.tls_destination.0), hex(&f.certificate_profile.0), hex(&f.database.0),
+        hex(&f.setup_role.0), hex(&f.dedicated_role.0), hex(&f.observer_role.0), DATA, len, hex(&data.0))
+}
+
+// Caller supplies a trusted, private parent directory and a new child path.
+// No directory reuse or overwrites. A missing manifest or write error is
+// incomplete evidence; no references are returned. The incomplete directory
+// remains available for diagnosis, never a successful dossier.
+pub(crate) fn persist_pair(directory: &Path, fixture: &Fixture, pair: &PairCapture) -> io::Result<Persisted> {
+    if pair.dedicated.engine != fixture.engine || pair.observer.engine != fixture.engine
+        || pair.dedicated.role != Role::Dedicated || pair.observer.role != Role::Observer
+        || fixture.run.0 == [0; 32] || fixture.candidate_sha == [0; 20] {
+        return Err(invalid());
+    }
+    let mut enc = Encoder { text: format!("h03-capture-v1\nrun={}\nengine={}\n",
+        hex(&fixture.run.0), engine(fixture.engine)), sequence: 0 };
+    let dedicated = encode_capture(&mut enc, &pair.dedicated)?;
+    let observer = encode_capture(&mut enc, &pair.observer)?;
+    let _ = enc.field("pair", "distinct-ids", pair.distinct_ids, false, boolean);
+    let data = enc.text.into_bytes();
+    let data_digest = sha256(&data)?;
+    let manifest = manifest_bytes(fixture, data_digest, data.len());
+    let manifest_digest = sha256(manifest.as_bytes())?;
+    let mut builder = DirBuilder::new();
+    #[cfg(unix)] { use std::os::unix::fs::DirBuilderExt; builder.mode(0o700); }
+    builder.create(directory)?;
+    write_new(&directory.join(DATA), &data)?;
+    write_new(&directory.join(MANIFEST), manifest.as_bytes())?;
+    #[cfg(unix)] {
+        File::open(directory)?.sync_all()?;
+        let parent = directory.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        File::open(parent)?.sync_all()?;
+    }
+    let saved = Persisted { directory: directory.to_owned(), fixture: *fixture,
+        data_digest, manifest_digest,
+        dedicated: dedicated.bind(fixture.run, fixture.engine, data_digest),
+        observer: observer.bind(fixture.run, fixture.engine, data_digest) };
+    saved.verify()?;
+    Ok(saved)
+}
+
+// Offline verifier usable by an independent reader retaining the expected
+// manifest digest externally. Also checks framing and monotonic sequences.
+pub(crate) fn verify_archive(directory: &Path, fixture: &Fixture, expected_manifest: Digest) -> io::Result<Digest> {
+    let data = read_bounded(&directory.join(DATA))?;
+    let manifest = read_bounded(&directory.join(MANIFEST))?;
+    let data_digest = sha256(&data)?;
+    if sha256(&manifest)? != expected_manifest
+        || manifest != manifest_bytes(fixture, data_digest, data.len()).as_bytes() {
+        return Err(invalid());
+    }
+    let header = format!("h03-capture-v1\nrun={}\nengine={}\n", hex(&fixture.run.0), engine(fixture.engine));
+    let content = std::str::from_utf8(&data).map_err(|_| invalid())?;
+    if content.contains('\r') { return Err(invalid()); }
+    let records = content.strip_prefix(&header).ok_or_else(invalid)?;
+    if records.is_empty() || !records.ends_with('\n') { return Err(invalid()); }
+    let keys = ["failure", "ordinary-role", "ordinary-permissions", "fixture-binding",
+        "version", "tls-destination", "certificate-profile", "tls-chain", "tls-name",
+        "effective-encryption", "database", "session-identity", "isolation", "rcsi",
+        "local-release", "transport-close", "tls-protocol-digest", "tls-cipher-digest"];
+    let mut expected = Vec::new();
+    for role in ["dedicated", "observer"] { for key in keys { expected.push((role, key)); } }
+    expected.push(("pair", "distinct-ids"));
+    if records.lines().count() != expected.len() { return Err(invalid()); }
+    for (i, (line, (role, key))) in records.lines().zip(expected).enumerate() {
+        let fields: Vec<_> = line.split('\t').collect();
+        if fields.len() != 4 || fields[0] != (i + 1).to_string()
+            || fields[1] != role || fields[2] != key || !valid_value(key, fields[3]) { return Err(invalid()); }
+    }
+    Ok(data_digest)
+}
+
+fn valid_value(key: &str, value: &str) -> bool {
+    if key == "failure" {
+        return matches!(value, "none-recorded" | "connect-deadline" | "acquire-unattributed" |
+            "query-deadline" | "metadata-unavailable" | "invalid-metadata" | "wrong-database" |
+            "wrong-role" | "precondition-failed" | "close-unconfirmed" | "peer-unavailable");
+    }
+    if matches!(key, "ordinary-permissions" | "fixture-binding" | "tls-destination" |
+        "certificate-profile" | "tls-chain" | "tls-name") { return value == "unavailable"; }
+    if matches!(value, "unavailable" | "not-run") { return true; }
+    match key {
+        "effective-encryption" | "rcsi" | "distinct-ids" => matches!(value, "true" | "false"),
+        "isolation" => matches!(value, "read-committed" | "other"),
+        "local-release" => matches!(value, "released" | "unconfirmed"),
+        "transport-close" => matches!(value, "closed-observed" | "unconfirmed"),
+        "session-identity" => value.split_once(':').is_some_and(|(pid, digest)|
+            pid.parse::<u64>().is_ok_and(|n| n.to_string() == pid) && parse_digest(digest).is_ok()),
+        "ordinary-role" | "version" | "database" | "tls-protocol-digest" | "tls-cipher-digest" =>
+            parse_digest(value).is_ok(),
+        _ => false,
+    }
+}
+
+// Resolve one reference against the verified canonical record. The caller
+// supplies the expected role, field and canonical value, not a free-form query.
+pub(crate) fn verify_reference(directory: &Path, fixture: &Fixture, expected_manifest: Digest,
+    reference: EvidenceRef, role_label: &str, field: &str, value: &str) -> io::Result<()> {
+    if reference.run != fixture.run || reference.engine != fixture.engine || reference.sequence == 0
+        || !valid_value(field, value) { return Err(invalid()); }
+    let digest = verify_archive(directory, fixture, expected_manifest)?;
+    let data = read_bounded(&directory.join(DATA))?;
+    if digest != reference.file || sha256(&data)? != digest { return Err(invalid()); }
+    let text = std::str::from_utf8(&data).map_err(|_| invalid())?;
+    let index = usize::try_from(reference.sequence - 1).map_err(|_| invalid())?;
+    let record = text.lines().skip(3).nth(index).ok_or_else(invalid)?;
+    if record != format!("{}\t{}\t{}\t{}", reference.sequence, role_label, field, value) {
+        return Err(invalid());
+    }
+    Ok(())
+}
