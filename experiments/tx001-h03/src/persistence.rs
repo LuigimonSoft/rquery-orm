@@ -936,4 +936,215 @@ mod offline_tests {
         assert_eq!(result, Err(Failure::CloseUnconfirmed));
         assert!(!polled.get());
     }
+
+    fn semantic_metadata(engine: Engine, role: Role, id: u64) -> crate::capture::Metadata {
+        crate::capture::Metadata {
+            database: match engine { Engine::PostgreSql => crate::postgres::DATABASE, Engine::SqlServer => crate::mssql::DATABASE }.into(),
+            login: role.login().into(), version: "synthetic-version".into(), process_id: id,
+            lifetime: format!("synthetic-life-{id}"), isolation: Isolation::ReadCommitted,
+            encrypted: if engine == Engine::PostgreSql { Some(true) } else { None },
+            tls_version: if engine == Engine::PostgreSql { Some("synthetic-protocol".into()) } else { None },
+            tls_cipher: if engine == Engine::PostgreSql { Some("synthetic-cipher".into()) } else { None },
+            rcsi: if engine == Engine::SqlServer { Some(true) } else { None },
+        }
+    }
+
+    fn semantic_observe(j: &mut journal::Journal, engine: Engine, role: Role, id: u64) -> Capture {
+        use journal::Stage;
+        j.phase(role, Stage::Acquire).unwrap();
+        j.phase(role, Stage::Acquired).unwrap();
+        j.phase(role, Stage::Observe).unwrap();
+        let mut m = semantic_metadata(engine, role, id);
+        if engine == Engine::SqlServer {
+            j.basic(role, &m).unwrap();
+            j.phase(role, Stage::Transport).unwrap();
+            m.lifetime.push_str("|synthetic-transport");
+            m.encrypted = Some(true);
+        }
+        let mut c = Capture::acquired(engine, role);
+        let db = m.database.clone();
+        c.record(m, &db);
+        assert_eq!(c.failure, None);
+        j.snapshot(&c).unwrap();
+        c
+    }
+
+    fn semantic_close(j: &mut journal::Journal, c: &mut Capture) {
+        j.phase(c.role, journal::Stage::Close).unwrap();
+        c.finish(if c.engine == Engine::PostgreSql { TransportDisposition::ClosedObserved }
+            else { TransportDisposition::Unconfirmed });
+        j.snapshot(c).unwrap();
+    }
+
+    #[test]
+    fn semantic_complete_both_engines_never_self_authorize() {
+        use journal::{Journal, JournalState, JournalReview, SemanticState, recover};
+        let t = Temp::new();
+        for (i, engine) in [Engine::PostgreSql, Engine::SqlServer].into_iter().enumerate() {
+            let mut f = fixture(); f.engine = engine;
+            let path = t.0.join(format!("valid-{i}"));
+            let mut j = Journal::create(&path, &f).unwrap();
+            let mut a = semantic_observe(&mut j, engine, Role::Dedicated, 42);
+            let mut b = semantic_observe(&mut j, engine, Role::Observer, 43);
+            semantic_close(&mut j, &mut a); semantic_close(&mut j, &mut b);
+            j.finish(PairCapture::new(a,b)).unwrap();
+            let r = recover(&path, &f, None).unwrap();
+            let report = recover(&path, &f, Some(r.tip)).unwrap().assess();
+            assert_eq!(report.structural, JournalState::Terminal);
+            assert_eq!(report.semantic, SemanticState::Complete);
+            assert_eq!(report.first_invalid_event, None);
+            assert_eq!(report.valid_events, r.records.len());
+            assert!(report.expected_tip_matched);
+            assert_eq!(report.review, if engine == Engine::PostgreSql {
+                JournalReview::BlockedIndependentEvidence
+            } else { JournalReview::BlockedCapture });
+        }
+    }
+
+    #[test]
+    fn semantic_rejects_hash_valid_out_of_order_and_duplicate_phases() {
+        use journal::{Journal, JournalState, JournalReview, SemanticState, Stage, recover};
+        let t = Temp::new(); let f = fixture();
+        for (i, phases) in [
+            vec![(Role::Observer, Stage::Acquire)],
+            vec![(Role::Dedicated, Stage::Acquire), (Role::Dedicated, Stage::Acquire)],
+            vec![(Role::Dedicated, Stage::Acquire), (Role::Dedicated, Stage::Observe)],
+        ].into_iter().enumerate() {
+            let path = t.0.join(format!("bad-{i}"));
+            let mut j = Journal::create(&path, &f).unwrap();
+            for (role, phase) in phases { j.phase(role, phase).unwrap(); }
+            let r = recover(&path, &f, None).unwrap();
+            assert_eq!(r.state, JournalState::Interrupted);
+            let report = r.assess();
+            assert_eq!(report.semantic, SemanticState::Invalid);
+            assert_eq!(report.first_invalid_event, Some(if i == 0 {2} else {3}));
+            assert_eq!(report.valid_events, r.records.len()-1);
+            assert_eq!(report.review, JournalReview::BlockedSemantics);
+        }
+    }
+
+    #[test]
+    fn semantic_f05_failure_and_skipped_observer_vs_invalid_acquisition() {
+        use journal::{Journal, JournalState, JournalReview, SemanticState, Stage, recover};
+        let t = Temp::new(); let f = fixture();
+        for bad in [false, true] {
+            let path = t.0.join(if bad {"bad"} else {"good"});
+            let mut j = Journal::create(&path, &f).unwrap();
+            j.phase(Role::Dedicated, Stage::Acquire).unwrap();
+            j.phase(Role::Dedicated, Stage::Acquired).unwrap();
+            j.phase(Role::Dedicated, Stage::Observe).unwrap();
+            let mut a = Capture::acquired(f.engine, Role::Dedicated);
+            a.failure = Some(Failure::MetadataUnavailable);
+            j.snapshot(&a).unwrap();
+            if bad {
+                j.phase(Role::Observer, Stage::Acquire).unwrap();
+            } else {
+                let b = Capture::not_acquired(f.engine, Role::Observer, Failure::PeerUnavailable);
+                j.snapshot(&b).unwrap();
+                semantic_close(&mut j, &mut a);
+                j.finish(PairCapture::new(a,b)).unwrap();
+            }
+            let report = recover(&path, &f, None).unwrap().assess();
+            if bad {
+                assert_eq!(report.structural, JournalState::Interrupted);
+                assert_eq!(report.semantic, SemanticState::Invalid);
+                assert_eq!(report.first_invalid_event, Some(6));
+                assert_eq!(report.review, JournalReview::BlockedSemantics);
+            } else {
+                assert_eq!(report.structural, JournalState::Terminal);
+                assert_eq!(report.semantic, SemanticState::Complete);
+                assert_eq!(report.review, JournalReview::BlockedCapture);
+            }
+        }
+    }
+
+    #[test]
+    fn semantic_rejects_hash_valid_terminal_and_changed_close_metadata() {
+        use journal::{Journal, JournalState, JournalReview, SemanticState, recover};
+        let t = Temp::new(); let f = fixture();
+        for bad_close in [false,true] {
+            let path = t.0.join(if bad_close {"close"} else {"terminal"});
+            let mut j = Journal::create(&path,&f).unwrap();
+            let mut a = semantic_observe(&mut j,f.engine,Role::Dedicated,42);
+            let mut b = semantic_observe(&mut j,f.engine,Role::Observer,43);
+            if bad_close { a.metadata.as_mut().unwrap().process_id = 77; }
+            semantic_close(&mut j,&mut a); semantic_close(&mut j,&mut b);
+            if !bad_close { a.metadata.as_mut().unwrap().process_id = 43; }
+            j.finish(PairCapture::new(a,b)).unwrap();
+            let r = recover(&path,&f,None).unwrap();
+            assert_eq!(r.state, JournalState::Terminal);
+            let report = recover(&path,&f,Some(r.tip)).unwrap().assess();
+            assert!(report.expected_tip_matched);
+            assert_eq!(report.semantic, SemanticState::Invalid);
+            assert_eq!(report.review, JournalReview::BlockedSemantics);
+            assert_eq!(report.first_invalid_event, Some(if bad_close {11} else {14}));
+        }
+    }
+
+    #[test]
+    fn semantic_sql_provisional_prefix_and_transport_contradiction() {
+        use journal::{Journal, JournalState, JournalReview, SemanticState, Stage, recover};
+        let t = Temp::new(); let mut f = fixture(); f.engine = Engine::SqlServer;
+        let path = t.0.join("provisional");
+        let mut j = Journal::create(&path,&f).unwrap();
+        j.phase(Role::Dedicated,Stage::Acquire).unwrap();
+        j.phase(Role::Dedicated,Stage::Acquired).unwrap();
+        j.phase(Role::Dedicated,Stage::Observe).unwrap();
+        let mut m = semantic_metadata(f.engine,Role::Dedicated,42);
+        j.basic(Role::Dedicated,&m).unwrap();
+        j.phase(Role::Dedicated,Stage::Transport).unwrap();
+        let valid = recover(&path,&f,None).unwrap();
+        let report = valid.assess();
+        assert_eq!(report.semantic,SemanticState::Incomplete);
+        assert_eq!(report.valid_events,6);
+        assert_eq!(report.review,JournalReview::BlockedInterrupted);
+        m.process_id = 999;
+        m.encrypted = Some(true);
+        m.lifetime.push_str("|synthetic-transport");
+        let mut a = Capture::acquired(f.engine,Role::Dedicated);
+        let db = m.database.clone(); a.record(m,&db);
+        j.snapshot(&a).unwrap();
+        let bad = recover(&path,&f,None).unwrap();
+        assert_eq!(bad.state,JournalState::Interrupted);
+        assert_eq!(bad.assess().first_invalid_event,Some(7));
+        assert_eq!(bad.assess().review,JournalReview::BlockedSemantics);
+        assert_eq!(&bad.records[..6],valid.records.as_slice());
+        // Physical corruption remains a different classification.
+        fs::write(path.join("event-000007.v1"),b"corrupt").unwrap();
+        let corrupt = recover(&path,&f,None).unwrap();
+        assert_eq!(corrupt.records,valid.records);
+        let report = corrupt.assess();
+        assert_eq!(report.structural,JournalState::Corrupt);
+        assert_eq!(report.semantic,SemanticState::Incomplete);
+        assert_eq!(report.valid_events,6);
+        assert_eq!(report.review,JournalReview::BlockedStructure);
+    }
+
+    #[test]
+    fn semantic_acquisition_failure_and_duplicate_identity_are_conservative() {
+        use journal::{Journal, JournalReview, SemanticState, Stage, recover};
+        let t = Temp::new(); let f = fixture();
+        let path = t.0.join("acquisition");
+        let mut j = Journal::create(&path,&f).unwrap();
+        j.phase(Role::Dedicated,Stage::Acquire).unwrap();
+        let a = Capture::not_acquired(f.engine,Role::Dedicated,Failure::ConnectDeadline);
+        let b = Capture::not_acquired(f.engine,Role::Observer,Failure::PeerUnavailable);
+        j.snapshot(&a).unwrap(); j.snapshot(&b).unwrap();
+        j.finish(PairCapture::new(a,b)).unwrap();
+        let report = recover(&path,&f,None).unwrap().assess();
+        assert_eq!(report.semantic,SemanticState::Complete);
+        assert_eq!(report.review,JournalReview::BlockedCapture);
+
+        let path = t.0.join("same-id");
+        let mut j = Journal::create(&path,&f).unwrap();
+        let mut a = semantic_observe(&mut j,f.engine,Role::Dedicated,42);
+        let mut b = semantic_observe(&mut j,f.engine,Role::Observer,42);
+        semantic_close(&mut j,&mut a); semantic_close(&mut j,&mut b);
+        let pair = j.finish(PairCapture::new(a,b)).unwrap();
+        assert_eq!(pair.distinct_ids,Some(false));
+        assert_eq!(pair.dedicated.failure,Some(Failure::PreconditionFailed));
+        let report = recover(&path,&f,None).unwrap().assess();
+        assert_eq!(report.semantic,SemanticState::Complete);
+        assert_eq!(report.review,JournalReview::BlockedCapture);
+    }
 }

@@ -7,6 +7,10 @@ use crate::capture::{Budget, Metadata};
 use crate::evidence::CLOSE_SECONDS;
 use std::future::Future;
 
+#[path = "journal_semantics.rs"]
+mod semantics;
+pub(crate) use semantics::{SemanticAssessment, SemanticState, JournalReview};
+
 const MAX_EVENTS: usize = 32;
 
 #[derive(Clone, Copy)]
@@ -18,13 +22,20 @@ impl Stage {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum JournalState { Interrupted, Terminal, Corrupt }
 
 pub(crate) struct Recovered {
     pub state: JournalState,
     pub records: Vec<String>,
     pub tip: Digest,
+    fixture: Fixture,
+    expected_tip: Option<Digest>,
+}
+impl Recovered {
+    // Structural recovery is preserved independently of semantic rejection.
+    // This API cannot grant runtime eligibility or authenticate observations.
+    pub(crate) fn assess(&self) -> SemanticAssessment { semantics::assess(self) }
 }
 
 #[derive(Clone)]
@@ -405,7 +416,7 @@ fn valid_payload(payload: &str, sequence: usize, engine: Engine) -> bool {
 // Supply a privately retained tip when one exists to detect suffix deletion.
 pub(crate) fn recover(directory: &Path, fixture: &Fixture, expected_tip: Option<Digest>) -> io::Result<Recovered> {
     let binding = binding(fixture)?;
-    let mut result = Recovered { state: JournalState::Interrupted, records: Vec::new(), tip: Digest([0;32]) };
+    let mut result = Recovered { state: JournalState::Interrupted, records: Vec::new(), tip: Digest([0;32]), fixture: *fixture, expected_tip };
     let mut names = Vec::new();
     for entry in fs::read_dir(directory)? {
         let entry = entry?;

@@ -7,7 +7,7 @@ use crate::evidence::{Engine, Isolation, TransportDisposition, CLOSE_SECONDS};
 use std::net::Ipv4Addr;
 use tokio::net::TcpStream;
 use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
-const DATABASE: &str = "rquery_tx001_h03_ms";
+pub(crate) const DATABASE: &str = "rquery_tx001_h03_ms";
 const SESSION_QUERY: &str = "SELECT DB_NAME(), ORIGINAL_LOGIN(), CAST(SERVERPROPERTY('ProductVersion') AS nvarchar(128)), CAST(@@SPID AS int), CONVERT(varchar(33),s.login_time,126), CAST(s.transaction_isolation_level AS int), CAST(d.is_read_committed_snapshot_on AS int) FROM sys.dm_exec_sessions s JOIN sys.databases d ON d.database_id=DB_ID() WHERE s.session_id=@@SPID";
 const TRANSPORT_QUERY: &str = "SELECT encrypt_option, CONVERT(varchar(33),connect_time,126) FROM sys.dm_exec_connections WHERE session_id=@@SPID";
 type Client = tiberius::Client<Compat<TcpStream>>;

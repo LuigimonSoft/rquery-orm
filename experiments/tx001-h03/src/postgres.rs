@@ -5,7 +5,7 @@ use crate::persistence::journal::{CoordinationError, Journal, Settlement, Stage}
 use crate::evidence::{Engine, Isolation, TransportDisposition, CLOSE_SECONDS};
 use std::net::{IpAddr, Ipv4Addr};
 use tokio::task::JoinHandle;
-const DATABASE: &str = "rquery_tx001_h03_pg";
+pub(crate) const DATABASE: &str = "rquery_tx001_h03_pg";
 const QUERY: &str = "SELECT current_database()::text, current_user::text, current_setting('server_version'), pg_backend_pid(), a.backend_start::text, current_setting('transaction_isolation'), s.ssl, s.version, s.cipher FROM pg_stat_activity a LEFT JOIN pg_stat_ssl s ON a.pid=s.pid WHERE a.pid=pg_backend_pid()";
 
 fn config(role: Role, password: &str) -> tokio_postgres::Config {
