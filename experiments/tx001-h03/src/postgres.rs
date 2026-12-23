@@ -1,6 +1,6 @@
 //! Fixed local PostgreSQL fixture. No arbitrary destinations or SQL.
 #![allow(dead_code)]
-use crate::capture::{bounded, Budget, Capture, Failure, Metadata, PairCapture, Role};
+use crate::capture::{bounded, bounded_until, Budget, Capture, Failure, Metadata, PairCapture, Role};
 use crate::persistence::journal::{CoordinationError, Journal, Settlement, Stage};
 use crate::evidence::{Engine, Isolation, TransportDisposition, CLOSE_SECONDS};
 use std::net::{IpAddr, Ipv4Addr};
@@ -77,7 +77,7 @@ impl Session {
         // Keep the handle owned by self even while awaiting so cancellation
         // invokes Drop and aborts rather than detaching the connection task.
         let disposition = match self.transport.as_mut() {
-            Some(task) => match bounded(budget.close_for(role), Failure::CloseUnconfirmed, task).await {
+            Some(task) => match bounded_until(budget.close_deadline(role), Failure::CloseUnconfirmed, task).await {
                 Ok(Ok(Ok(()))) => TransportDisposition::ClosedObserved,
                 _ => TransportDisposition::Unconfirmed,
             },

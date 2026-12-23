@@ -133,7 +133,7 @@ impl Journal {
         if self.unusable { return Err(invalid()); }
         let Some(budget) = self.budget else { return event(self); };
         let deadline = budget.journal_deadline(reserve);
-        if Instant::now() >= deadline {
+        if budget.now() >= deadline {
             self.unusable = true;
             self.work = BlockingDisposition::NotStarted;
             return Err(expired());

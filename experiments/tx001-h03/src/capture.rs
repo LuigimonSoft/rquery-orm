@@ -24,32 +24,57 @@ pub(crate) enum Failure {
 // Absolute budget shared by both sessions of one engine. Reserve time to close
 // both clients before starting any new connection or query.
 #[derive(Clone, Copy)]
-pub(crate) struct Budget { end: Instant }
+pub(crate) struct Budget {
+    end: Instant,
+    #[cfg(test)]
+    clock: Option<(Instant, &'static std::sync::atomic::AtomicU64)>,
+}
 impl Budget {
     pub(crate) fn new() -> Self {
-        Self { end: Instant::now() + Duration::from_secs(GLOBAL_SECONDS) }
+        Self { end: Instant::now() + Duration::from_secs(GLOBAL_SECONDS),
+            #[cfg(test)] clock: None }
+    }
+    pub(crate) fn now(&self) -> Instant {
+        #[cfg(test)]
+        if let Some((origin, elapsed_ms)) = self.clock {
+            return origin + Duration::from_millis(elapsed_ms.load(std::sync::atomic::Ordering::SeqCst));
+        }
+        Instant::now()
+    }
+    fn deadline_at(&self, now: Instant, seconds: u64, reserve: u64) -> Instant {
+        let remaining = self.end.saturating_duration_since(now)
+            .saturating_sub(Duration::from_secs(reserve));
+        now + remaining.min(Duration::from_secs(seconds))
     }
     fn within(&self, seconds: u64, reserve: u64) -> Duration {
-        self.end.saturating_duration_since(Instant::now())
-            .saturating_sub(Duration::from_secs(reserve))
-            .min(Duration::from_secs(seconds))
+        let now = self.now();
+        self.deadline_at(now, seconds, reserve).saturating_duration_since(now)
     }
     pub(crate) fn connect(&self) -> Duration { self.within(CONNECT_SECONDS, 2 * CLOSE_SECONDS) }
     pub(crate) fn query(&self) -> Duration { self.within(QUERY_SECONDS, 2 * CLOSE_SECONDS) }
     pub(crate) fn close(&self) -> Duration { self.within(CLOSE_SECONDS, 0) }
-    // Dedicated close reserves the observer's slot. If no observer was
-    // acquired this is conservative; it cannot extend the absolute deadline.
+    // Pass the absolute cutoff to the actual close wait rather than
+    // reconstructing a relative deadline after intervening scheduling.
+    pub(crate) fn close_deadline(&self, role: Role) -> Instant {
+        self.deadline_at(self.now(), CLOSE_SECONDS, if role == Role::Dedicated { CLOSE_SECONDS } else { 0 })
+    }
     pub(crate) fn close_for(&self, role: Role) -> Duration {
-        self.within(CLOSE_SECONDS, if role == Role::Dedicated { CLOSE_SECONDS } else { 0 })
+        let now = self.now();
+        self.deadline_at(now, CLOSE_SECONDS, if role == Role::Dedicated { CLOSE_SECONDS } else { 0 })
+            .saturating_duration_since(now)
     }
     pub(crate) fn journal_deadline(&self, reserve: u64) -> Instant {
-        let now = Instant::now();
-        let remaining = self.end.saturating_duration_since(now)
-            .saturating_sub(Duration::from_secs(reserve));
-        now + remaining.min(Duration::from_secs(5))
+        self.deadline_at(self.now(), 5, reserve)
     }
     #[cfg(test)]
-    pub(crate) fn ending_at(end: Instant) -> Self { Self { end } }
+    pub(crate) fn ending_at(end: Instant) -> Self { Self { end, clock: None } }
+    // Logical time only controls budget decisions. Real filesystem work and
+    // its worker timeout remain real. Tests advance time explicitly.
+    #[cfg(test)]
+    pub(crate) fn with_test_clock(origin: Instant, total: Duration,
+        elapsed_ms: &'static std::sync::atomic::AtomicU64) -> Self {
+        Self { end: origin + total, clock: Some((origin, elapsed_ms)) }
+    }
 }
 
 // Do not use Debug/Display on captured values. They are transient until
@@ -113,7 +138,13 @@ pub(crate) async fn bounded<T, F: std::future::Future<Output = T>>(
     duration: Duration, error: Failure, future: F,
 ) -> Result<T, Failure> {
     if duration.is_zero() { return Err(error); }
-    let deadline = Instant::now() + duration;
+    bounded_until(Instant::now() + duration, error, future).await
+}
+
+pub(crate) async fn bounded_until<T, F: std::future::Future<Output = T>>(
+    deadline: Instant, error: Failure, future: F,
+) -> Result<T, Failure> {
+    if Instant::now() >= deadline { return Err(error); }
     let result = tokio::time::timeout_at(deadline, future).await.map_err(|_| error)?;
     if Instant::now() >= deadline { return Err(error); }
     Ok(result)

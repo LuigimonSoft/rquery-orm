@@ -755,4 +755,185 @@ mod offline_tests {
         // Scope restoration: ordinary offline verification remains usable.
         assert_eq!(hex(&sha256(b"abc").unwrap().0), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
     }
+
+    #[test]
+    fn settlement_exact_reserve_rejects_intermediate_snapshot_but_closes_observer() {
+        use crate::capture::Budget;
+        use super::journal::{BlockingDisposition, Journal, JournalState, PrimaryCause, Settlement, recover};
+        use std::{cell::Cell, time::Duration};
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static CLOCK_MS: AtomicU64 = AtomicU64::new(0);
+        CLOCK_MS.store(0, Ordering::SeqCst);
+        let t = Temp::new(); let f = fixture(); let path = t.0.join("settlement-boundary");
+        let mut j = Journal::create(&path, &f).unwrap();
+        let origin = Instant::now();
+        let budget = Budget::with_test_clock(origin, Duration::from_secs(25), &CLOCK_MS);
+        j.test_budget(budget);
+        assert_eq!(budget.journal_deadline(20), origin + Duration::from_secs(5));
+        let mut first = Capture::acquired(f.engine, Role::Dedicated);
+        let mut second = Capture::acquired(f.engine, Role::Observer);
+        let calls = Cell::new(0);
+        let mut settlement = Settlement::new(&first, &second, Ok(()));
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        let result = rt.block_on(async {
+            settlement.close_owned(&mut j, Some(Role::Dedicated), &mut first, |r| {
+                let calls = &calls;
+                async move {
+                    assert_eq!(r, Role::Dedicated);
+                    calls.set(calls.get() + 1);
+                    // Model elapsed checkpoint/dispatch time: real journal
+                    // phase has already completed; no wall-clock sleep.
+                    CLOCK_MS.store(5_000, Ordering::SeqCst);
+                    assert_eq!(budget.close_for(r), Duration::from_secs(10));
+                    assert_eq!(budget.close_deadline(r), origin + Duration::from_secs(15));
+                    // Model the dedicated close consuming its whole allowance.
+                    CLOCK_MS.store(15_000, Ordering::SeqCst);
+                    assert_eq!(budget.journal_deadline(10), budget.now());
+                    TransportDisposition::Unconfirmed
+                }
+            }).await;
+            // The real intermediate snapshot has been refused by timed_event.
+            assert_eq!(j.work_disposition(), BlockingDisposition::NotStarted);
+            assert!(j.phase(Role::Observer, super::journal::Stage::Close).is_err());
+            let prefix = recover(&path, &f, None).unwrap();
+            assert_eq!(prefix.records, vec!["start\n".to_string(), "phase\tdedicated\tclose\n".to_string()]);
+            assert_eq!(prefix.state, JournalState::Interrupted);
+            settlement.close_owned(&mut j, Some(Role::Observer), &mut second, |r| {
+                let calls = &calls;
+                async move {
+                    assert_eq!(r, Role::Observer);
+                    calls.set(calls.get() + 1);
+                    assert_eq!(budget.close_for(r), Duration::from_secs(10));
+                    assert_eq!(budget.close_deadline(r), origin + Duration::from_secs(25));
+                    CLOCK_MS.store(25_000, Ordering::SeqCst);
+                    assert!(budget.close_for(r).is_zero());
+                    TransportDisposition::Unconfirmed
+                }
+            }).await;
+            settlement.finish_timed(&mut j, first, second).await
+        });
+        let Err(error) = result else { panic!("expired journal must not succeed"); };
+        assert_eq!(calls.get(), 2);
+        assert_eq!(error.primary, PrimaryCause::Capture(Role::Dedicated, Failure::CloseUnconfirmed));
+        assert_eq!(error.persistence, io::ErrorKind::TimedOut);
+        assert_eq!(error.persistence_work, BlockingDisposition::NotStarted);
+        for outcome in [error.dedicated, error.observer] {
+            assert_eq!(outcome.local, Some(LocalDisposition::Released));
+            assert_eq!(outcome.transport, Some(TransportDisposition::Unconfirmed));
+        }
+        assert_eq!(recover(&path, &f, None).unwrap().records.len(), 2);
+    }
+
+    #[test]
+    fn settlement_positive_margin_persists_both_closes_in_order() {
+        use crate::capture::Budget;
+        use super::journal::{Journal, JournalState, Settlement, recover};
+        use std::time::Duration;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static CLOCK_MS: AtomicU64 = AtomicU64::new(0);
+        CLOCK_MS.store(0, Ordering::SeqCst);
+        let t = Temp::new(); let f = fixture(); let path = t.0.join("settlement-margin");
+        let mut j = Journal::create(&path, &f).unwrap();
+        let origin = Instant::now();
+        let budget = Budget::with_test_clock(origin, Duration::from_secs(30), &CLOCK_MS);
+        j.test_budget(budget);
+        let mut first = Capture::acquired(f.engine, Role::Dedicated);
+        let mut second = Capture::acquired(f.engine, Role::Observer);
+        let mut settlement = Settlement::new(&first, &second, Ok(()));
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        let pair = rt.block_on(async {
+            settlement.close_owned(&mut j, Some(Role::Dedicated), &mut first, |r| async move {
+                CLOCK_MS.store(4_000, Ordering::SeqCst);
+                assert_eq!(budget.close_for(r), Duration::from_secs(10));
+                CLOCK_MS.store(14_000, Ordering::SeqCst);
+                assert_eq!(budget.journal_deadline(10), origin + Duration::from_secs(19));
+                TransportDisposition::ClosedObserved
+            }).await;
+            let prefix = recover(&path, &f, None).unwrap();
+            assert_eq!(prefix.records.len(), 3);
+            assert!(prefix.records[2].contains("\tdedicated\ttransport-close\tclosed-observed\n"));
+            // Model elapsed persistence/dispatch, leaving 11 s before the
+            // observer phase: at most 1 s may be spent before its close.
+            CLOCK_MS.store(19_000, Ordering::SeqCst);
+            assert_eq!(budget.journal_deadline(10), origin + Duration::from_secs(20));
+            settlement.close_owned(&mut j, Some(Role::Observer), &mut second, |r| async move {
+                CLOCK_MS.store(20_000, Ordering::SeqCst);
+                assert_eq!(budget.close_deadline(r), origin + Duration::from_secs(30));
+                assert_eq!(budget.close_for(r), Duration::from_secs(10));
+                CLOCK_MS.store(28_000, Ordering::SeqCst);
+                TransportDisposition::Unconfirmed
+            }).await;
+            settlement.finish_timed(&mut j, first, second).await
+        }).unwrap();
+        assert_eq!(pair.dedicated.transport, Some(TransportDisposition::ClosedObserved));
+        assert_eq!(pair.observer.transport, Some(TransportDisposition::Unconfirmed));
+        let recovered = recover(&path, &f, None).unwrap();
+        assert_eq!(recovered.state, JournalState::Terminal);
+        assert_eq!(recovered.records.len(), 6);
+        assert_eq!(recovered.records[1], "phase\tdedicated\tclose\n");
+        assert_eq!(recovered.records[3], "phase\tobserver\tclose\n");
+        assert!(recovered.records[4].contains("\tobserver\ttransport-close\tunconfirmed\n"));
+        assert!(recovered.records[5].starts_with("terminal\n"));
+    }
+
+    #[test]
+    fn settlement_exhausted_before_first_close_still_attempts_both() {
+        use crate::capture::Budget;
+        use super::journal::{BlockingDisposition, Journal, PrimaryCause, Settlement, recover};
+        use std::{cell::Cell, time::Duration};
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static CLOCK_MS: AtomicU64 = AtomicU64::new(25_000);
+        CLOCK_MS.store(25_000, Ordering::SeqCst);
+        let t = Temp::new(); let f = fixture(); let path = t.0.join("settlement-expired");
+        let mut j = Journal::create(&path, &f).unwrap();
+        let budget = Budget::with_test_clock(Instant::now(), Duration::from_secs(25), &CLOCK_MS);
+        j.test_budget(budget);
+        let mut first = Capture::acquired(f.engine, Role::Dedicated);
+        let mut second = Capture::acquired(f.engine, Role::Observer);
+        let calls = Cell::new(0);
+        let mut settlement = Settlement::new(&first, &second, Ok(()));
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        let result = rt.block_on(async {
+            settlement.close_owned(&mut j, Some(Role::Dedicated), &mut first, |r| {
+                let calls = &calls;
+                async move {
+                    assert!(budget.close_for(r).is_zero());
+                    calls.set(calls.get() + 1);
+                    TransportDisposition::Unconfirmed
+                }
+            }).await;
+            settlement.close_owned(&mut j, Some(Role::Observer), &mut second, |r| {
+                let calls = &calls;
+                async move {
+                    assert!(budget.close_for(r).is_zero());
+                    calls.set(calls.get() + 1);
+                    TransportDisposition::Unconfirmed
+                }
+            }).await;
+            settlement.finish_timed(&mut j, first, second).await
+        });
+        let Err(error) = result else { panic!("expired budget must not succeed"); };
+        assert_eq!(calls.get(), 2);
+        assert_eq!(error.primary, PrimaryCause::Persistence);
+        assert_eq!(error.persistence, io::ErrorKind::TimedOut);
+        assert_eq!(error.persistence_work, BlockingDisposition::NotStarted);
+        assert_eq!(error.dedicated.transport, Some(TransportDisposition::Unconfirmed));
+        assert_eq!(error.observer.transport, Some(TransportDisposition::Unconfirmed));
+        assert_eq!(recover(&path, &f, None).unwrap().records.len(), 1);
+    }
+
+    #[test]
+    fn absolute_close_cutoff_never_restarts_an_expired_wait() {
+        use crate::capture::bounded_until;
+        use std::{cell::Cell, time::Duration};
+        let cutoff = Instant::now() - Duration::from_secs(1);
+        let polled = Cell::new(false);
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        let result = rt.block_on(bounded_until(cutoff, Failure::CloseUnconfirmed, async {
+            polled.set(true);
+            TransportDisposition::ClosedObserved
+        }));
+        assert_eq!(result, Err(Failure::CloseUnconfirmed));
+        assert!(!polled.get());
+    }
 }
