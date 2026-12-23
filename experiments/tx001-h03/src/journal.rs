@@ -401,10 +401,24 @@ impl Settlement {
         self.complete(pair, journal)
     }
 
-    pub(crate) async fn finish_timed(mut self, journal: &mut Journal, first: Capture, second: Capture)
+    pub(crate) async fn finish_timed(self, journal: &mut Journal, first: Capture, second: Capture)
         -> Result<PairCapture, CoordinationError> {
+        let mut status = super::operations::TerminalAttempt::NotAttempted;
+        self.finish_traced(journal, first, second, &mut status).await
+    }
+
+    pub(crate) async fn finish_traced(mut self, journal: &mut Journal, first: Capture, second: Capture,
+        status: &mut super::operations::TerminalAttempt) -> Result<PairCapture, CoordinationError> {
+        use super::operations::TerminalAttempt;
         let pair = self.prepare_pair(first, second);
-        if self.persistence.is_none() { self.note(journal.terminal_timed(&pair).await); }
+        if self.persistence.is_none() {
+            let result = journal.terminal_timed(&pair).await;
+            *status = match &result {
+                Ok(()) => TerminalAttempt::ReturnedOk,
+                Err(error) => TerminalAttempt::Failed { kind: error.kind(), work: journal.work },
+            };
+            self.note(result);
+        }
         self.complete(pair, journal)
     }
 }

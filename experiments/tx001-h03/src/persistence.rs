@@ -24,6 +24,9 @@ pub(crate) mod acceptance;
 #[path = "supervision.rs"]
 pub(crate) mod supervision;
 
+#[path = "operations.rs"]
+pub(crate) mod operations;
+
 const DATA: &str = "capture.v2";
 const MANIFEST: &str = "manifest.v2";
 const MAX_FILE: usize = 64 * 1024;
@@ -2612,6 +2615,192 @@ mod offline_tests {
             let mut panicked = OwnerSupervisor::start(|_| async move { panic!("synthetic owner panic"); });
             assert_eq!(panicked.wait().await, Err(OwnerJoinError::Panicked));
             assert!(!panicked.retains_handle());
+        });
+    }
+
+    #[test]
+    fn operation_deadline_before_poll_does_not_start_future() {
+        use super::operations::{attempt, Attempt, AttemptState};
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        rt.block_on(async {
+            let mut state = AttemptState::NotReached;
+            let called = Cell::new(false);
+            let result = attempt(&mut state, Instant::now(), None, async {
+                called.set(true); Ok(7)
+            }).await;
+            assert!(matches!(result, Attempt::Deadline));
+            assert_eq!(state, AttemptState::DeadlineBeforePoll);
+            assert!(!called.get());
+        });
+    }
+
+    #[test]
+    fn operation_cancel_before_second_acquisition_stage_never_polls_it() {
+        use super::operations::{attempt, Attempt, AttemptState};
+        use super::supervision::OwnerSupervisor;
+        use futures::channel::oneshot;
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        rt.block_on(async {
+            let (started, ready) = oneshot::channel();
+            let (resume, proceed) = oneshot::channel();
+            let mut owner = OwnerSupervisor::start(move |cancel| async move {
+                let deadline = Instant::now() + std::time::Duration::from_secs(60);
+                let mut first = AttemptState::NotReached;
+                let result = attempt(&mut first, deadline, Some(&cancel), async {
+                    started.send(()).unwrap();
+                    proceed.await.unwrap();
+                    Ok(1)
+                }).await;
+                assert!(matches!(result, Attempt::Returned(Ok(1))));
+                let mut second = AttemptState::NotReached;
+                let result = attempt(&mut second, deadline, Some(&cancel), async {
+                    panic!("second stage must not be polled");
+                    #[allow(unreachable_code)]
+                    Ok(2)
+                }).await;
+                assert!(matches!(result, Attempt::Cancelled));
+                (first, second)
+            });
+            ready.await.unwrap();
+            owner.request_cancel();
+            resume.send(()).unwrap();
+            assert_eq!(owner.wait().await.unwrap(), (AttemptState::ReturnedOk, AttemptState::CancelledBeforePoll));
+        });
+    }
+
+    #[test]
+    fn operation_pending_drop_is_not_remote_termination() {
+        use super::operations::{attempt, AttemptState};
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        rt.block_on(async {
+            let mut state = AttemptState::NotReached;
+            let polled = Cell::new(false);
+            {
+                let mut task = Box::pin(attempt(&mut state, Instant::now() + std::time::Duration::from_secs(60),
+                    None, async { polled.set(true); std::future::pending::<Result<(), Failure>>().await }));
+                assert!(futures::poll!(task.as_mut()).is_pending());
+            }
+            assert!(polled.get());
+            assert_eq!(state, AttemptState::StartedUnconfirmed);
+        });
+    }
+
+    #[test]
+    fn operation_late_owner_is_retained_and_late_observation_rejected() {
+        use super::operations::{attempt_with_clock, Acquisition, AttemptState};
+        use super::journal::{Journal, Settlement, PrimaryCause, JournalState};
+        let t = Temp::new(); let f = fixture(); let directory = t.0.join("journal");
+        let mut journal = Journal::create(&directory, &f).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        rt.block_on(async {
+            let start = Instant::now();
+            let deadline = start + std::time::Duration::from_secs(60);
+            let now = Cell::new(start);
+            let mut state = AttemptState::NotReached;
+            let result = attempt_with_clock(&mut state, deadline, None, async {
+                now.set(deadline); Ok(Box::new(19))
+            }, || now.get()).await;
+            assert_eq!(state, AttemptState::ReturnedLateOk);
+            let Acquisition::Acquired { owner, late: true } = Acquisition::from_driver(result)
+                else { panic!("late owner lost"); };
+            let mut first = Capture::acquired(f.engine, Role::Dedicated);
+            first.failure = Some(Failure::ConnectDeadline);
+            let second = Capture::not_acquired(f.engine, Role::Observer, Failure::PeerUnavailable);
+            journal.retire();
+            let mut settlement = Settlement::new(&first, &second, Ok(()));
+            settlement.close_cancelled_owned(Some(owner), &mut first, |owner| async move {
+                assert_eq!(*owner, 19);
+                TransportDisposition::Unconfirmed
+            }).await;
+            let result = settlement.cancelled(&journal, &first, &second);
+            assert_eq!(result.primary, Some(PrimaryCause::Capture(Role::Dedicated, Failure::ConnectDeadline)));
+            assert_eq!(result.dedicated.local, Some(LocalDisposition::Released));
+            assert_eq!(result.dedicated.transport, Some(TransportDisposition::Unconfirmed));
+            assert_eq!(super::journal::recover(&directory, &f, None).unwrap().state, JournalState::Interrupted);
+            now.set(start);
+            let mut state = AttemptState::NotReached;
+            let result = attempt_with_clock(&mut state, deadline, None, async {
+                now.set(deadline); Ok(17)
+            }, || now.get()).await;
+            assert_eq!(state, AttemptState::ReturnedLateOk);
+            assert_eq!(result.observation(Failure::QueryDeadline), Err(Failure::QueryDeadline));
+        });
+    }
+
+    #[test]
+    fn operation_error_and_late_error_remain_distinct_from_deadline() {
+        use super::operations::{attempt_with_clock, AttemptState};
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        rt.block_on(async {
+            let start = Instant::now();
+            let deadline = start + std::time::Duration::from_secs(60);
+            let now = Cell::new(start);
+            let mut state = AttemptState::NotReached;
+            let result = attempt_with_clock(&mut state, deadline, None, async {
+                Err::<(), _>(Failure::MetadataUnavailable)
+            }, || now.get()).await;
+            assert_eq!(result.observation(Failure::QueryDeadline), Err(Failure::MetadataUnavailable));
+            assert_eq!(state, AttemptState::ReturnedError(Failure::MetadataUnavailable));
+            state = AttemptState::NotReached;
+            let result = attempt_with_clock(&mut state, deadline, None, async {
+                now.set(deadline); Err::<(), _>(Failure::MetadataUnavailable)
+            }, || now.get()).await;
+            assert_eq!(result.observation(Failure::QueryDeadline), Err(Failure::QueryDeadline));
+            assert_eq!(state, AttemptState::ReturnedLateError(Failure::MetadataUnavailable));
+        });
+    }
+
+    #[test]
+    fn traced_terminal_records_failure_or_skip_without_claiming_completion() {
+        use super::operations::TerminalAttempt;
+        use super::journal::{Journal, Settlement, BlockingDisposition};
+        let t = Temp::new(); let f = fixture();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        rt.block_on(async {
+            let mut journal = Journal::create(&t.0.join("skip"), &f).unwrap();
+            let p = pair();
+            let mut terminal = TerminalAttempt::NotAttempted;
+            let settlement = Settlement::new(&p.dedicated, &p.observer, Err(io::Error::new(io::ErrorKind::Other,"synthetic")));
+            assert!(settlement.finish_traced(&mut journal, p.dedicated, p.observer, &mut terminal).await.is_err());
+            assert_eq!(terminal, TerminalAttempt::NotAttempted);
+            let mut journal = Journal::create(&t.0.join("expired"), &f).unwrap();
+            journal.test_budget(crate::capture::Budget::ending_at(Instant::now()));
+            let p = pair();
+            let settlement = Settlement::new(&p.dedicated, &p.observer, Ok(()));
+            assert!(settlement.finish_traced(&mut journal, p.dedicated, p.observer, &mut terminal).await.is_err());
+            assert_eq!(terminal, TerminalAttempt::Failed { kind: io::ErrorKind::TimedOut, work: BlockingDisposition::NotStarted });
+        });
+    }
+
+    #[test]
+    fn traced_terminal_success_does_not_erase_concurrent_cancel_signal() {
+        use super::operations::{Progress, TerminalAttempt};
+        use super::journal::{Journal, Settlement, JournalState};
+        use super::supervision::OwnerSupervisor;
+        use futures::channel::oneshot;
+        let t = Temp::new(); let f = fixture(); let directory = t.0.join("journal");
+        let mut journal = Journal::create(&directory, &f).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        rt.block_on(async {
+            let (returned, ready) = oneshot::channel();
+            let (resume, proceed) = oneshot::channel();
+            let mut owner = OwnerSupervisor::start(move |cancel| async move {
+                let mut progress = Progress::default();
+                let p = pair();
+                let settlement = Settlement::new(&p.dedicated, &p.observer, Ok(()));
+                assert!(settlement.finish_traced(&mut journal, p.dedicated, p.observer, &mut progress.terminal).await.is_ok());
+                returned.send(()).unwrap();
+                proceed.await.unwrap();
+                progress.observe_owner_return(&cancel, &mut journal);
+                progress
+            });
+            ready.await.unwrap();
+            owner.request_cancel();
+            resume.send(()).unwrap();
+            let progress = owner.wait().await.unwrap();
+            assert_eq!(progress.terminal, TerminalAttempt::ReturnedOk);
+            assert!(progress.cancellation_at_owner_return);
+            assert_eq!(super::journal::recover(&directory, &f, None).unwrap().state, JournalState::Terminal);
         });
     }
 }

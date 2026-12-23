@@ -61,8 +61,11 @@ impl<T> Drop for OwnerSupervisor<T> {
 pub(crate) enum CaptureRun {
     Finished(Result<PairCapture, CoordinationError>),
     Cancelled(CancelledCapture),
+    // Same conservative disposition report, without asserting cancellation.
+    DeadlineInterrupted(CancelledCapture),
 }
 pub(crate) struct OwnedCapture {
     pub journal: Journal,
     pub result: CaptureRun,
+    pub progress: super::operations::Progress,
 }

@@ -248,3 +248,43 @@ by this mechanism. A join error is not a successful closure report.
 The synthetic tests exercise the supervision and settlement mechanisms,
 not live driver behavior. No runtime entry point, gate, or authorization
 is enabled; CAP-F04-A remains subject to independent review.
+
+## H03-CAP-F04-B: local operation dispositions (offline preparation)
+
+The supervised result also carries redacted in-memory Progress, separately
+from the canonical evidence and existing failure and settlement report.
+Each role distinguishes TLS setup (PG), TCP setup (SQL Server), driver
+connection, basic observation, transport observation, local release and
+transport wait. A first poll is only a local invocation boundary, never
+proof that a request reached the remote server. NotReached is not a
+positive assertion; cancellation/deadline before first poll, a started
+but unconfirmed operation, a timely local return and a late local return
+are represented separately. The returned failure token, when available,
+is retained independently of the deadline classification. No raw errors
+or connection details are recorded.
+
+Acquisition stages share a single cutoff, and cancellation is checked
+before the next stage. Once started, an operation is allowed to return
+within its existing deadline. If the local driver actually returns a
+late owner, retain it and attempt disposal under the original close
+budget. Do not run metadata or acquire the peer after that outcome.
+The diagnostic result is DeadlineInterrupted (or Cancelled if cancellation
+is also observed), not a normal completed pair. The journal is retired
+and no terminal is constructed for this path. A timeout before a driver
+owner is available does not prove that no remote session exists.
+
+Late observation results do not become timely metadata. PostgreSQL's
+transport wait is recorded independently of local release; SQL Server
+reports local release without claiming a confirmed transport close.
+A terminal attempt records whether it was skipped, returned successfully,
+or failed, with the existing blocking-worker disposition. A sample of
+the cancellation signal is retained after settlement; Finished does not
+prove absence of concurrent or later cancellation. The supervisor can
+also report the signal after join. None of these classifications confers
+review eligibility or external authenticity.
+
+Progress is diagnostic memory, not a new journal or archive format.
+Existing durable checkpoints, causal verification, custody and acceptance
+remain unchanged. There is no guarantee of recovery of this memory after
+owner panic, abort, process loss, or runtime shutdown. All newly tested
+operations are synthetic; no motor or production route is enabled.
