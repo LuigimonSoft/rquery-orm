@@ -4,7 +4,7 @@
 use crate::evidence::{Engine, Isolation, LocalDisposition, TransportDisposition, CONNECT_SECONDS,
     QUERY_SECONDS, CLOSE_SECONDS, GLOBAL_SECONDS};
 use std::time::Duration;
-use tokio::time::{Instant, timeout};
+use tokio::time::Instant;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Role { Dedicated, Observer }
@@ -23,6 +23,7 @@ pub(crate) enum Failure {
 
 // Absolute budget shared by both sessions of one engine. Reserve time to close
 // both clients before starting any new connection or query.
+#[derive(Clone, Copy)]
 pub(crate) struct Budget { end: Instant }
 impl Budget {
     pub(crate) fn new() -> Self {
@@ -36,10 +37,24 @@ impl Budget {
     pub(crate) fn connect(&self) -> Duration { self.within(CONNECT_SECONDS, 2 * CLOSE_SECONDS) }
     pub(crate) fn query(&self) -> Duration { self.within(QUERY_SECONDS, 2 * CLOSE_SECONDS) }
     pub(crate) fn close(&self) -> Duration { self.within(CLOSE_SECONDS, 0) }
+    // Dedicated close reserves the observer's slot. If no observer was
+    // acquired this is conservative; it cannot extend the absolute deadline.
+    pub(crate) fn close_for(&self, role: Role) -> Duration {
+        self.within(CLOSE_SECONDS, if role == Role::Dedicated { CLOSE_SECONDS } else { 0 })
+    }
+    pub(crate) fn journal_deadline(&self, reserve: u64) -> Instant {
+        let now = Instant::now();
+        let remaining = self.end.saturating_duration_since(now)
+            .saturating_sub(Duration::from_secs(reserve));
+        now + remaining.min(Duration::from_secs(5))
+    }
+    #[cfg(test)]
+    pub(crate) fn ending_at(end: Instant) -> Self { Self { end } }
 }
 
 // Do not use Debug/Display on captured values. They are transient until
 // a reviewed canonicalization and evidence writer supplies digests/references.
+#[derive(Clone)]
 pub(crate) struct Metadata {
     pub database: String,
     pub login: String,
@@ -53,6 +68,7 @@ pub(crate) struct Metadata {
     pub rcsi: Option<bool>,
 }
 
+#[derive(Clone)]
 pub(crate) struct Capture {
     pub engine: Engine,
     pub role: Role,
@@ -97,9 +113,13 @@ pub(crate) async fn bounded<T, F: std::future::Future<Output = T>>(
     duration: Duration, error: Failure, future: F,
 ) -> Result<T, Failure> {
     if duration.is_zero() { return Err(error); }
-    timeout(duration, future).await.map_err(|_| error)
+    let deadline = Instant::now() + duration;
+    let result = tokio::time::timeout_at(deadline, future).await.map_err(|_| error)?;
+    if Instant::now() >= deadline { return Err(error); }
+    Ok(result)
 }
 
+#[derive(Clone)]
 pub(crate) struct PairCapture {
     pub dedicated: Capture,
     pub observer: Capture,

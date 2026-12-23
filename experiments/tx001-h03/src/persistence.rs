@@ -9,6 +9,8 @@ use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::cell::Cell;
+use tokio::time::Instant;
 
 #[path = "journal.rs"]
 pub(crate) mod journal;
@@ -16,6 +18,27 @@ pub(crate) mod journal;
 const DATA: &str = "capture.v1";
 const MANIFEST: &str = "manifest.v1";
 const MAX_FILE: usize = 64 * 1024;
+
+// Only a dedicated blocking worker installs this deadline; offline readers
+// and legacy synthetic tests retain their original synchronous API. The
+// checks do not interrupt a syscall or child already in progress.
+thread_local! { static WORK_DEADLINE: Cell<Option<Instant>> = const { Cell::new(None) }; }
+fn expired() -> io::Error { io::Error::new(io::ErrorKind::TimedOut, "H03 persistence deadline") }
+fn check_worker_deadline() -> io::Result<()> {
+    WORK_DEADLINE.with(|slot| match slot.get() {
+        Some(end) if Instant::now() >= end => Err(expired()),
+        _ => Ok(()),
+    })
+}
+fn with_worker_deadline<T>(deadline: Instant, work: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+    struct Restore(Option<Instant>);
+    impl Drop for Restore { fn drop(&mut self) { WORK_DEADLINE.with(|slot| slot.set(self.0)); } }
+    let _restore = Restore(WORK_DEADLINE.with(|slot| slot.replace(Some(deadline))));
+    check_worker_deadline()?;
+    let value = work()?;
+    check_worker_deadline()?;
+    Ok(value)
+}
 
 fn invalid() -> io::Error { io::Error::new(io::ErrorKind::InvalidData, "invalid H03 evidence") }
 
@@ -38,12 +61,15 @@ fn parse_digest(s: &str) -> io::Result<Digest> {
 // Use the platform's established SHA-256 implementation; no new crate or
 // lockfile change. Linux preparation environment only, no shell or PATH lookup.
 fn sha256(bytes: &[u8]) -> io::Result<Digest> {
+    check_worker_deadline()?;
     if bytes.len() > MAX_FILE { return Err(invalid()); }
     let mut child = Command::new("/usr/bin/sha256sum")
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
-    let result = child.stdin.take().ok_or_else(invalid).and_then(|mut input| input.write_all(bytes));
+    let result = check_worker_deadline().and_then(|_| child.stdin.take().ok_or_else(invalid))
+        .and_then(|mut input| input.write_all(bytes)).and_then(|_| check_worker_deadline());
     if let Err(e) = result { let _ = child.kill(); let _ = child.wait(); return Err(e); }
     let out = child.wait_with_output()?;
+    check_worker_deadline()?;
     if !out.status.success() { return Err(invalid()); }
     let line = std::str::from_utf8(&out.stdout).map_err(|_| invalid())?;
     parse_digest(line.strip_suffix("  -\n").ok_or_else(invalid)?)
@@ -187,13 +213,21 @@ fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt; options.mode(0o600); }
+    check_worker_deadline()?;
     let mut file = options.open(path)?;
+    check_worker_deadline()?;
     file.write_all(bytes)?;
-    file.sync_all()
+    check_worker_deadline()?;
+    file.sync_all()?;
+    check_worker_deadline()
 }
 fn read_bounded(path: &Path) -> io::Result<Vec<u8>> {
+    check_worker_deadline()?;
     let mut data = Vec::new();
-    File::open(path)?.take((MAX_FILE + 1) as u64).read_to_end(&mut data)?;
+    let file = File::open(path)?;
+    check_worker_deadline()?;
+    file.take((MAX_FILE + 1) as u64).read_to_end(&mut data)?;
+    check_worker_deadline()?;
     if data.len() > MAX_FILE { return Err(invalid()); }
     Ok(data)
 }
@@ -633,5 +667,92 @@ mod offline_tests {
         assert_eq!(error.observer.transport, Some(TransportDisposition::Unconfirmed));
         assert_eq!(error.observer.failure, Some(Failure::CloseUnconfirmed));
         assert_eq!(recover(&path, &f, None).unwrap().records.len(), 2);
+    }
+
+    #[test]
+    fn budget_preserves_close_reserve_and_absolute_cutoff() {
+        use crate::capture::Budget;
+        use std::time::Duration;
+        let now = Instant::now();
+        let budget = Budget::ending_at(now + Duration::from_secs(15));
+        assert!(budget.connect().is_zero());
+        assert!(budget.query().is_zero());
+        assert!(budget.journal_deadline(20) <= Instant::now());
+        assert!(budget.close_for(Role::Dedicated) <= Duration::from_secs(5));
+        assert!(budget.close_for(Role::Observer) <= Duration::from_secs(10));
+        let expired = Budget::ending_at(now - Duration::from_secs(1));
+        assert!(expired.connect().is_zero());
+        assert!(expired.query().is_zero());
+        assert!(expired.close_for(Role::Dedicated).is_zero());
+        assert!(expired.close_for(Role::Observer).is_zero());
+        assert!(expired.journal_deadline(0) <= Instant::now());
+    }
+
+    #[test]
+    fn timed_journal_refuses_expired_checkpoint_and_preserves_prefix() {
+        use super::journal::{Journal, JournalState, BlockingDisposition, Stage, recover};
+        use crate::capture::Budget;
+        use std::time::Duration;
+        let t = Temp::new(); let f = fixture(); let path = t.0.join("timed");
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        let mut j = rt.block_on(Journal::create_timed(path.clone(), f)).unwrap();
+        let before = recover(&path, &f, None).unwrap();
+        assert!(j.budget().is_some());
+        rt.block_on(j.phase_timed(Role::Dedicated, Stage::Acquire, 20)).unwrap();
+        let after = recover(&path, &f, None).unwrap();
+        assert_eq!(after.records.len(), 2);
+        assert_ne!(after.tip, before.tip);
+        assert_eq!(j.work_disposition(), BlockingDisposition::Joined);
+        // No sleeping or racing a live timer: force an already spent budget.
+        j.test_budget(Budget::ending_at(Instant::now() - Duration::from_secs(1)));
+        let err = rt.block_on(j.phase_timed(Role::Observer, Stage::Acquire, 20)).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(j.work_disposition(), BlockingDisposition::NotStarted);
+        assert!(j.phase(Role::Dedicated, Stage::Close).is_err());
+        let recovered = recover(&path, &f, Some(after.tip)).unwrap();
+        assert_eq!(recovered.state, JournalState::Interrupted);
+        assert_eq!(recovered.records, after.records);
+    }
+
+    #[test]
+    fn timed_out_started_blocking_worker_is_not_joined() {
+        use super::journal::{BlockingDisposition, wait_worker};
+        use std::sync::mpsc;
+        use std::time::Duration;
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        rt.block_on(async {
+            let handle = tokio::task::spawn_blocking(move || -> io::Result<()> {
+                started_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                done_tx.send(()).unwrap();
+                Ok(())
+            });
+            // A handshake proves the worker started and is blocked.
+            started_rx.recv().unwrap();
+            let deadline = Instant::now() - Duration::from_secs(1);
+            let (result, disposition) = wait_worker(deadline, handle).await;
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+            assert_eq!(disposition, BlockingDisposition::Unconfirmed);
+            assert!(matches!(done_rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+            release_tx.send(()).unwrap();
+            done_rx.recv().unwrap();
+        });
+    }
+
+    #[test]
+    fn elapsed_worker_scope_stops_before_next_hash_or_file_write() {
+        use std::time::Duration;
+        let t = Temp::new(); let path = t.0.join("not-written");
+        let expired_at = Instant::now() - Duration::from_secs(1);
+        let error = with_worker_deadline(expired_at, || write_new(&path, b"synthetic")).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(!path.exists());
+        let error = with_worker_deadline(expired_at, || sha256(b"abc")).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        // Scope restoration: ordinary offline verification remains usable.
+        assert_eq!(hex(&sha256(b"abc").unwrap().0), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
     }
 }

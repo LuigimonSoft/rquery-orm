@@ -2,7 +2,7 @@
 #![allow(dead_code)]
 use crate::capture::{bounded, Budget, Capture, Failure, Metadata, PairCapture, Role};
 use crate::persistence::journal::{CoordinationError, Journal, Settlement, Stage};
-use crate::evidence::{Engine, Isolation, TransportDisposition};
+use crate::evidence::{Engine, Isolation, TransportDisposition, CLOSE_SECONDS};
 use std::net::{IpAddr, Ipv4Addr};
 use tokio::task::JoinHandle;
 const DATABASE: &str = "rquery_tx001_h03_pg";
@@ -30,11 +30,19 @@ impl Drop for Session {
 
 impl Session {
     async fn acquire(role: Role, password: &str, budget: &Budget) -> Result<Self, Failure> {
-        let tls = native_tls::TlsConnector::builder().build()
+        // TLS setup is local but may block. Keep it outside the async
+        // executor and within the same acquisition cutoff. A timed-out
+        // builder may complete later, but cannot initiate a connection.
+        let duration = budget.connect();
+        if duration.is_zero() { return Err(Failure::ConnectDeadline); }
+        let cutoff = tokio::time::Instant::now() + duration;
+        let tls = bounded(duration, Failure::ConnectDeadline, async {
+            tokio::task::spawn_blocking(|| native_tls::TlsConnector::builder().build()).await
+        }).await?.map_err(|_| Failure::AcquireUnattributed)?
             .map_err(|_| Failure::AcquireUnattributed)?;
         let cfg = config(role, password);
-        let (client, connection) = bounded(budget.connect(), Failure::ConnectDeadline,
-            cfg.connect(postgres_native_tls::MakeTlsConnector::new(tls)))
+        let (client, connection) = bounded(cutoff.saturating_duration_since(tokio::time::Instant::now()),
+            Failure::ConnectDeadline, cfg.connect(postgres_native_tls::MakeTlsConnector::new(tls)))
             .await?.map_err(|_| Failure::AcquireUnattributed)?;
         Ok(Self { client: Some(client), transport: Some(tokio::spawn(connection)) })
     }
@@ -64,12 +72,12 @@ impl Session {
         })
     }
 
-    async fn close(mut self, budget: &Budget) -> TransportDisposition {
+    async fn close(mut self, budget: &Budget, role: Role) -> TransportDisposition {
         drop(self.client.take());
         // Keep the handle owned by self even while awaiting so cancellation
         // invokes Drop and aborts rather than detaching the connection task.
         let disposition = match self.transport.as_mut() {
-            Some(task) => match bounded(budget.close(), Failure::CloseUnconfirmed, task).await {
+            Some(task) => match bounded(budget.close_for(role), Failure::CloseUnconfirmed, task).await {
                 Ok(Ok(Ok(()))) => TransportDisposition::ClosedObserved,
                 _ => TransportDisposition::Unconfirmed,
             },
@@ -93,7 +101,7 @@ async fn observe_capture(session: &Session, role: Role, budget: &Budget) -> Capt
 
 pub(crate) async fn capture_pair(dedicated_password: &str, observer_password: &str,
     journal: &mut Journal) -> Result<PairCapture, CoordinationError> {
-    let budget = Budget::new();
+    let budget = journal.budget().unwrap_or_else(Budget::new);
     let mut a = None;
     let mut b = None;
     let mut first = Capture::not_acquired(Engine::PostgreSql, Role::Dedicated, Failure::PeerUnavailable);
@@ -102,8 +110,9 @@ pub(crate) async fn capture_pair(dedicated_password: &str, observer_password: &s
     // Only this scope acquires or queries. Any journal failure exits it;
     // resources remain owned by the outer scope for explicit settlement.
     let work = async {
+        if journal.budget().is_none() { return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "timed journal required")); }
         journal.require_new(Engine::PostgreSql)?;
-        journal.phase(Role::Dedicated, Stage::Acquire)?;
+        journal.phase_timed(Role::Dedicated, Stage::Acquire, 2 * CLOSE_SECONDS).await?;
         match Session::acquire(Role::Dedicated, dedicated_password, &budget).await {
             Ok(owner) => {
                 a = Some(owner);
@@ -111,22 +120,22 @@ pub(crate) async fn capture_pair(dedicated_password: &str, observer_password: &s
             }
             Err(error) => {
                 first.failure = Some(error);
-                journal.snapshot(&first)?;
-                journal.snapshot(&second)?;
+                journal.snapshot_timed(&first, 2 * CLOSE_SECONDS).await?;
+                journal.snapshot_timed(&second, 2 * CLOSE_SECONDS).await?;
                 return Ok(());
             }
         }
-        journal.phase(Role::Dedicated, Stage::Acquired)?;
-        journal.phase(Role::Dedicated, Stage::Observe)?;
+        journal.phase_timed(Role::Dedicated, Stage::Acquired, 2 * CLOSE_SECONDS).await?;
+        journal.phase_timed(Role::Dedicated, Stage::Observe, 2 * CLOSE_SECONDS).await?;
         first = observe_capture(a.as_ref().expect("owned session"), Role::Dedicated, &budget).await;
-        journal.snapshot(&first)?;
+        journal.snapshot_timed(&first, 2 * CLOSE_SECONDS).await?;
         // F05: no observer acquisition after a detected mandatory failure
         // or any failed persistence checkpoint.
         if first.failure.is_some() {
-            journal.snapshot(&second)?;
+            journal.snapshot_timed(&second, 2 * CLOSE_SECONDS).await?;
             return Ok(());
         }
-        journal.phase(Role::Observer, Stage::Acquire)?;
+        journal.phase_timed(Role::Observer, Stage::Acquire, 2 * CLOSE_SECONDS).await?;
         match Session::acquire(Role::Observer, observer_password, &budget).await {
             Ok(owner) => {
                 b = Some(owner);
@@ -134,21 +143,21 @@ pub(crate) async fn capture_pair(dedicated_password: &str, observer_password: &s
             }
             Err(error) => {
                 second.failure = Some(error);
-                journal.snapshot(&second)?;
+                journal.snapshot_timed(&second, 2 * CLOSE_SECONDS).await?;
                 return Ok(());
             }
         }
-        journal.phase(Role::Observer, Stage::Acquired)?;
-        journal.phase(Role::Observer, Stage::Observe)?;
+        journal.phase_timed(Role::Observer, Stage::Acquired, 2 * CLOSE_SECONDS).await?;
+        journal.phase_timed(Role::Observer, Stage::Observe, 2 * CLOSE_SECONDS).await?;
         second = observe_capture(b.as_ref().expect("owned session"), Role::Observer, &budget).await;
-        journal.snapshot(&second)?;
+        journal.snapshot_timed(&second, 2 * CLOSE_SECONDS).await?;
         Ok(())
     }.await;
 
     // Preserve the first observed cause and separate journal error. A failed
     // checkpoint must not bypass either owned resource's close attempt.
     let mut settlement = Settlement::new(&first, &second, work);
-    settlement.close_owned(journal, a, &mut first, |owner| owner.close(&budget)).await;
-    settlement.close_owned(journal, b, &mut second, |owner| owner.close(&budget)).await;
-    settlement.finish(journal, first, second)
+    settlement.close_owned(journal, a, &mut first, |owner| owner.close(&budget, Role::Dedicated)).await;
+    settlement.close_owned(journal, b, &mut second, |owner| owner.close(&budget, Role::Observer)).await;
+    settlement.finish_timed(journal, first, second).await
 }

@@ -3,7 +3,8 @@
 //! record is interrupted evidence, not success. A hash chain is not attestation:
 //! detecting deleted suffixes or a rewritten chain requires an externally held tip.
 use super::*;
-use crate::capture::Metadata;
+use crate::capture::{Budget, Metadata};
+use crate::evidence::CLOSE_SECONDS;
 use std::future::Future;
 
 const MAX_EVENTS: usize = 32;
@@ -26,6 +27,7 @@ pub(crate) struct Recovered {
     pub tip: Digest,
 }
 
+#[derive(Clone)]
 pub(crate) struct Journal {
     directory: PathBuf,
     fixture: Fixture,
@@ -33,6 +35,36 @@ pub(crate) struct Journal {
     sequence: usize,
     tip: Digest,
     unusable: bool,
+    budget: Option<Budget>,
+    work: BlockingDisposition,
+}
+
+// A timeout of spawn_blocking is NOT a cancellation of a running syscall
+// or SHA-256 child. Unknown work must never be treated as joined or retried.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BlockingDisposition { NotStarted, Joined, Unconfirmed }
+
+#[derive(Debug)]
+pub(crate) struct TimedCreateError {
+    pub kind: io::ErrorKind,
+    pub work: BlockingDisposition,
+}
+
+pub(crate) async fn wait_worker<T>(deadline: Instant, mut worker: tokio::task::JoinHandle<io::Result<T>>)
+    -> (io::Result<T>, BlockingDisposition) {
+    match tokio::time::timeout_at(deadline, &mut worker).await {
+        Ok(Ok(value)) => {
+            let value = if Instant::now() >= deadline { Err(expired()) } else { value };
+            (value, BlockingDisposition::Joined)
+        }
+        Ok(Err(_)) => (Err(invalid()), BlockingDisposition::Unconfirmed),
+        Err(_) => {
+            // Abort only prevents a queued task from starting. A running
+            // blocking task can finish later. The caller retires its journal.
+            worker.abort();
+            (Err(expired()), BlockingDisposition::Unconfirmed)
+        }
+    }
 }
 
 fn binding(f: &Fixture) -> io::Result<Digest> {
@@ -45,8 +77,13 @@ fn header(binding: Digest, sequence: usize, prev: Digest) -> String {
         hex(&binding.0), sequence, hex(&prev.0))
 }
 fn sync_directory(path: &Path) -> io::Result<()> {
-    #[cfg(unix)] { File::open(path)?.sync_all()?; }
-    Ok(())
+    check_worker_deadline()?;
+    #[cfg(unix)] {
+        let file = File::open(path)?;
+        check_worker_deadline()?;
+        file.sync_all()?;
+    }
+    check_worker_deadline()
 }
 
 impl Journal {
@@ -54,12 +91,85 @@ impl Journal {
         let binding = binding(fixture)?;
         let mut builder = DirBuilder::new();
         #[cfg(unix)] { use std::os::unix::fs::DirBuilderExt; builder.mode(0o700); }
+        check_worker_deadline()?;
         builder.create(directory)?;
+        check_worker_deadline()?;
         sync_directory(directory.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")))?;
         let mut j = Self { directory: directory.to_owned(), fixture: *fixture, binding,
-            sequence: 0, tip: Digest([0;32]), unusable: false };
+            sequence: 0, tip: Digest([0;32]), unusable: false, budget: None,
+            work: BlockingDisposition::NotStarted };
         j.append("start\n")?;
         Ok(j)
+    }
+
+    // The one runtime-eligible constructor starts the absolute budget before
+    // hashing the fixture or creating a directory. No resources are acquired
+    // if initialization times out. The entry point remains disabled.
+    pub(crate) async fn create_timed(directory: PathBuf, fixture: Fixture) -> Result<Self, TimedCreateError> {
+        let budget = Budget::new();
+        let deadline = budget.journal_deadline(2 * CLOSE_SECONDS);
+        if Instant::now() >= deadline {
+            return Err(TimedCreateError { kind: io::ErrorKind::TimedOut, work: BlockingDisposition::NotStarted });
+        }
+        let worker = tokio::task::spawn_blocking(move || with_worker_deadline(deadline, || Self::create(&directory, &fixture)));
+        let (out, work) = wait_worker(deadline, worker).await;
+        let mut j = out.map_err(|error| TimedCreateError { kind: error.kind(), work })?;
+        j.budget = Some(budget);
+        j.work = work;
+        Ok(j)
+    }
+
+    pub(crate) fn budget(&self) -> Option<Budget> { self.budget }
+    #[cfg(test)]
+    pub(crate) fn test_budget(&mut self, budget: Budget) { self.budget = Some(budget); }
+    #[cfg(test)]
+    pub(crate) fn work_disposition(&self) -> BlockingDisposition { self.work }
+
+    // Synchronous methods remain for already-accredited offline tests only.
+    // Runtime coordinators require a timed journal. Clone private state so
+    // a timed-out worker cannot update the original or initiate another event.
+    async fn timed_event(&mut self, reserve: u64,
+        event: impl FnOnce(&mut Self) -> io::Result<()> + Send + 'static) -> io::Result<()> {
+        if self.unusable { return Err(invalid()); }
+        let Some(budget) = self.budget else { return event(self); };
+        let deadline = budget.journal_deadline(reserve);
+        if Instant::now() >= deadline {
+            self.unusable = true;
+            self.work = BlockingDisposition::NotStarted;
+            return Err(expired());
+        }
+        let mut copy = self.clone();
+        self.unusable = true;
+        self.work = BlockingDisposition::Unconfirmed;
+        let worker = tokio::task::spawn_blocking(move || {
+            with_worker_deadline(deadline, || event(&mut copy))?;
+            Ok(copy)
+        });
+        let (out, work) = wait_worker(deadline, worker).await;
+        self.work = work;
+        let mut copy = out?;
+        copy.work = work;
+        *self = copy;
+        Ok(())
+    }
+
+    pub(crate) async fn phase_timed(&mut self, r: Role, stage: Stage, reserve: u64) -> io::Result<()> {
+        self.timed_event(reserve, move |j| j.phase(r, stage)).await
+    }
+
+    pub(crate) async fn snapshot_timed(&mut self, capture: &Capture, reserve: u64) -> io::Result<()> {
+        let capture = capture.clone();
+        self.timed_event(reserve, move |j| j.snapshot(&capture)).await
+    }
+
+    pub(crate) async fn basic_timed(&mut self, r: Role, metadata: &Metadata) -> io::Result<()> {
+        let metadata = metadata.clone();
+        self.timed_event(2 * CLOSE_SECONDS, move |j| j.basic(r, &metadata)).await
+    }
+
+    async fn terminal_timed(&mut self, pair: &PairCapture) -> io::Result<()> {
+        let pair = pair.clone();
+        self.timed_event(0, move |j| j.terminal(&pair)).await
     }
 
     pub(crate) fn require_new(&self, engine: Engine) -> io::Result<()> {
@@ -165,6 +275,7 @@ impl From<&Capture> for Outcome {
 pub(crate) struct CoordinationError {
     pub primary: PrimaryCause,
     pub persistence: io::ErrorKind,
+    pub persistence_work: BlockingDisposition,
     pub dedicated: Outcome,
     pub observer: Outcome,
 }
@@ -203,28 +314,50 @@ impl Settlement {
     where F: FnOnce(T) -> Fut, Fut: Future<Output = TransportDisposition> {
         if let Some(owner) = owner {
             if self.persistence.is_none() {
-                self.note(journal.phase(capture.role, Stage::Close));
+                let reserve = if capture.role == Role::Dedicated { 2 * CLOSE_SECONDS } else { CLOSE_SECONDS };
+                self.note(journal.phase_timed(capture.role, Stage::Close, reserve).await);
             }
             capture.finish(close(owner).await);
             if self.primary.is_none() { self.primary = observed_cause(capture); }
-            if self.persistence.is_none() { self.note(journal.snapshot(capture)); }
+            if self.persistence.is_none() {
+                let reserve = if capture.role == Role::Dedicated { CLOSE_SECONDS } else { 0 };
+                self.note(journal.snapshot_timed(capture, reserve).await);
+            }
         }
     }
 
-    pub(crate) fn finish(mut self, journal: &mut Journal, first: Capture, second: Capture)
-        -> Result<PairCapture, CoordinationError> {
-        let pair = PairCapture::new(first, second);
-        if self.primary.is_none() {
-            self.primary = observed_cause(&pair.dedicated).or_else(|| observed_cause(&pair.observer));
-        }
-        if self.persistence.is_none() { self.note(journal.terminal(&pair)); }
+    fn complete(&self, pair: PairCapture, journal: &Journal) -> Result<PairCapture, CoordinationError> {
         match self.persistence {
             Some(persistence) => Err(CoordinationError {
                 primary: self.primary.unwrap_or(PrimaryCause::Persistence), persistence,
+                persistence_work: journal.work,
                 dedicated: Outcome::from(&pair.dedicated), observer: Outcome::from(&pair.observer),
             }),
             None => Ok(pair),
         }
+    }
+
+    fn prepare_pair(&mut self, first: Capture, second: Capture) -> PairCapture {
+        let pair = PairCapture::new(first, second);
+        if self.primary.is_none() {
+            self.primary = observed_cause(&pair.dedicated).or_else(|| observed_cause(&pair.observer));
+        }
+        pair
+    }
+
+    // Offline synchronous compatibility, only used by existing tests.
+    pub(crate) fn finish(mut self, journal: &mut Journal, first: Capture, second: Capture)
+        -> Result<PairCapture, CoordinationError> {
+        let pair = self.prepare_pair(first, second);
+        if self.persistence.is_none() { self.note(journal.terminal(&pair)); }
+        self.complete(pair, journal)
+    }
+
+    pub(crate) async fn finish_timed(mut self, journal: &mut Journal, first: Capture, second: Capture)
+        -> Result<PairCapture, CoordinationError> {
+        let pair = self.prepare_pair(first, second);
+        if self.persistence.is_none() { self.note(journal.terminal_timed(&pair).await); }
+        self.complete(pair, journal)
     }
 }
 
@@ -266,7 +399,9 @@ fn valid_payload(payload: &str, sequence: usize, engine: Engine) -> bool {
 }
 
 // Recover the verified prefix even when a later record is truncated, missing
-// or corrupted. Terminal means only the capture returned normally, never PASS.
+// or corrupted. Terminal is structural ONLY: a timed-out blocking worker
+// may have written it late. Require a timely joined result and externally
+// held tip before treating it as a completed capture, never as H03 PASS.
 // Supply a privately retained tip when one exists to detect suffix deletion.
 pub(crate) fn recover(directory: &Path, fixture: &Fixture, expected_tip: Option<Digest>) -> io::Result<Recovered> {
     let binding = binding(fixture)?;
