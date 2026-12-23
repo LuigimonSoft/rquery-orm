@@ -343,3 +343,76 @@ pub(crate) fn verify_reference(directory: &Path, fixture: &Fixture, expected_man
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod offline_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    struct Temp(PathBuf);
+    impl Temp {
+        fn new() -> Self {
+            let p = std::env::temp_dir().join(format!("h03-synthetic-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+            let mut b = DirBuilder::new();
+            #[cfg(unix)] { use std::os::unix::fs::DirBuilderExt; b.mode(0o700); }
+            b.create(&p).unwrap();
+            Self(p)
+        }
+    }
+    impl Drop for Temp { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
+    fn fixture() -> Fixture {
+        Fixture { run: Digest([1;32]), engine: Engine::PostgreSql, image: Digest([2;32]),
+            instance: Digest([3;32]), candidate_sha: [4;20], lockfile: Digest([5;32]),
+            protocol: Digest([6;32]), version: Digest([7;32]), tls_destination: Digest([8;32]),
+            certificate_profile: Digest([9;32]), database: Digest([10;32]), setup_role: Digest([11;32]),
+            dedicated_role: Digest([12;32]), observer_role: Digest([13;32]) }
+    }
+    fn pair() -> PairCapture {
+        let mut a = Capture::acquired(Engine::PostgreSql, Role::Dedicated);
+        a.failure = Some(Failure::MetadataUnavailable);
+        a.finish(TransportDisposition::Unconfirmed);
+        PairCapture::new(a, Capture::not_acquired(Engine::PostgreSql, Role::Observer, Failure::PeerUnavailable))
+    }
+    #[test]
+    fn known_sha256() {
+        assert_eq!(hex(&sha256(b"abc").unwrap().0), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    }
+    #[test]
+    fn deterministic_partial_and_blocked() {
+        let t = Temp::new(); let f = fixture(); let p = pair();
+        let a = persist_pair(&t.0.join("a"), &f, &p).unwrap();
+        let b = persist_pair(&t.0.join("b"), &f, &p).unwrap();
+        assert_eq!(a.digests(), b.digests());
+        assert!(matches!(a.assess().unwrap(), ReviewReadiness::Blocked(_)));
+        let (d,o) = a.sessions().unwrap();
+        assert_eq!(d.database, Observed::Unavailable);
+        assert_eq!(o.database, Observed::NotRun);
+        let Observed::Recorded { evidence, .. } = d.local else { panic!("missing local release") };
+        verify_reference(&a.directory, &f, a.manifest_digest, evidence, "dedicated", "local-release", "released").unwrap();
+        assert!(verify_reference(&a.directory, &f, a.manifest_digest, evidence, "observer", "local-release", "released").is_err());
+        let mut wrong = evidence; wrong.run = Digest([99;32]);
+        assert!(verify_reference(&a.directory, &f, a.manifest_digest, wrong, "dedicated", "local-release", "released").is_err());
+    }
+    #[test]
+    fn corruption_and_missing_manifest() {
+        let t = Temp::new(); let f = fixture();
+        let a = persist_pair(&t.0.join("a"), &f, &pair()).unwrap();
+        let data = a.directory.join(DATA);
+        let original = fs::read(&data).unwrap();
+        fs::write(&data, b"corrupted").unwrap();
+        assert!(a.verify().is_err());
+        fs::write(&data, original).unwrap();
+        a.verify().unwrap();
+        fs::remove_file(a.directory.join(MANIFEST)).unwrap();
+        assert!(a.verify().is_err());
+    }
+    #[test]
+    fn no_overwrite_or_missing_parent() {
+        let t = Temp::new(); let f = fixture(); let p = pair();
+        let path = t.0.join("a");
+        let a = persist_pair(&path, &f, &p).unwrap();
+        assert!(persist_pair(&path, &f, &p).is_err());
+        a.verify().unwrap();
+        assert!(persist_pair(&t.0.join("missing").join("child"), &f, &p).is_err());
+    }
+}

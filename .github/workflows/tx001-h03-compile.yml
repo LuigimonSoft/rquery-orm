@@ -1,4 +1,4 @@
-name: H03 preparation compile only
+name: H03 preparation compile and offline persistence tests
 on:
   push:
     branches: [experiment/tx001-h03-preflight]
@@ -29,6 +29,9 @@ jobs:
           cargo --version
           cargo tree --locked -e features > "$RUNNER_TEMP/h03-features.txt"
           cargo check --locked --bin tx001-h03
+      - name: Synthetic offline persistence tests only
+        working-directory: experiments/tx001-h03
+        run: cargo test --locked --bin tx001-h03 persistence::offline_tests:: -- --test-threads=1
       - uses: actions/upload-artifact@v4
         if: always()
         with:
