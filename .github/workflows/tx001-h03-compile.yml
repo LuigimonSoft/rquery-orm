@@ -4,7 +4,6 @@ on:
     branches: [experiment/tx001-h03-preflight]
     paths-ignore:
       - '.github/workflows/tx001-h03-source.yml'
-      - '.github/workflows/tx001-h03-compile.yml'
       - 'experiments/tx001-h03/PREPARATION-ANNEX.md'
 permissions:
   contents: read
@@ -31,7 +30,8 @@ jobs:
           cargo check --locked --bin tx001-h03
       - name: Synthetic offline persistence tests only
         working-directory: experiments/tx001-h03
-        run: cargo test --locked --bin tx001-h03 persistence::offline_tests:: -- --test-threads=1
+        run: |
+          cargo test --locked --bin tx001-h03 persistence::offline_tests:: -- --test-threads=1
       - uses: actions/upload-artifact@v4
         if: always()
         with:
