@@ -82,9 +82,9 @@ fn binding(f: &Fixture) -> io::Result<Digest> {
     if f.run.0 == [0;32] || f.candidate_sha == [0;20] { return Err(invalid()); }
     sha256(manifest_bytes(f, Digest([0;32]), 0).as_bytes())
 }
-fn name(sequence: usize) -> String { format!("event-{sequence:06}.v1") }
+fn name(sequence: usize) -> String { format!("event-{sequence:06}.v2") }
 fn header(binding: Digest, sequence: usize, prev: Digest) -> String {
-    format!("h03-journal-v1\nfixture={}\nsequence={}\nprevious={}\n",
+    format!("h03-journal-v2\nfixture={}\nsequence={}\nprevious={}\n",
         hex(&binding.0), sequence, hex(&prev.0))
 }
 fn sync_directory(path: &Path) -> io::Result<()> {
@@ -372,10 +372,6 @@ impl Settlement {
     }
 }
 
-const KEYS: [&str;18] = ["failure", "ordinary-role", "ordinary-permissions", "fixture-binding",
-    "version", "tls-destination", "certificate-profile", "tls-chain", "tls-name",
-    "effective-encryption", "database", "session-identity", "isolation", "rcsi",
-    "local-release", "transport-close", "tls-protocol-digest", "tls-cipher-digest"];
 
 fn valid_payload(payload: &str, sequence: usize, engine: Engine) -> bool {
     if !payload.ends_with('\n') || payload.contains('\r') { return false; }

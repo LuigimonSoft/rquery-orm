@@ -15,9 +15,16 @@ use tokio::time::Instant;
 #[path = "journal.rs"]
 pub(crate) mod journal;
 
-const DATA: &str = "capture.v1";
-const MANIFEST: &str = "manifest.v1";
+const DATA: &str = "capture.v2";
+const MANIFEST: &str = "manifest.v2";
 const MAX_FILE: usize = 64 * 1024;
+// v2 separates stable session time from SQL Server transport time.
+// v1 evidence is not silently reinterpreted as v2.
+const KEYS: [&str; 19] = ["failure", "ordinary-role", "ordinary-permissions", "fixture-binding",
+    "version", "tls-destination", "certificate-profile", "tls-chain", "tls-name",
+    "effective-encryption", "database", "session-identity", "isolation", "rcsi",
+    "local-release", "transport-close", "tls-protocol-digest", "tls-cipher-digest",
+    "transport-lifetime-digest"];
 
 // Only a dedicated blocking worker installs this deadline; offline readers
 // and legacy synthetic tests retain their original synchronous API. The
@@ -185,6 +192,7 @@ fn encode_observation(enc: &mut Encoder, capture: &Capture, m: Option<&crate::ca
     };
     let tls_version = hash_text(m.and_then(|m| m.tls_version.as_deref()))?;
     let tls_cipher = hash_text(m.and_then(|m| m.tls_cipher.as_deref()))?;
+    let transport_lifetime = hash_text(m.and_then(|m| m.transport_lifetime.as_deref()))?;
 
     enc.line(r, "failure", capture.failure.map(failure).unwrap_or("none-recorded"));
     // Match the existing validator's canonical observation order.
@@ -206,6 +214,8 @@ fn encode_observation(enc: &mut Encoder, capture: &Capture, m: Option<&crate::ca
     let transport = enc.field(r, "transport-close", capture.transport, skipped, transport);
     let _ = enc.field(r, "tls-protocol-digest", tls_version, skipped, digest_text);
     let _ = enc.field(r, "tls-cipher-digest", tls_cipher, skipped, digest_text);
+    let _ = enc.field(r, "transport-lifetime-digest", transport_lifetime,
+        skipped || capture.engine == Engine::PostgreSql, digest_text);
     Ok(Draft { role, version, encrypted, database, identity, isolation, rcsi, local, transport })
 }
 
@@ -269,7 +279,7 @@ impl Persisted {
 
 fn manifest_bytes(f: &Fixture, data: Digest, len: usize) -> String {
     // These are declared provenance values. No claims of attestation.
-    format!("h03-manifest-v1\nrun={}\nengine={}\ncandidate={}\nlock={}\nprotocol={}\nimage={}\ninstance={}\nversion={}\ntls-destination={}\ncertificate-profile={}\ndatabase={}\nsetup-role={}\ndedicated-role={}\nobserver-role={}\nfile={}\nbytes={}\nsha256={}\n",
+    format!("h03-manifest-v2\nrun={}\nengine={}\ncandidate={}\nlock={}\nprotocol={}\nimage={}\ninstance={}\nversion={}\ntls-destination={}\ncertificate-profile={}\ndatabase={}\nsetup-role={}\ndedicated-role={}\nobserver-role={}\nfile={}\nbytes={}\nsha256={}\n",
         hex(&f.run.0), engine(f.engine), hex(&f.candidate_sha), hex(&f.lockfile.0),
         hex(&f.protocol.0), hex(&f.image.0), hex(&f.instance.0), hex(&f.version.0),
         hex(&f.tls_destination.0), hex(&f.certificate_profile.0), hex(&f.database.0),
@@ -286,7 +296,7 @@ pub(crate) fn persist_pair(directory: &Path, fixture: &Fixture, pair: &PairCaptu
         || fixture.run.0 == [0; 32] || fixture.candidate_sha == [0; 20] {
         return Err(invalid());
     }
-    let mut enc = Encoder { text: format!("h03-capture-v1\nrun={}\nengine={}\n",
+    let mut enc = Encoder { text: format!("h03-capture-v2\nrun={}\nengine={}\n",
         hex(&fixture.run.0), engine(fixture.engine)), sequence: 0 };
     let dedicated = encode_capture(&mut enc, &pair.dedicated)?;
     let observer = encode_capture(&mut enc, &pair.observer)?;
@@ -323,15 +333,12 @@ pub(crate) fn verify_archive(directory: &Path, fixture: &Fixture, expected_manif
         || manifest != manifest_bytes(fixture, data_digest, data.len()).as_bytes() {
         return Err(invalid());
     }
-    let header = format!("h03-capture-v1\nrun={}\nengine={}\n", hex(&fixture.run.0), engine(fixture.engine));
+    let header = format!("h03-capture-v2\nrun={}\nengine={}\n", hex(&fixture.run.0), engine(fixture.engine));
     let content = std::str::from_utf8(&data).map_err(|_| invalid())?;
     if content.contains('\r') { return Err(invalid()); }
     let records = content.strip_prefix(&header).ok_or_else(invalid)?;
     if records.is_empty() || !records.ends_with('\n') { return Err(invalid()); }
-    let keys = ["failure", "ordinary-role", "ordinary-permissions", "fixture-binding",
-        "version", "tls-destination", "certificate-profile", "tls-chain", "tls-name",
-        "effective-encryption", "database", "session-identity", "isolation", "rcsi",
-        "local-release", "transport-close", "tls-protocol-digest", "tls-cipher-digest"];
+    let keys = KEYS;
     let mut expected = Vec::new();
     for role in ["dedicated", "observer"] { for key in keys { expected.push((role, key)); } }
     expected.push(("pair", "distinct-ids"));
@@ -360,7 +367,7 @@ fn valid_value(key: &str, value: &str) -> bool {
         "transport-close" => matches!(value, "closed-observed" | "unconfirmed"),
         "session-identity" => value.split_once(':').is_some_and(|(pid, digest)|
             pid.parse::<u64>().is_ok_and(|n| n.to_string() == pid) && parse_digest(digest).is_ok()),
-        "ordinary-role" | "version" | "database" | "tls-protocol-digest" | "tls-cipher-digest" =>
+        "ordinary-role" | "version" | "database" | "tls-protocol-digest" | "tls-cipher-digest" | "transport-lifetime-digest" =>
             parse_digest(value).is_ok(),
         _ => false,
     }
@@ -472,7 +479,7 @@ mod offline_tests {
             let metadata = crate::capture::Metadata {
                 database: "synthetic-db".into(), login: "synthetic-role".into(),
                 version: "synthetic-version".into(), process_id: 42,
-                lifetime: "synthetic-lifetime".into(), isolation: Isolation::ReadCommitted,
+                lifetime: "synthetic-lifetime".into(), transport_lifetime: None, isolation: Isolation::ReadCommitted,
                 encrypted: None, tls_version: None, tls_cipher: None, rcsi: Some(true),
             };
             j.basic(Role::Dedicated, &metadata).unwrap();
@@ -527,7 +534,7 @@ mod offline_tests {
         assert!(matches!(saved.assess().unwrap(), ReviewReadiness::Blocked(_)));
         let mut wrong = f; wrong.run = Digest([99;32]);
         assert_eq!(recover(&path, &wrong, None).unwrap().state, JournalState::Corrupt);
-        fs::remove_file(path.join("event-000009.v1")).unwrap();
+        fs::remove_file(path.join("event-000009.v2")).unwrap();
         assert_eq!(recover(&path, &f, None).unwrap().state, JournalState::Interrupted);
         assert_eq!(recover(&path, &f, Some(recovered.tip)).unwrap().state, JournalState::Corrupt);
     }
@@ -542,7 +549,7 @@ mod offline_tests {
         drop(j);
         let valid = recover(&path, &f, None).unwrap();
         assert_eq!(valid.records.len(), 3);
-        let last = path.join("event-000003.v1");
+        let last = path.join("event-000003.v2");
         let original = fs::read(&last).unwrap();
         fs::write(&last, &original[..original.len()-1]).unwrap();
         let partial = recover(&path, &f, None).unwrap();
@@ -550,7 +557,7 @@ mod offline_tests {
         assert_eq!(partial.records, valid.records[..2]);
         fs::write(&last, &original).unwrap();
         assert_eq!(recover(&path, &f, Some(valid.tip)).unwrap().state, JournalState::Interrupted);
-        fs::remove_file(path.join("event-000002.v1")).unwrap();
+        fs::remove_file(path.join("event-000002.v2")).unwrap();
         let gap = recover(&path, &f, None).unwrap();
         assert_eq!(gap.state, JournalState::Corrupt);
         assert_eq!(gap.records.len(), 1);
@@ -565,7 +572,7 @@ mod offline_tests {
         let metadata = || crate::capture::Metadata {
             database: "x".repeat(MAX_FILE + 1), login: "synthetic-role".into(),
             version: "synthetic-version".into(), process_id: 42,
-            lifetime: "synthetic-lifetime".into(), isolation: Isolation::ReadCommitted,
+            lifetime: "synthetic-lifetime".into(), transport_lifetime: None, isolation: Isolation::ReadCommitted,
             encrypted: None, tls_version: None, tls_cipher: None, rcsi: Some(true),
         };
         for boundary in 0..3 {
@@ -598,7 +605,7 @@ mod offline_tests {
         j.phase(Role::Dedicated, Stage::Acquire).unwrap();
         let prior_tip = recover(&path, &f, None).unwrap().tip;
         // A real create_new collision, not a mocked success.
-        let blocked = path.join("event-000003.v1");
+        let blocked = path.join("event-000003.v2");
         fs::write(&blocked, b"injected-collision").unwrap();
         let mut first = Capture::acquired(f.engine, Role::Dedicated);
         first.failure = Some(Failure::MetadataUnavailable);
@@ -645,7 +652,7 @@ mod offline_tests {
         let t = Temp::new(); let f = fixture(); let path = t.0.join("journal");
         let mut j = Journal::create(&path, &f).unwrap();
         // The first close phase succeeds (event 2); its snapshot fails at 3.
-        fs::write(path.join("event-000003.v1"), b"collision").unwrap();
+        fs::write(path.join("event-000003.v2"), b"collision").unwrap();
         let mut first = Capture::acquired(f.engine, Role::Dedicated);
         let mut second = Capture::acquired(f.engine, Role::Observer);
         let calls = Cell::new(0);
@@ -941,7 +948,7 @@ mod offline_tests {
         crate::capture::Metadata {
             database: match engine { Engine::PostgreSql => crate::postgres::DATABASE, Engine::SqlServer => crate::mssql::DATABASE }.into(),
             login: role.login().into(), version: "synthetic-version".into(), process_id: id,
-            lifetime: format!("synthetic-life-{id}"), isolation: Isolation::ReadCommitted,
+            lifetime: format!("synthetic-life-{id}"), transport_lifetime: None, isolation: Isolation::ReadCommitted,
             encrypted: if engine == Engine::PostgreSql { Some(true) } else { None },
             tls_version: if engine == Engine::PostgreSql { Some("synthetic-protocol".into()) } else { None },
             tls_cipher: if engine == Engine::PostgreSql { Some("synthetic-cipher".into()) } else { None },
@@ -958,7 +965,7 @@ mod offline_tests {
         if engine == Engine::SqlServer {
             j.basic(role, &m).unwrap();
             j.phase(role, Stage::Transport).unwrap();
-            m.lifetime.push_str("|synthetic-transport");
+            m.transport_lifetime = Some("synthetic-transport".into());
             m.encrypted = Some(true);
         }
         let mut c = Capture::acquired(engine, role);
@@ -1100,7 +1107,7 @@ mod offline_tests {
         assert_eq!(report.review,JournalReview::BlockedInterrupted);
         m.process_id = 999;
         m.encrypted = Some(true);
-        m.lifetime.push_str("|synthetic-transport");
+        m.transport_lifetime = Some("synthetic-transport".into());
         let mut a = Capture::acquired(f.engine,Role::Dedicated);
         let db = m.database.clone(); a.record(m,&db);
         j.snapshot(&a).unwrap();
@@ -1110,7 +1117,7 @@ mod offline_tests {
         assert_eq!(bad.assess().review,JournalReview::BlockedSemantics);
         assert_eq!(&bad.records[..6],valid.records.as_slice());
         // Physical corruption remains a different classification.
-        fs::write(path.join("event-000007.v1"),b"corrupt").unwrap();
+        fs::write(path.join("event-000007.v2"),b"corrupt").unwrap();
         let corrupt = recover(&path,&f,None).unwrap();
         assert_eq!(corrupt.records,valid.records);
         let report = corrupt.assess();
@@ -1146,5 +1153,118 @@ mod offline_tests {
         let report = recover(&path,&f,None).unwrap().assess();
         assert_eq!(report.semantic,SemanticState::Complete);
         assert_eq!(report.review,JournalReview::BlockedCapture);
+    }
+
+    #[test]
+    fn semantic_sql_stable_time_and_transport_are_independent() {
+        use journal::{Journal, JournalState, JournalReview, SemanticState, Stage, recover};
+        let t = Temp::new(); let mut f = fixture(); f.engine = Engine::SqlServer;
+        // Valid extension, substituted stable time, missing or empty connect_time,
+        // and fabricated connect_time in the absence of an encryption observation.
+        for mode in 0..5 {
+            let path = t.0.join(format!("identity-{mode}"));
+            let mut j = Journal::create(&path, &f).unwrap();
+            let r = Role::Dedicated;
+            j.phase(r, Stage::Acquire).unwrap();
+            j.phase(r, Stage::Acquired).unwrap();
+            j.phase(r, Stage::Observe).unwrap();
+            let mut m = semantic_metadata(f.engine, r, 42);
+            let stable = hex(&sha256(m.lifetime.as_bytes()).unwrap().0);
+            let connect = hex(&sha256(b"synthetic-connect").unwrap().0);
+            j.basic(r, &m).unwrap();
+            j.phase(r, Stage::Transport).unwrap();
+            let prefix = recover(&path, &f, None).unwrap();
+            assert_eq!(prefix.assess().semantic, SemanticState::Incomplete);
+            m.encrypted = if mode == 4 { None } else { Some(true) };
+            m.transport_lifetime = match mode {
+                2 => None, 3 => Some(String::new()), _ => Some("synthetic-connect".into()),
+            };
+            if mode == 1 { m.lifetime = "substituted-life".into(); }
+            let mut a = Capture::acquired(f.engine, r);
+            a.record(m, crate::mssql::DATABASE);
+            j.snapshot(&a).unwrap();
+            let actual = recover(&path, &f, None).unwrap();
+            let actual = recover(&path, &f, Some(actual.tip)).unwrap();
+            assert_eq!(actual.state, JournalState::Interrupted);
+            assert_eq!(&actual.records[..6], prefix.records.as_slice());
+            assert!(actual.assess().expected_tip_matched);
+            assert!(actual.records[4].contains(&format!("\tsession-identity\t42:{stable}\n")));
+            assert!(actual.records[4].contains("\ttransport-lifetime-digest\tunavailable\n"));
+            if mode == 0 {
+                assert!(actual.records[6].contains(&format!("\tsession-identity\t42:{stable}\n")));
+                assert!(actual.records[6].contains(&format!("\ttransport-lifetime-digest\t{connect}\n")));
+                assert!(!actual.records.join("").contains("synthetic-connect"));
+                assert!(!actual.records.join("").contains("synthetic-life-42"));
+                assert_eq!(actual.assess().semantic, SemanticState::Incomplete);
+                assert_eq!(actual.assess().valid_events, 7);
+            } else {
+                assert_eq!(actual.assess().semantic, SemanticState::Invalid);
+                assert_eq!(actual.assess().first_invalid_event, Some(7));
+                assert_eq!(actual.assess().review, JournalReview::BlockedSemantics);
+            }
+        }
+    }
+
+    #[test]
+    fn semantic_sql_transport_failure_retains_stable_provisional_identity() {
+        use journal::{Journal, JournalState, JournalReview, SemanticState, Stage, recover};
+        let t = Temp::new(); let mut f = fixture(); f.engine = Engine::SqlServer;
+        for (i, cause) in [Failure::QueryDeadline, Failure::MetadataUnavailable, Failure::InvalidMetadata].into_iter().enumerate() {
+            let path = t.0.join(format!("transport-failure-{i}"));
+            let mut j = Journal::create(&path, &f).unwrap();
+            let r = Role::Dedicated;
+            j.phase(r, Stage::Acquire).unwrap();
+            j.phase(r, Stage::Acquired).unwrap();
+            j.phase(r, Stage::Observe).unwrap();
+            let m = semantic_metadata(f.engine, r, 42);
+            let stable = hex(&sha256(m.lifetime.as_bytes()).unwrap().0);
+            j.basic(r, &m).unwrap();
+            j.phase(r, Stage::Transport).unwrap();
+            let mut a = Capture::acquired(f.engine, r);
+            a.record(m, crate::mssql::DATABASE);
+            a.failure = Some(cause);
+            j.snapshot(&a).unwrap();
+            let b = Capture::not_acquired(f.engine, Role::Observer, Failure::PeerUnavailable);
+            j.snapshot(&b).unwrap();
+            semantic_close(&mut j, &mut a);
+            assert_eq!(a.failure, Some(cause));
+            j.finish(PairCapture::new(a,b)).unwrap();
+            let actual = recover(&path,&f,None).unwrap();
+            let report = actual.assess();
+            assert_eq!(actual.state, JournalState::Terminal);
+            assert_eq!(report.semantic, SemanticState::Complete);
+            assert_eq!(report.review, JournalReview::BlockedCapture);
+            for idx in [4,6,9] {
+                assert!(actual.records[idx].contains(&format!("\tsession-identity\t42:{stable}\n")));
+                assert!(actual.records[idx].contains("\ttransport-lifetime-digest\tunavailable\n"));
+            }
+            assert!(actual.records[6].contains(&format!("\tfailure\t{}\n",failure(cause))));
+            assert!(actual.records[9].contains("\ttransport-close\tunconfirmed\n"));
+            assert!(!actual.records.iter().any(|x| x == "phase\tobserver\tacquire\n"));
+        }
+    }
+
+    #[test]
+    fn semantic_observer_acquisition_failure_keeps_dedicated_identity() {
+        use journal::{Journal, JournalState, JournalReview, SemanticState, Stage, recover};
+        let t = Temp::new();
+        for (i, engine) in [Engine::PostgreSql, Engine::SqlServer].into_iter().enumerate() {
+            let mut f = fixture(); f.engine = engine;
+            let path = t.0.join(format!("observer-failure-{i}"));
+            let mut j = Journal::create(&path, &f).unwrap();
+            let mut a = semantic_observe(&mut j, engine, Role::Dedicated, 42);
+            j.phase(Role::Observer, Stage::Acquire).unwrap();
+            let b = Capture::not_acquired(engine, Role::Observer, Failure::ConnectDeadline);
+            j.snapshot(&b).unwrap();
+            semantic_close(&mut j,&mut a);
+            j.finish(PairCapture::new(a,b)).unwrap();
+            let actual = recover(&path,&f,None).unwrap();
+            assert_eq!(actual.state, JournalState::Terminal);
+            assert_eq!(actual.assess().semantic, SemanticState::Complete);
+            assert_eq!(actual.assess().review, JournalReview::BlockedCapture);
+            assert!(actual.records.iter().any(|row| row.starts_with("snapshot\tobserver\n")
+                && row.contains("\tfailure\tconnect-deadline\n")));
+            assert!(!actual.records.iter().any(|x| x == "phase\tobserver\tacquired\n"));
+        }
     }
 }

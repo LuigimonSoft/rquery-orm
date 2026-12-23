@@ -32,13 +32,14 @@ const LOCAL: usize = 14;
 const CLOSE: usize = 15;
 const TLS: usize = 16;
 const CIPHER: usize = 17;
+const TRANSPORT_LIFETIME: usize = 18;
 const OBSERVED: [usize;5] = [ROLE, VERSION, DB, ID, ISO];
 const ABSENT: [usize;10] = [ROLE, VERSION, ENC, DB, ID, ISO, RCSI, LOCAL, CLOSE, TLS];
 // CIPHER checked separately to keep all fields explicit.
 type Check = Result<(), &'static str>;
 
 #[derive(Clone, Copy)]
-struct Snapshot<'a> { values: [&'a str; 18] }
+struct Snapshot<'a> { values: [&'a str; KEYS.len()] }
 impl<'a> Snapshot<'a> {
     fn parse(lines: impl Iterator<Item = &'a str>) -> Option<Self> {
         let data: Vec<_> = lines.map(|line| line.split('\t').nth(3)).collect::<Option<_>>()?;
@@ -51,18 +52,23 @@ impl<'a> Snapshot<'a> {
         ABSENT.into_iter().all(|i| self.values[i] == if i == RCSI && engine == Engine::PostgreSql {
             "not-run"
         } else { missing }) && self.values[CIPHER] == missing
+            && self.values[TRANSPORT_LIFETIME] == if engine == Engine::PostgreSql { "not-run" } else { missing }
     }
     fn has_metadata(self, engine: Engine) -> bool {
         OBSERVED.into_iter().all(|i| !matches!(self.values[i], "unavailable" | "not-run"))
             && self.pid().is_some()
-            && (if engine == Engine::PostgreSql { self.values[RCSI] == "not-run" }
+            && (if engine == Engine::PostgreSql { self.values[RCSI] == "not-run"
+                && self.values[TRANSPORT_LIFETIME] == "not-run" }
                 else { matches!(self.values[RCSI], "true" | "false")
-                    && self.values[TLS] == "unavailable" && self.values[CIPHER] == "unavailable" })
+                    && self.values[TLS] == "unavailable" && self.values[CIPHER] == "unavailable"
+                    && (if self.values[ENC] == "unavailable" {
+                        self.values[TRANSPORT_LIFETIME] == "unavailable"
+                    } else { parse_digest(self.values[TRANSPORT_LIFETIME]).is_ok() }) })
             && [ENC,TLS,CIPHER].into_iter().all(|i| self.values[i] != "not-run")
     }
     fn open(self) -> bool { self.values[LOCAL] == "unavailable" && self.values[CLOSE] == "unavailable" }
     fn same_except(self, other: Self, except: &[usize]) -> bool {
-        (0..18).all(|i| except.contains(&i) || self.values[i] == other.values[i])
+        (0..KEYS.len()).all(|i| except.contains(&i) || self.values[i] == other.values[i])
     }
 }
 
@@ -154,14 +160,16 @@ impl<'a> Machine<'a> {
                 && s.same_except(b, &[FAIL]) && s.values[FAIL] == expected.observation_failure(engine, role, s)
                 => State::Observed(s),
             (State::Transport(b), "snapshot") if s.open() && s.has_metadata(engine)
-                && s.pid() == b.pid() && s.same_except(b, &[FAIL, ENC, ID])
+                // PID and stable login_time digest must stay identical. Only the
+                // independently acquired connect_time and encryption may extend basic metadata.
+                && s.same_except(b, &[FAIL, ENC, TRANSPORT_LIFETIME])
                 && (if s.values[ENC] == "unavailable" {
-                    s.values[ID] == b.values[ID] &&
+                    s.values[TRANSPORT_LIFETIME] == "unavailable" &&
                     if expected.base_failure(role, s).is_some() {
                         s.values[FAIL] == expected.observation_failure(engine, role, s)
                     } else { matches!(s.values[FAIL], "query-deadline" | "metadata-unavailable" | "invalid-metadata") }
                 } else {
-                    s.values[ID] != b.values[ID] &&
+                    s.values[TRANSPORT_LIFETIME] != expected.empty &&
                     s.values[FAIL] == expected.observation_failure(engine, role, s)
                 }) => State::Observed(s),
             (State::Closing(previous), "snapshot") if s.same_except(previous, &[FAIL, LOCAL, CLOSE])
@@ -179,13 +187,13 @@ impl<'a> Machine<'a> {
     fn terminal(&mut self, body: &str) -> Check {
         let a = self.sessions[0].final_snapshot().ok_or("terminal-dedicated-incomplete")?;
         let b = self.sessions[1].final_snapshot().ok_or("terminal-observer-incomplete")?;
-        let d = Snapshot::parse(body.lines().take(18)).ok_or("terminal-dedicated-parse")?;
-        let o = Snapshot::parse(body.lines().skip(18).take(18)).ok_or("terminal-observer-parse")?;
+        let d = Snapshot::parse(body.lines().take(KEYS.len())).ok_or("terminal-dedicated-parse")?;
+        let o = Snapshot::parse(body.lines().skip(KEYS.len()).take(KEYS.len())).ok_or("terminal-observer-parse")?;
         let distinct = match (a.pid(), b.pid()) {
             (Some(x), Some(y)) => if x != 0 && y != 0 && x != y { "true" } else { "false" },
             _ => "unavailable",
         };
-        if body.lines().nth(36).and_then(|l| l.split('\t').nth(3)) != Some(distinct) {
+        if body.lines().nth(2 * KEYS.len()).and_then(|l| l.split('\t').nth(3)) != Some(distinct) {
             return Err("terminal-distinct-ids-mismatch");
         }
         for (snapshot, terminal) in [(a,d), (b,o)] {

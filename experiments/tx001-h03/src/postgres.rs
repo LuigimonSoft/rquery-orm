@@ -66,7 +66,7 @@ impl Session {
             login: row.try_get(1).map_err(get)?,
             version: row.try_get(2).map_err(get)?,
             process_id: u64::try_from(pid).map_err(|_| Failure::InvalidMetadata)?,
-            lifetime: row.try_get(4).map_err(get)?,
+            lifetime: row.try_get(4).map_err(get)?, transport_lifetime: None,
             isolation: if isolation == "read committed" { Isolation::ReadCommitted } else { Isolation::Other },
             encrypted, tls_version, tls_cipher, rcsi: None,
         })

@@ -85,7 +85,10 @@ pub(crate) struct Metadata {
     pub login: String,
     pub version: String,
     pub process_id: u64,
+    // Stable session lifetime: backend_start (PG) or login_time (SQL Server).
     pub lifetime: String,
+    // Independently observed SQL Server connect_time; never folded into lifetime.
+    pub transport_lifetime: Option<String>,
     pub isolation: Isolation,
     pub encrypted: Option<bool>,
     pub tls_version: Option<String>,

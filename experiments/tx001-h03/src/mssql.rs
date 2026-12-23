@@ -54,7 +54,7 @@ async fn basic(client: &mut Client, budget: &Budget) -> Result<Metadata, Failure
     Ok(Metadata {
         database: text(&r, 0)?, login: text(&r, 1)?, version: text(&r, 2)?,
         process_id: u64::try_from(integer(&r, 3)?).map_err(|_| Failure::InvalidMetadata)?,
-        lifetime: text(&r, 4)?,
+        lifetime: text(&r, 4)?, transport_lifetime: None,
         isolation: if integer(&r, 5)? == 2 { Isolation::ReadCommitted } else { Isolation::Other },
         encrypted: None, tls_version: None, tls_cipher: None, rcsi: Some(rcsi),
     })
@@ -69,8 +69,7 @@ async fn transport(client: &mut Client, budget: &Budget, m: &mut Metadata) -> Re
         else if encrypted.eq_ignore_ascii_case("FALSE") { false }
         else { return Err(Failure::InvalidMetadata); };
     let connection_time = text(&r, 1)?;
-    m.lifetime.push('|');
-    m.lifetime.push_str(&connection_time);
+    m.transport_lifetime = Some(connection_time);
     m.encrypted = Some(value);
     Ok(())
 }
