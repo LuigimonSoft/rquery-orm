@@ -79,7 +79,7 @@ async fn observe_capture(client: &mut Client, role: Role, budget: &Budget) -> Ca
         Ok(mut m) => {
             // Do not continue on an unexpected logical database or login.
             let more = if m.database == DATABASE && m.login == role.login() {
-                transport(client, budget).await
+                transport(client, budget, &mut m).await
             } else { Ok(()) };
             result.record(m, DATABASE);
             if let Err(e) = more {
