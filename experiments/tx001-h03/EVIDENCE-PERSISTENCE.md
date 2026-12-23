@@ -216,3 +216,35 @@ cannot suppress an independently determined terminal discrepancy. All
 operational blockers and the sole Blocked disposition remain unchanged.
 No wire formats, subordinate verification mechanisms or runtime controls
 are altered.
+
+## H03-CAP-F04-A: supervised ownership (offline preparation)
+
+The driver entry points return an OwnerSupervisor, which owns the task's
+JoinHandle. The task owns the journal and the resources; a polled borrowed
+wait can be dropped without dropping or detaching the owner task. It
+requests cooperative cancellation, and the supervisor can subsequently
+join the same task. Explicit cancellation uses the same signal. No direct
+public cancelable capture_pair entry point remains.
+
+Both drivers check the signal at acquisition and observation boundaries.
+SQL Server also checks before starting its transport observation. Already
+dispatched bounded operations are allowed to return under their original
+budget; this is not an atomic cancellation of driver I/O. In particular,
+a signal racing an already dispatched operation or terminal write cannot
+retroactively prevent that operation. On observing cancellation, the
+owner retires the journal and attempts disposal of each acquired resource
+using the existing budget, without manufacturing a terminal or treating
+cancellation as a persistence error. Cancellation results retain observed
+causes and independently report local and transport dispositions. A
+cancelled result is not an accepted PairCapture. Earlier verified
+checkpoints remain diagnostic evidence; observations during cancellation
+need not have been persisted.
+
+Dropping the supervisor itself requests cancellation and aborts the owner
+task as a last resort: it is NOT confirmation of settlement. Runtime
+shutdown, panic, abrupt process loss, driver-internal acquisition
+uncertainty and blocking work that outlives a deadline are not resolved
+by this mechanism. A join error is not a successful closure report.
+The synthetic tests exercise the supervision and settlement mechanisms,
+not live driver behavior. No runtime entry point, gate, or authorization
+is enabled; CAP-F04-A remains subject to independent review.

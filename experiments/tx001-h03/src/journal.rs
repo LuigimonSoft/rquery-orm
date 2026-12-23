@@ -139,6 +139,9 @@ impl Journal {
         Ok(j)
     }
 
+    // Retire without inventing a persistence error or changing worker disposition.
+    pub(crate) fn retire(&mut self) { self.unusable = true; }
+
     pub(crate) fn budget(&self) -> Option<Budget> { self.budget }
     #[cfg(test)]
     pub(crate) fn test_budget(&mut self, budget: Budget) { self.budget = Some(budget); }
@@ -300,6 +303,15 @@ pub(crate) struct CoordinationError {
     pub observer: Outcome,
 }
 
+#[derive(Debug)]
+pub(crate) struct CancelledCapture {
+    pub primary: Option<PrimaryCause>,
+    pub persistence: Option<io::ErrorKind>,
+    pub persistence_work: BlockingDisposition,
+    pub dedicated: Outcome,
+    pub observer: Outcome,
+}
+
 pub(crate) struct Settlement {
     primary: Option<PrimaryCause>,
     persistence: Option<io::ErrorKind>,
@@ -344,6 +356,22 @@ impl Settlement {
                 self.note(journal.snapshot_timed(capture, reserve).await);
             }
         }
+    }
+
+    // On cooperative cancellation the journal is retired. Still dispose
+    // each owned resource under its original budget, without a fake terminal.
+    pub(crate) async fn close_cancelled_owned<T, F, Fut>(&mut self,
+        owner: Option<T>, capture: &mut Capture, close: F)
+    where F: FnOnce(T) -> Fut, Fut: Future<Output = TransportDisposition> {
+        if let Some(owner) = owner {
+            capture.finish(close(owner).await);
+            if self.primary.is_none() { self.primary = observed_cause(capture); }
+        }
+    }
+
+    pub(crate) fn cancelled(self, journal: &Journal, first: &Capture, second: &Capture) -> CancelledCapture {
+        CancelledCapture { primary: self.primary, persistence: self.persistence,
+            persistence_work: journal.work, dedicated: Outcome::from(first), observer: Outcome::from(second) }
     }
 
     fn complete(&self, pair: PairCapture, journal: &Journal) -> Result<PairCapture, CoordinationError> {

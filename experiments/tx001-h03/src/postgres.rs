@@ -1,7 +1,8 @@
 //! Fixed local PostgreSQL fixture. No arbitrary destinations or SQL.
 #![allow(dead_code)]
 use crate::capture::{bounded, bounded_until, Budget, Capture, Failure, Metadata, PairCapture, Role};
-use crate::persistence::journal::{CoordinationError, Journal, Settlement, Stage};
+use crate::persistence::journal::{Journal, Settlement, Stage};
+use crate::persistence::supervision::{Cancellation, CaptureRun, OwnedCapture, OwnerSupervisor};
 use crate::evidence::{Engine, Isolation, TransportDisposition, CLOSE_SECONDS};
 use std::net::{IpAddr, Ipv4Addr};
 use tokio::task::JoinHandle;
@@ -99,8 +100,17 @@ async fn observe_capture(session: &Session, role: Role, budget: &Budget) -> Capt
     result
 }
 
-pub(crate) async fn capture_pair(dedicated_password: &str, observer_password: &str,
-    journal: &mut Journal) -> Result<PairCapture, CoordinationError> {
+// The consumer owns a supervisor, not the resource-owning future.
+pub(crate) fn start_capture(dedicated_password: String, observer_password: String,
+    mut journal: Journal) -> OwnerSupervisor<OwnedCapture> {
+    OwnerSupervisor::start(move |cancel| async move {
+        let result = capture_pair(&dedicated_password, &observer_password, &mut journal, &cancel).await;
+        OwnedCapture { journal, result }
+    })
+}
+
+async fn capture_pair(dedicated_password: &str, observer_password: &str,
+    journal: &mut Journal, cancel: &Cancellation) -> CaptureRun {
     let budget = journal.budget().unwrap_or_else(Budget::new);
     let mut a = None;
     let mut b = None;
@@ -112,7 +122,9 @@ pub(crate) async fn capture_pair(dedicated_password: &str, observer_password: &s
     let work = async {
         if journal.budget().is_none() { return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "timed journal required")); }
         journal.require_new(Engine::PostgreSql)?;
+        if cancel.requested() { return Ok(()); }
         journal.phase_timed(Role::Dedicated, Stage::Acquire, 2 * CLOSE_SECONDS).await?;
+        if cancel.requested() { return Ok(()); }
         match Session::acquire(Role::Dedicated, dedicated_password, &budget).await {
             Ok(owner) => {
                 a = Some(owner);
@@ -127,15 +139,18 @@ pub(crate) async fn capture_pair(dedicated_password: &str, observer_password: &s
         }
         journal.phase_timed(Role::Dedicated, Stage::Acquired, 2 * CLOSE_SECONDS).await?;
         journal.phase_timed(Role::Dedicated, Stage::Observe, 2 * CLOSE_SECONDS).await?;
+        if cancel.requested() { return Ok(()); }
         first = observe_capture(a.as_ref().expect("owned session"), Role::Dedicated, &budget).await;
         journal.snapshot_timed(&first, 2 * CLOSE_SECONDS).await?;
         // F05: no observer acquisition after a detected mandatory failure
         // or any failed persistence checkpoint.
+        if cancel.requested() { return Ok(()); }
         if first.failure.is_some() {
             journal.snapshot_timed(&second, 2 * CLOSE_SECONDS).await?;
             return Ok(());
         }
         journal.phase_timed(Role::Observer, Stage::Acquire, 2 * CLOSE_SECONDS).await?;
+        if cancel.requested() { return Ok(()); }
         match Session::acquire(Role::Observer, observer_password, &budget).await {
             Ok(owner) => {
                 b = Some(owner);
@@ -149,6 +164,7 @@ pub(crate) async fn capture_pair(dedicated_password: &str, observer_password: &s
         }
         journal.phase_timed(Role::Observer, Stage::Acquired, 2 * CLOSE_SECONDS).await?;
         journal.phase_timed(Role::Observer, Stage::Observe, 2 * CLOSE_SECONDS).await?;
+        if cancel.requested() { return Ok(()); }
         second = observe_capture(b.as_ref().expect("owned session"), Role::Observer, &budget).await;
         journal.snapshot_timed(&second, 2 * CLOSE_SECONDS).await?;
         Ok(())
@@ -157,7 +173,22 @@ pub(crate) async fn capture_pair(dedicated_password: &str, observer_password: &s
     // Preserve the first observed cause and separate journal error. A failed
     // checkpoint must not bypass either owned resource's close attempt.
     let mut settlement = Settlement::new(&first, &second, work);
-    settlement.close_owned(journal, a, &mut first, |owner| owner.close(&budget, Role::Dedicated)).await;
-    settlement.close_owned(journal, b, &mut second, |owner| owner.close(&budget, Role::Observer)).await;
-    settlement.finish_timed(journal, first, second).await
+    if cancel.requested() {
+        journal.retire();
+        settlement.close_cancelled_owned(a, &mut first, |owner| owner.close(&budget, Role::Dedicated)).await;
+    } else {
+        settlement.close_owned(journal, a, &mut first, |owner| owner.close(&budget, Role::Dedicated)).await;
+    }
+    if cancel.requested() {
+        journal.retire();
+        settlement.close_cancelled_owned(b, &mut second, |owner| owner.close(&budget, Role::Observer)).await;
+    } else {
+        settlement.close_owned(journal, b, &mut second, |owner| owner.close(&budget, Role::Observer)).await;
+    }
+    if cancel.requested() {
+        journal.retire();
+        CaptureRun::Cancelled(settlement.cancelled(journal, &first, &second))
+    } else {
+        CaptureRun::Finished(settlement.finish_timed(journal, first, second).await)
+    }
 }

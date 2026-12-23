@@ -21,6 +21,9 @@ pub(crate) mod custody;
 #[path = "acceptance.rs"]
 pub(crate) mod acceptance;
 
+#[path = "supervision.rs"]
+pub(crate) mod supervision;
+
 const DATA: &str = "capture.v2";
 const MANIFEST: &str = "manifest.v2";
 const MAX_FILE: usize = 64 * 1024;
@@ -2466,5 +2469,149 @@ mod offline_tests {
             && d.reference==EvidenceRef {run:f.run,engine:f.engine,file:data,sequence:1}
             && d.source==FailureSource::Archive {manifest_digest:manifest,data_digest:data,declared_data_matched:false}));
         assert!(!diagnostics.iter().any(|d| d.cause==Failure::MetadataUnavailable && matches!(d.source,FailureSource::Journal {..})));
+    }
+
+    #[test]
+    fn supervised_cancel_wait_before_acquisition_retains_join_handle() {
+        use super::supervision::{OwnerSupervisor, OwnerJoinError};
+        use futures::channel::oneshot;
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        rt.block_on(async {
+            let (started, ready) = oneshot::channel();
+            let (resume, proceed) = oneshot::channel();
+            let mut owner = OwnerSupervisor::start(move |cancel| async move {
+                started.send(()).unwrap();
+                proceed.await.unwrap();
+                // Synthetic acquisition boundary, no socket or driver.
+                if cancel.requested() { 0 } else { 1 }
+            });
+            ready.await.unwrap();
+            {
+                let mut wait = Box::pin(owner.wait());
+                assert!(futures::poll!(wait.as_mut()).is_pending());
+            }
+            assert!(owner.retains_handle());
+            assert!(owner.cancellation_requested());
+            resume.send(()).unwrap();
+            assert_eq!(owner.wait().await.unwrap(), 0);
+            assert!(!owner.retains_handle());
+            assert_eq!(owner.wait().await, Err(OwnerJoinError::AlreadyJoined));
+        });
+    }
+
+    #[test]
+    fn supervised_cancel_during_observation_keeps_owner_and_original_failure() {
+        use super::supervision::OwnerSupervisor;
+        use super::journal::{Journal, Settlement, PrimaryCause, JournalState};
+        use futures::channel::oneshot;
+        let t = Temp::new(); let f = fixture(); let directory = t.0.join("journal");
+        let journal = Journal::create(&directory, &f).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        rt.block_on(async {
+            let (started, ready) = oneshot::channel();
+            let (resume, proceed) = oneshot::channel();
+            let mut supervisor = OwnerSupervisor::start(move |cancel| async move {
+                let mut journal = journal;
+                let mut first = Capture::acquired(f.engine, Role::Dedicated);
+                let second = Capture::not_acquired(f.engine, Role::Observer, Failure::PeerUnavailable);
+                let owner = Box::new(17);
+                started.send(()).unwrap();
+                proceed.await.unwrap();
+                first.failure = Some(Failure::QueryDeadline);
+                assert!(cancel.requested());
+                journal.retire();
+                let mut settlement = Settlement::new(&first, &second, Ok(()));
+                settlement.close_cancelled_owned(Some(owner), &mut first, |resource| async move {
+                    assert_eq!(*resource, 17);
+                    TransportDisposition::Unconfirmed
+                }).await;
+                assert!(journal.require_new(f.engine).is_err());
+                settlement.cancelled(&journal, &first, &second)
+            });
+            ready.await.unwrap();
+            {
+                let mut wait = Box::pin(supervisor.wait());
+                assert!(futures::poll!(wait.as_mut()).is_pending());
+            }
+            assert!(supervisor.retains_handle());
+            resume.send(()).unwrap();
+            let result = supervisor.wait().await.unwrap();
+            assert_eq!(result.primary, Some(PrimaryCause::Capture(Role::Dedicated, Failure::QueryDeadline)));
+            assert_eq!(result.persistence, None);
+            assert_eq!(result.dedicated.local, Some(LocalDisposition::Released));
+            assert_eq!(result.dedicated.transport, Some(TransportDisposition::Unconfirmed));
+            assert_eq!(result.observer.local, None);
+            assert_eq!(result.observer.transport, None);
+            let recovered = super::journal::recover(&directory, &f, None).unwrap();
+            assert_eq!(recovered.state, JournalState::Interrupted);
+            assert_eq!(recovered.records.len(), 1);
+        });
+    }
+
+    #[test]
+    fn supervised_cancel_during_first_close_still_disposes_second_owner() {
+        use super::supervision::OwnerSupervisor;
+        use super::journal::{Journal, Settlement, PrimaryCause};
+        use futures::channel::oneshot;
+        let t = Temp::new(); let f = fixture();
+        let mut journal = Journal::create(&t.0.join("journal"), &f).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        rt.block_on(async {
+            let (started, ready) = oneshot::channel();
+            let (resume, proceed) = oneshot::channel();
+            let (closed, done) = oneshot::channel();
+            let mut supervisor = OwnerSupervisor::start(move |cancel| async move {
+                let mut first = Capture::acquired(f.engine, Role::Dedicated);
+                let mut second = Capture::acquired(f.engine, Role::Observer);
+                let mut settlement = Settlement::new(&first, &second, Err(io::Error::new(io::ErrorKind::Other, "synthetic")));
+                settlement.close_owned(&mut journal, Some(Box::new(1)), &mut first, |resource| async move {
+                    started.send(()).unwrap();
+                    proceed.await.unwrap();
+                    assert_eq!(*resource, 1);
+                    TransportDisposition::ClosedObserved
+                }).await;
+                assert!(cancel.requested());
+                journal.retire();
+                settlement.close_cancelled_owned(Some(Box::new(2)), &mut second, |resource| async move {
+                    assert_eq!(*resource, 2);
+                    closed.send(()).unwrap();
+                    TransportDisposition::Unconfirmed
+                }).await;
+                settlement.cancelled(&journal, &first, &second)
+            });
+            ready.await.unwrap();
+            {
+                let mut wait = Box::pin(supervisor.wait());
+                assert!(futures::poll!(wait.as_mut()).is_pending());
+            }
+            assert!(supervisor.retains_handle());
+            resume.send(()).unwrap();
+            done.await.unwrap();
+            let result = supervisor.wait().await.unwrap();
+            assert_eq!(result.primary, Some(PrimaryCause::Persistence));
+            assert_eq!(result.persistence, Some(io::ErrorKind::Other));
+            assert_eq!(result.dedicated.local, Some(LocalDisposition::Released));
+            assert_eq!(result.dedicated.transport, Some(TransportDisposition::ClosedObserved));
+            assert_eq!(result.observer.local, Some(LocalDisposition::Released));
+            assert_eq!(result.observer.transport, Some(TransportDisposition::Unconfirmed));
+        });
+    }
+
+    #[test]
+    fn supervised_normal_join_and_panic_do_not_fabricate_dispositions() {
+        use super::supervision::{OwnerSupervisor, OwnerJoinError};
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        rt.block_on(async {
+            let mut normal = OwnerSupervisor::start(|cancel| async move { cancel.requested() });
+            assert!(!normal.wait().await.unwrap());
+            assert!(!normal.cancellation_requested());
+            assert!(!normal.retains_handle());
+            let mut cancelled = OwnerSupervisor::start(|cancel| async move { cancel.requested() });
+            cancelled.request_cancel();
+            assert!(cancelled.wait().await.unwrap());
+            let mut panicked = OwnerSupervisor::start(|_| async move { panic!("synthetic owner panic"); });
+            assert_eq!(panicked.wait().await, Err(OwnerJoinError::Panicked));
+            assert!(!panicked.retains_handle());
+        });
     }
 }
