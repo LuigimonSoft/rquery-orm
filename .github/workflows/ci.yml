@@ -82,6 +82,32 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: VAL-001-02a characterization and expected RED
+        if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/val-001-02a-ci-20261227' && github.event.created == false && github.event.deleted == false && github.event.before == '366f78c03c9d2f48fe8a637ba60caafb7e2ba507' && github.run_attempt == 1 }}
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CARGO_TERM_COLOR=never
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          cargo test --locked --test val_001_02a_characterization -- --test-threads=1 | tee "$log"
+          grep -Eq '^test result: ok\. 38 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;' "$log"
+          diff -u <(printf 'l%02d\n' {1..35}; printf 'p%02d\n' {1..3}) <(sed -n 's/^test \([lp][0-9][0-9]\) \.\.\. ok$/\1/p' "$log" | LC_ALL=C sort)
+          set +e
+          cargo test --locked --test val_001_02a_red -- --test-threads=1 2>&1 | tee "$log"
+          statuses=("${PIPESTATUS[@]}")
+          set -e
+          printf 'R01 cargo exit=%s tee exit=%s\n' "${statuses[0]}" "${statuses[1]}"
+          test "${statuses[0]}" -eq 101
+          test "${statuses[1]}" -eq 0
+          grep -Fx 'test r01 ... FAILED' "$log"
+          grep -Eq '^test result: FAILED\. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out;' "$log"
+          grep -F 'assertion `left == right` failed: R01' "$log"
+          grep -Eq '^[[:space:]]*left: Ok\(\(\)\)$' "$log"
+          grep -Eq '^[[:space:]]*right: Err\(\["label cannot be blank"\]\)$' "$log"
+          echo 'VAL-001-02a: characterization 38/38; expected R01 RED observed; NOT GREEN.'
+
   sqlite:
     name: SQLite fixture (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
