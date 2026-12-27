@@ -2,6 +2,154 @@ use proc_macro::TokenStream;
 use quote::quote;
 use syn::{parse_macro_input, Data, DeriveInput, Fields, Lit, Meta, NestedMeta};
 
+// Keep the new rule separate from the legacy column parser.
+fn blank_rule(
+    attrs: &[syn::Attribute],
+    is_string: bool,
+    is_relation: bool,
+) -> syn::Result<(bool, Option<String>)> {
+    use proc_macro2::{Delimiter, Span, TokenStream, TokenTree};
+
+    let mut flags: Vec<(Span, bool)> = Vec::new();
+    let mut messages: Vec<(Span, String)> = Vec::new();
+    let mut bad_flag = None;
+    let mut bad_message = None;
+    let mut first = None;
+    for attr in attrs.iter().filter(|a| a.path.is_ident("column")) {
+        let items = match attr.parse_meta() {
+            Ok(Meta::List(list)) => list.nested.into_iter().map(|item| (quote! { #item }, Some(item))).collect::<Vec<_>>(),
+            Ok(_) => continue,
+            Err(_) => {
+                // Recover definitely delimited new items only; legacy parsing is unchanged.
+                let mut outer = attr.tokens.clone().into_iter();
+                let group = match (outer.next(), outer.next()) {
+                    (Some(TokenTree::Group(g)), None) if g.delimiter() == Delimiter::Parenthesis => g,
+                    _ => continue,
+                };
+                let mut items = Vec::new();
+                let mut item = TokenStream::new();
+                // Keep proven segments; angles and ungrouped pipes make later commas uncertain.
+                let mut ambiguous = false;
+                for token in group.stream() {
+                    if matches!(&token, TokenTree::Punct(p) if matches!(p.as_char(), '<' | '>' | '|')) {
+                        // Only a definite exact assignment with an already invalid RHS
+                        // may survive this boundary. Never interpret the uncertain suffix.
+                        let mut prefix = item.clone().into_iter();
+                        if let (Some(TokenTree::Ident(name)), Some(TokenTree::Punct(eq)), Some(rhs)) =
+                            (prefix.next(), prefix.next(), prefix.next())
+                        {
+                            let name = name.to_string();
+                            if eq.as_char() == '=' && !(eq.spacing() == proc_macro2::Spacing::Joint && matches!(&rhs, TokenTree::Punct(p) if matches!(p.as_char(), '=' | '>')))
+                                && (name == "not_blank" || name == "error_not_blank")
+                            {
+                                let rhs: TokenStream = std::iter::once(rhs).collect();
+                                let valid = match syn::parse2::<Lit>(rhs) {
+                                    Ok(Lit::Bool(_)) => name == "not_blank",
+                                    Ok(Lit::Str(_)) => name == "error_not_blank",
+                                    _ => false,
+                                };
+                                if !valid {
+                                    items.push((item.clone(), None));
+                                }
+                            }
+                        }
+                        ambiguous = true;
+                        break;
+                    }
+                    if matches!(&token, TokenTree::Punct(p) if p.as_char() == ',') {
+                        let parsed = syn::parse2::<NestedMeta>(item.clone()).ok();
+                        items.push((std::mem::replace(&mut item, TokenStream::new()), parsed));
+                    } else {
+                        item.extend(std::iter::once(token));
+                    }
+                }
+                if !ambiguous {
+                    let parsed = syn::parse2::<NestedMeta>(item.clone()).ok();
+                    items.push((item, parsed));
+                }
+                items
+            }
+        };
+        for (tokens, parsed) in items {
+            let mut tokens = tokens.into_iter();
+            let ident = match tokens.next() {
+                Some(TokenTree::Ident(ident)) => ident,
+                _ => continue,
+            };
+            let name = ident.to_string();
+            if name != "not_blank" && name != "error_not_blank" {
+                continue;
+            }
+            // A qualified path is not an exact new item, even in a malformed list.
+            if matches!(tokens.next(), Some(TokenTree::Punct(p)) if p.as_char() == ':' && p.spacing() == proc_macro2::Spacing::Joint)
+                && matches!(tokens.next(), Some(TokenTree::Punct(p)) if p.as_char() == ':')
+            {
+                continue;
+            }
+            let span = ident.span();
+            let meta = match parsed.as_ref() {
+                Some(NestedMeta::Meta(meta)) => Some(meta),
+                _ => None,
+            };
+            if name == "not_blank" {
+                let value = match meta {
+                    Some(Meta::Path(p)) if p.is_ident("not_blank") => Some(true),
+                    Some(Meta::NameValue(nv)) if nv.path.is_ident("not_blank") => {
+                        match &nv.lit { Lit::Bool(b) => Some(b.value), _ => None }
+                    }
+                    _ => None,
+                };
+                match value {
+                    Some(value) => {
+                        first.get_or_insert(span);
+                        flags.push((span, value));
+                    }
+                    None => { bad_flag.get_or_insert(span); }
+                }
+            } else {
+                let value = match meta {
+                    Some(Meta::NameValue(nv)) if nv.path.is_ident("error_not_blank") => {
+                        match &nv.lit { Lit::Str(s) => Some(s.value()), _ => None }
+                    }
+                    _ => None,
+                };
+                match value {
+                    Some(value) => {
+                        first.get_or_insert(span);
+                        messages.push((span, value));
+                    }
+                    None => { bad_message.get_or_insert(span); }
+                }
+            }
+        }
+    }
+    let error = |span, message| Err(syn::Error::new(span, message));
+    if let Some(span) = bad_flag {
+        return error(span, "not_blank requires a bare flag or boolean literal");
+    }
+    if let Some(span) = bad_message {
+        return error(span, "error_not_blank requires a string literal");
+    }
+    if flags.len() > 1 {
+        return error(flags[1].0, "duplicate not_blank");
+    }
+    if messages.len() > 1 {
+        return error(messages[1].0, "duplicate error_not_blank");
+    }
+    if let Some(span) = first {
+        if is_relation {
+            return error(span, "not_blank and error_not_blank are not supported on relation fields");
+        }
+        if !is_string {
+            return error(span, "not_blank and error_not_blank require a recognized string field");
+        }
+        if !messages.is_empty() && !flags.first().map_or(false, |(_, value)| *value) {
+            return error(span, "error_not_blank requires not_blank=true");
+        }
+    }
+    Ok((flags.first().map_or(false, |(_, value)| *value), messages.pop().map(|(_, value)| value)))
+}
+
 #[proc_macro_derive(Entity, attributes(table, column, key, relation))]
 pub fn entity(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
@@ -53,6 +201,7 @@ pub fn entity(input: TokenStream) -> TokenStream {
     let mut update_where_stmts = Vec::new();
     let mut delete_where_stmts = Vec::new();
     let mut validate_stmts = Vec::new();
+    let mut blank_errors: Option<syn::Error> = None;
     let mut first_key_col = String::new();
     let mut has_identity = false;
     let mut key_trait_impls = Vec::new();
@@ -132,6 +281,17 @@ pub fn entity(input: TokenStream) -> TokenStream {
                     }
                 }
 
+                let (not_blank, err_not_blank) = match blank_rule(&field.attrs, is_string, is_relation) {
+                    Ok(rule) => rule,
+                    Err(error) => {
+                        if let Some(errors) = &mut blank_errors {
+                            errors.combine(error);
+                        } else {
+                            blank_errors = Some(error);
+                        }
+                        continue;
+                    }
+                };
                 if is_relation {
                     let table_num_tokens = match rel_table_number {
                         Some(v) => quote! { Some(#v) },
@@ -475,6 +635,10 @@ pub fn entity(input: TokenStream) -> TokenStream {
                         if !re.is_match(value) { #err_push }
                     }}
                 } else { quote! {} };
+                let blank_check = if not_blank {
+                    let message = err_not_blank.unwrap_or_else(|| format!("{} cannot be blank", field_literal));
+                    quote! { if value.trim().is_empty() { errors.push(#message.to_string()); } }
+                } else { quote! {} };
                 if is_option {
                     let some_branch = if is_string {
                         quote! {
@@ -488,6 +652,7 @@ pub fn entity(input: TokenStream) -> TokenStream {
                             #max_check
                             #min_check
                             #regex_check
+                            #blank_check
                         }
                     } else {
                         quote! {}
@@ -517,10 +682,15 @@ pub fn entity(input: TokenStream) -> TokenStream {
                         #max_check
                         #min_check
                         #regex_check
+                        #blank_check
                     });
                 }
             }
         }
+    }
+
+    if let Some(errors) = blank_errors {
+        return errors.to_compile_error().into();
     }
 
     let table_name_lit = syn::LitStr::new(&table_name, proc_macro2::Span::call_site());
