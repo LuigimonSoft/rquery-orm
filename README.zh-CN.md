@@ -224,6 +224,8 @@ if let Err(errors) = user.validate() {
 }
 ```
 
+在受支持的字符串字段（包括受支持的可选字符串）上使用 `#[column(not_blank)]` 或 `#[column(not_blank = true, error_not_blank = "Name cannot be blank")]` 启用规则。如果存在的值经 Rust 支持 Unicode 空白字符的 `trim().is_empty()` 检查返回 true，则拒绝该值，但不修改原值。`None` 遵循现有存在性规则。默认消息由映射后的列名加上 ` cannot be blank` 组成；自定义消息要求启用该规则。`not_blank = false` 禁用规则。现有存在性、空字符串、长度和正则检查不变；空白检查在正则检查之后执行。
+
 直接调用 `Validatable::validate()` 保留原始消息。三个后端的普通仓储 INSERT 和 UPDATE 均在仓储写入执行前拒绝无效实体。Unreleased 返回 `EntityValidationError::Rejected`，固定 Display 为 `Entity validation failed`，不将原始消息保留为错误源。这不重新定义 returning-id、事务作用域 INSERT、DELETE、映射或原生错误。
 
 SQLite 普通显式键 INSERT 区分 `SqliteInsertError::Busy` 和 `SqliteInsertError::ConstraintViolation`；这些类别并不证明其他终结操作具有等效分类。有关各自的验证与错误契约，请参阅 [SQLite 指南](docs/sqlite.md)。
