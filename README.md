@@ -222,6 +222,8 @@ if let Err(errors) = user.validate() {
 }
 ```
 
+Opt in with `#[column(not_blank)]` or `#[column(not_blank = true, error_not_blank = "Name cannot be blank")]` on recognized string fields, including supported optional strings. Present values for which Rust's Unicode-aware `trim().is_empty()` is true are rejected without mutation. `None` follows existing presence rules. The default message uses the mapped column name followed by ` cannot be blank`; a custom message requires the rule to be enabled. `not_blank = false` disables it. Existing required, empty, length and regex checks are unchanged; blank validation runs after regex.
+
 Direct `Validatable::validate()` retains original messages. Ordinary repository INSERT and UPDATE reject invalid entities before repository write execution in all three engines. Unreleased returns `EntityValidationError::Rejected` with fixed Display `Entity validation failed`, without the original messages as source. This does not redefine returning-id, scoped INSERT, DELETE, mapping or native errors.
 
 Ordinary SQLite explicit-key INSERT distinguishes `SqliteInsertError::Busy` and `SqliteInsertError::ConstraintViolation`; these categories do not establish equivalent classification for other terminals. See the [SQLite guide](docs/sqlite.md) for separate validation and error contracts.

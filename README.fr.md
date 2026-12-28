@@ -224,6 +224,8 @@ if let Err(errors) = user.validate() {
 }
 ```
 
+Activez la règle avec `#[column(not_blank)]` ou `#[column(not_blank = true, error_not_blank = "Name cannot be blank")]` sur les champs chaîne reconnus, y compris les chaînes optionnelles prises en charge. Les valeurs présentes pour lesquelles `trim().is_empty()` de Rust (espaces Unicode) est vrai sont rejetées sans modification. `None` suit les règles de présence existantes. Le message par défaut utilise le nom de colonne mappé suivi de ` cannot be blank` ; un message personnalisé exige que la règle soit activée. `not_blank = false` la désactive. Les contrôles existants de présence, de chaîne vide, de longueur et de regex restent inchangés ; le contrôle des blancs intervient après la regex.
+
 L’appel direct `Validatable::validate()` conserve les messages originaux. INSERT et UPDATE ordinaires rejettent les entités invalides avant l’écriture du dépôt sur les trois moteurs. Unreleased renvoie `EntityValidationError::Rejected` avec Display fixe `Entity validation failed`, sans les messages originaux comme source. Cela ne redéfinit pas returning-id, INSERT transactionnel, DELETE, mapping ni les erreurs natives.
 
 L’INSERT SQLite ordinaire à clé explicite distingue `SqliteInsertError::Busy` et `SqliteInsertError::ConstraintViolation` ; ces catégories ne prouvent pas une classification équivalente pour les autres terminaux. Consultez le [guide SQLite](docs/sqlite.md) pour les contrats distincts de validation et d’erreurs.
