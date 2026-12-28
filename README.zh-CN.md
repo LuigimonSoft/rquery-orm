@@ -226,6 +226,8 @@ if let Err(errors) = user.validate() {
 
 在受支持的字符串字段（包括受支持的可选字符串）上使用 `#[column(not_blank)]` 或 `#[column(not_blank = true, error_not_blank = "Name cannot be blank")]` 启用规则。如果存在的值经 Rust 支持 Unicode 空白字符的 `trim().is_empty()` 检查返回 true，则拒绝该值，但不修改原值。`None` 遵循现有存在性规则。默认消息由映射后的列名加上 ` cannot be blank` 组成；自定义消息要求启用该规则。`not_blank = false` 禁用规则。现有存在性、空字符串、长度和正则检查不变；空白检查在正则检查之后执行。
 
+可选的数值边界规则支持直接声明的 `i32`、`i64`、`Option<i32>` 和 `Option<i64>` 字段（不支持关系字段）。使用 `#[column(greater_than_or_equal = 0, less_than = 100, error_less_than = "Value must be below 100")]` 定义区间。可用规则为 `greater_than`、`greater_than_or_equal`、`less_than` 和 `less_than_or_equal`；最多使用一个下界和一个上界。边界必须是无符号、无后缀或分隔符的十进制整数字面量，或规范的带符号十进制字符串（例如 `"-10"`）；超出字段类型范围的边界或不存在可表示整数的区间会导致编译错误。每条规则仅在声明时才接受对应的带 `error_` 前缀的字符串消息。默认消息使用映射后的列名、比较关系和边界值。存在的值在比较时不会被修改；`None` 遵循现有存在性规则。默认不启用任何数值边界。
+
 直接调用 `Validatable::validate()` 保留原始消息。三个后端的普通仓储 INSERT 和 UPDATE 均在仓储写入执行前拒绝无效实体。Unreleased 返回 `EntityValidationError::Rejected`，固定 Display 为 `Entity validation failed`，不将原始消息保留为错误源。这不重新定义 returning-id、事务作用域 INSERT、DELETE、映射或原生错误。
 
 SQLite 普通显式键 INSERT 区分 `SqliteInsertError::Busy` 和 `SqliteInsertError::ConstraintViolation`；这些类别并不证明其他终结操作具有等效分类。有关各自的验证与错误契约，请参阅 [SQLite 指南](docs/sqlite.md)。

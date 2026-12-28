@@ -12,6 +12,7 @@ Development source only; no published release is implied.
 ### Added
 
 - Opt-in `not_blank` for recognized string fields, with optional `error_not_blank` custom message. Rejects present Unicode-trimmed blank values without mutation; `None` follows existing presence rules. Existing validation behavior is retained.
+- Opt-in signed integer bounds (`greater_than`, `greater_than_or_equal`, `less_than`, `less_than_or_equal`) with corresponding custom error messages for direct `i32`, `i64` and supported `Option` fields. Compile-time checks reject invalid, conflicting or unrepresentable bounds; existing presence rules and repository error contracts are unchanged.
 - Checked SQLite SELECT dialect and numbered bound parameters.
 - Async SQLite file and isolated memory connections, typed errors, foreign keys enabled initially, bounded lock contention, explicit close and shared-handle invalidation.
 - Opt-in SQLite named and prefixed entity mapping, including optional joined entities; per-type metadata. Matching local macro 1.1.0 is required; publish the macro before the ORM release.

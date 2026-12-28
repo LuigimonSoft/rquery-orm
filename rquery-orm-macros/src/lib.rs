@@ -150,6 +150,241 @@ fn blank_rule(
     Ok((flags.first().map_or(false, |(_, value)| *value), messages.pop().map(|(_, value)| value)))
 }
 
+// VAL-001-03a: independent numeric parser; legacy/blank parser stays unchanged.
+const BOUND_NAMES: [&str; 4] = [
+    "greater_than", "greater_than_or_equal", "less_than", "less_than_or_equal",
+];
+
+fn numeric_domain(ty: &syn::Type) -> Option<(i128, i128)> {
+    use syn::{GenericArgument, PathArguments, Type};
+    fn primitive(ty: &Type) -> Option<(i128, i128)> {
+        let Type::Path(p) = ty else { return None };
+        if p.qself.is_some() || p.path.leading_colon.is_some() || p.path.segments.len() != 1 {
+            return None;
+        }
+        let segment = &p.path.segments[0];
+        if !matches!(&segment.arguments, PathArguments::None) { return None; }
+        if segment.ident == "i32" { Some((i32::MIN as i128, i32::MAX as i128)) }
+        else if segment.ident == "i64" { Some((i64::MIN as i128, i64::MAX as i128)) }
+        else { None }
+    }
+    if let Some(domain) = primitive(ty) { return Some(domain); }
+    let Type::Path(p) = ty else { return None };
+    if p.qself.is_some() || p.path.leading_colon.is_some() || p.path.segments.len() != 1 {
+        return None;
+    }
+    let segment = &p.path.segments[0];
+    if segment.ident != "Option" { return None; }
+    let PathArguments::AngleBracketed(args) = &segment.arguments else { return None };
+    if args.args.len() != 1 { return None; }
+    match args.args.first()? {
+        GenericArgument::Type(inner) => primitive(inner),
+        _ => None,
+    }
+}
+
+#[derive(Clone)]
+enum NumericArgument {
+    Bound(Option<i128>), // None means syntactically valid magnitude outside i128.
+    Message(String),
+    Invalid,
+}
+
+#[derive(Clone)]
+struct NumericItem {
+    index: usize,
+    message: bool,
+    span: proc_macro2::Span,
+    order: usize,
+    argument: NumericArgument,
+}
+
+fn numeric_name(name: &str) -> Option<(usize, bool)> {
+    let (name, message) = match name.strip_prefix("error_") {
+        Some(name) => (name, true),
+        None => (name, false),
+    };
+    BOUND_NAMES.iter().position(|v| *v == name).map(|index| (index, message))
+}
+
+fn numeric_literal(token: &proc_macro2::TokenTree, message: bool) -> NumericArgument {
+    use proc_macro2::{TokenStream, TokenTree};
+    let TokenTree::Literal(raw) = token else { return NumericArgument::Invalid };
+    let literal = match syn::parse2::<Lit>(std::iter::once(token.clone()).collect::<TokenStream>()) {
+        Ok(literal) => literal,
+        Err(_) => return NumericArgument::Invalid,
+    };
+    if message {
+        return match literal {
+            Lit::Str(s) => NumericArgument::Message(s.value()),
+            _ => NumericArgument::Invalid,
+        };
+    }
+    let lexeme = match literal {
+        Lit::Int(_) => {
+            let spelling = raw.to_string();
+            if spelling.is_empty() || !spelling.bytes().all(|b| b.is_ascii_digit()) {
+                return NumericArgument::Invalid;
+            }
+            spelling
+        }
+        Lit::Str(s) => {
+            let decoded = s.value();
+            let digits = decoded.strip_prefix('-').unwrap_or(&decoded);
+            let canonical = decoded == "0" || (!digits.is_empty()
+                && digits.as_bytes()[0] != b'0' && digits.bytes().all(|b| b.is_ascii_digit()));
+            if !canonical { return NumericArgument::Invalid; }
+            decoded
+        }
+        _ => return NumericArgument::Invalid,
+    };
+    NumericArgument::Bound(lexeme.parse::<i128>().ok())
+}
+
+fn numeric_item(tokens: &[proc_macro2::TokenTree], order: usize) -> Option<NumericItem> {
+    use proc_macro2::{Spacing, TokenTree};
+    let Some(TokenTree::Ident(ident)) = tokens.first() else { return None };
+    let (index, message) = numeric_name(&ident.to_string())?;
+    if matches!(tokens.get(1), Some(TokenTree::Punct(p)) if p.as_char() == ':' && p.spacing() == Spacing::Joint)
+        && matches!(tokens.get(2), Some(TokenTree::Punct(p)) if p.as_char() == ':') {
+        return None;
+    }
+    let argument = match tokens {
+        [_, TokenTree::Punct(eq), rhs] if eq.as_char() == '=' => numeric_literal(rhs, message),
+        _ => NumericArgument::Invalid,
+    };
+    Some(NumericItem { index, message, span: ident.span(), order, argument })
+}
+
+fn numeric_rules(
+    attrs: &[syn::Attribute],
+    ty: &syn::Type,
+    is_relation: bool,
+) -> syn::Result<Vec<(usize, i128, Option<String>)>> {
+    use proc_macro2::{Delimiter, Spacing, TokenTree};
+    let mut items = Vec::new();
+    // Preserve original literal spelling. Only ungrouped, definitely delimited
+    // column items are examined. Stop at ambiguous angle/closure punctuation.
+    for attr in attrs.iter().filter(|a| a.path.is_ident("column")) {
+        let mut outer = attr.tokens.clone().into_iter();
+        let group = match (outer.next(), outer.next()) {
+            (Some(TokenTree::Group(g)), None) if g.delimiter() == Delimiter::Parenthesis => g,
+            _ => continue,
+        };
+        let mut item = Vec::new();
+        let mut ambiguous = false;
+        for token in group.stream() {
+            if matches!(&token, TokenTree::Punct(p) if matches!(p.as_char(), '<' | '>' | '|')) {
+                // At a proven exact assignment with an already invalid first
+                // RHS token, its diagnostic is attributable despite ambiguity.
+                if let [TokenTree::Ident(name), TokenTree::Punct(eq), rhs, ..] = item.as_slice() {
+                    if let Some((_, message)) = numeric_name(&name.to_string()) {
+                        let assignment = eq.as_char() == '=' &&
+                            !(eq.spacing() == Spacing::Joint &&
+                              matches!(rhs, TokenTree::Punct(p) if matches!(p.as_char(), '=' | '>')));
+                        if assignment && matches!(numeric_literal(rhs, message), NumericArgument::Invalid) {
+                            if let Some(mut entry) = numeric_item(&item, items.len()) {
+                                entry.argument = NumericArgument::Invalid;
+                                items.push(entry);
+                            }
+                        }
+                    }
+                }
+                ambiguous = true;
+                break;
+            }
+            if matches!(&token, TokenTree::Punct(p) if p.as_char() == ',') {
+                if let Some(entry) = numeric_item(&item, items.len()) { items.push(entry); }
+                item.clear();
+            } else {
+                item.push(token);
+            }
+        }
+        if !ambiguous {
+            if let Some(entry) = numeric_item(&item, items.len()) { items.push(entry); }
+        }
+    }
+    if items.is_empty() { return Ok(Vec::new()); }
+
+    let item_name = |entry: &NumericItem| {
+        if entry.message { format!("error_{}", BOUND_NAMES[entry.index]) }
+        else { BOUND_NAMES[entry.index].to_owned() }
+    };
+    // Q1/Q2 malformed exact names; source-order within category.
+    for message in [false, true] {
+        if let Some(entry) = items.iter().find(|e| e.message == message &&
+            matches!(&e.argument, NumericArgument::Invalid)) {
+            let text = if message { format!("{} requires a string literal", item_name(entry)) }
+            else { format!("{} requires an unsigned decimal integer literal or canonical signed decimal string", item_name(entry)) };
+            return Err(syn::Error::new(entry.span, text));
+        }
+    }
+    // Q3 duplicates, regardless of whether the values are identical.
+    let mut seen = [false; 8];
+    for entry in &items {
+        let key = entry.index + if entry.message { 4 } else { 0 };
+        if seen[key] { return Err(syn::Error::new(entry.span, format!("duplicate {}", item_name(entry)))); }
+        seen[key] = true;
+    }
+    // Q4/Q5 fields.
+    let first = &items[0];
+    if is_relation {
+        return Err(syn::Error::new(first.span, "numeric bounds are not supported on relation fields"));
+    }
+    let (min, max) = numeric_domain(ty).ok_or_else(|| syn::Error::new(first.span,
+        "numeric bounds require i32, i64, Option<i32> or Option<i64>"))?;
+    // Q6 orphan messages.
+    for entry in items.iter().filter(|e| e.message) {
+        if !seen[entry.index] {
+            return Err(syn::Error::new(entry.span, format!("{} requires {}", item_name(entry), BOUND_NAMES[entry.index])));
+        }
+    }
+    // Q7 representability; parse overflow is a range error, not lexical.
+    let mut values = [None; 4];
+    for entry in items.iter().filter(|e| !e.message) {
+        let value = match &entry.argument {
+            NumericArgument::Bound(Some(value)) if *value >= min && *value <= max => *value,
+            _ => return Err(syn::Error::new(entry.span, format!("{} bound is outside the field type range", item_name(entry)))),
+        };
+        values[entry.index] = Some(value);
+    }
+    // Q8 conflict at the second bound on the same side, source order.
+    let mut sides = [false; 2];
+    for entry in items.iter().filter(|e| !e.message) {
+        let side = entry.index / 2;
+        if sides[side] {
+            return Err(syn::Error::new(entry.span, if side == 0 {
+                "numeric lower bounds are mutually exclusive"
+            } else { "numeric upper bounds are mutually exclusive" }));
+        }
+        sides[side] = true;
+    }
+    // Q9 integer intersection including the field domain. Widened arithmetic
+    // avoids overflow at original-width limits.
+    let mut lo = min;
+    let mut hi = max;
+    for (index, value) in values.iter().enumerate() {
+        if let Some(value) = value {
+            match index {
+                0 => lo = lo.max(*value + 1),
+                1 => lo = lo.max(*value),
+                2 => hi = hi.min(*value - 1),
+                _ => hi = hi.min(*value),
+            }
+        }
+    }
+    if lo > hi {
+        let last = items.iter().filter(|e| !e.message).max_by_key(|e| e.order).unwrap();
+        return Err(syn::Error::new(last.span, "numeric bounds admit no representable integer"));
+    }
+    Ok(values.iter().enumerate().filter_map(|(index, value)| {
+        let value = (*value)?;
+        let message = items.iter().find(|e| e.index == index && e.message).and_then(|e|
+            match &e.argument { NumericArgument::Message(message) => Some(message.clone()), _ => None });
+        Some((index, value, message))
+    }).collect())
+}
+
 #[proc_macro_derive(Entity, attributes(table, column, key, relation))]
 pub fn entity(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
@@ -289,6 +524,14 @@ pub fn entity(input: TokenStream) -> TokenStream {
                         } else {
                             blank_errors = Some(error);
                         }
+                        continue;
+                    }
+                };
+                let numeric = match numeric_rules(&field.attrs, &ty, is_relation) {
+                    Ok(rules) => rules,
+                    Err(error) => {
+                        if let Some(errors) = &mut blank_errors { errors.combine(error); }
+                        else { blank_errors = Some(error); }
                         continue;
                     }
                 };
@@ -639,6 +882,21 @@ pub fn entity(input: TokenStream) -> TokenStream {
                     let message = err_not_blank.unwrap_or_else(|| format!("{} cannot be blank", field_literal));
                     quote! { if value.trim().is_empty() { errors.push(#message.to_string()); } }
                 } else { quote! {} };
+                let numeric_checks: Vec<_> = numeric.iter().map(|(index, bound, custom)| {
+                    // All bounds already fit the exact field type; compare in that
+                    // type, not via a possibly lossy conversion of entity data.
+                    let bound = *bound;
+                    let threshold = quote! { (#bound as #inner_ty) };
+                    let (predicate, phrase) = match index {
+                        0 => (quote! { *value > #threshold }, "greater than"),
+                        1 => (quote! { *value >= #threshold }, "greater than or equal to"),
+                        2 => (quote! { *value < #threshold }, "less than"),
+                        _ => (quote! { *value <= #threshold }, "less than or equal to"),
+                    };
+                    let message = custom.clone().unwrap_or_else(||
+                        format!("{} must be {} {}", field_literal, phrase, bound));
+                    quote! { if !(#predicate) { errors.push(#message.to_string()); } }
+                }).collect();
                 if is_option {
                     let some_branch = if is_string {
                         quote! {
@@ -655,7 +913,7 @@ pub fn entity(input: TokenStream) -> TokenStream {
                             #blank_check
                         }
                     } else {
-                        quote! {}
+                        quote! { #(#numeric_checks)* }
                     };
                     validate_stmts.push(quote! {
                         match &self.#ident {
@@ -683,6 +941,11 @@ pub fn entity(input: TokenStream) -> TokenStream {
                         #min_check
                         #regex_check
                         #blank_check
+                    });
+                } else if !numeric_checks.is_empty() {
+                    validate_stmts.push(quote! {
+                        let value = &self.#ident;
+                        #(#numeric_checks)*
                     });
                 }
             }

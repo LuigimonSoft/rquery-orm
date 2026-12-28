@@ -104,6 +104,34 @@ jobs:
           grep -Fx 'VAL-001-02a diagnostics: 26/26 PASS' "$log"
           echo 'VAL-001-02a: 38 characterization, R01, 24 positive and 26 diagnostic oracles PASS.'
 
+      - name: VAL-001-03a characterization and GREEN oracles
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CARGO_TERM_COLOR=never
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          run_and_verify() {
+            local group="$1"
+            shift
+            local -a codes
+            set +e
+            "$@" 2>&1 | tee "$log"
+            codes=("${PIPESTATUS[@]}")
+            set -e
+            if [[ "${codes[0]}" != 0 || "${codes[1]}" != 0 ]]; then
+              printf 'STOP %s: command exit=%s tee exit=%s\n' "$group" "${codes[0]}" "${codes[1]}"
+              return 1
+            fi
+            python3 tests/val_001_03a_diagnostics.py --verify-log "$log" "$group"
+          }
+          run_and_verify characterization cargo test --locked --test val_001_03a_characterization -- --test-threads=1
+          run_and_verify red cargo test --locked --test val_001_03a_red -- --test-threads=1
+          run_and_verify positive cargo test --locked --test val_001_03a_positive -- --test-threads=1
+          run_and_verify diagnostics python3 tests/val_001_03a_diagnostics.py
+          echo 'VAL-001-03a: 3 characterization, R01, 16 positive and 18 diagnostic oracles PASS.'
+
 
   sqlite:
     name: SQLite fixture (${{ matrix.os }})
