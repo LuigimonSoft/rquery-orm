@@ -105,7 +105,6 @@ jobs:
           echo 'VAL-001-02a: 38 characterization, R01, 24 positive and 26 diagnostic oracles PASS.'
 
       - name: VAL-001-03a characterization and GREEN oracles
-        if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/val-001-03a-ci-20261227' && github.event.created == false && github.event.deleted == false && github.event.before == '40217c8b51907e0043aa0ea70a10e6e9bd40e89e' && github.run_attempt == 1 }}
         timeout-minutes: 10
         shell: bash
         run: |
