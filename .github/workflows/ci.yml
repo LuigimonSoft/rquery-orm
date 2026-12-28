@@ -104,6 +104,31 @@ jobs:
           grep -Fx 'VAL-001-02a diagnostics: 26/26 PASS' "$log"
           echo 'VAL-001-02a: 38 characterization, R01, 24 positive and 26 diagnostic oracles PASS.'
 
+      - name: VAL-001-03a characterization and expected RED
+        if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/val-001-03a-ci-20261227' && github.event.created == false && github.event.deleted == false && github.event.before == '73ab0b6f8c52d5c6a0bc02534a320752466644f2' && github.run_attempt == 1 }}
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CARGO_TERM_COLOR=never
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          cargo test --locked --test val_001_03a_characterization -- --test-threads=1 2>&1 | tee "$log"
+          diff -u <(printf 'l%02d\n' {1..3}) <(sed -n 's/^test \(l[0-9][0-9]\) \.\.\. ok$/\1/p' "$log" | LC_ALL=C sort)
+          grep -Eq '^test result: ok\. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;' "$log"
+          set +e
+          cargo test --locked --test val_001_03a_red -- --test-threads=1 2>&1 | tee "$log"
+          codes=("${PIPESTATUS[@]}")
+          set -e
+          printf 'R01 cargo exit=%s tee exit=%s\n' "${codes[0]}" "${codes[1]}"
+          [[ "${codes[0]}" == 101 && "${codes[1]}" == 0 ]]
+          grep -Fx 'test r01 ... FAILED' "$log"
+          grep -F 'assertion `left == right` failed: R01' "$log"
+          grep -Eq '^[[:space:]]*left: Ok\(\)$' "$log"
+          grep -Eq '^[[:space:]]*right: Err\(\["n must be greater than 0"\]\)$' "$log"
+          grep -Eq '^test result: FAILED\. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out;' "$log"
+          echo 'VAL-001-03a: 3 characterization PASS; R01 expected RED confirmed; NOT GREEN.'
+
 
   sqlite:
     name: SQLite fixture (${{ matrix.os }})
