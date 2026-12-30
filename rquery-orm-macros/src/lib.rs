@@ -281,6 +281,137 @@ fn one_of_rule(
     Ok(Some((values, messages.pop().map(|(_, _, message)| message))))
 }
 
+// VAL-001-05b: literal string predicates, independent of all earlier parsers.
+const STRING_RULE_NAMES: [&str; 6] = [
+    "starts_with", "ends_with", "contains",
+    "error_starts_with", "error_ends_with", "error_contains",
+];
+
+type StringRuleItem = (usize, proc_macro2::Span, Option<syn::LitStr>);
+
+fn string_rule_item(item: NestedMeta) -> Option<StringRuleItem> {
+    let NestedMeta::Meta(meta) = item else { return None };
+    let path = match &meta {
+        Meta::Path(path) => path,
+        Meta::List(list) => &list.path,
+        Meta::NameValue(nv) => &nv.path,
+    };
+    let ident = path.get_ident()?;
+    let name = ident.to_string();
+    let index = STRING_RULE_NAMES.iter().position(|candidate| *candidate == name.as_str())?;
+    let span = ident.span();
+    let literal = match meta {
+        Meta::NameValue(nv) => match nv.lit {
+            Lit::Str(s) if s.suffix().is_empty() => Some(s),
+            _ => None,
+        },
+        _ => None,
+    };
+    Some((index, span, literal))
+}
+
+fn malformed_string_rule_item(tokens: proc_macro2::TokenStream) -> Option<StringRuleItem> {
+    use proc_macro2::TokenTree;
+    if let Ok(item) = syn::parse2::<NestedMeta>(tokens.clone()) {
+        // Do not enable a valid rule from an otherwise malformed attribute.
+        return string_rule_item(item).filter(|(_, _, literal)| literal.is_none());
+    }
+    let mut tokens = tokens.into_iter();
+    let Some(TokenTree::Ident(ident)) = tokens.next() else { return None };
+    let name = ident.to_string();
+    let index = STRING_RULE_NAMES.iter().position(|candidate| *candidate == name.as_str())?;
+    // Never attribute a qualified path (or uncertain colon prefix).
+    if matches!(tokens.next(), Some(TokenTree::Punct(p)) if p.as_char() == ':') {
+        return None;
+    }
+    Some((index, ident.span(), None))
+}
+
+fn string_rules(
+    attrs: &[syn::Attribute],
+    ty: &syn::Type,
+    is_relation: bool,
+) -> syn::Result<[Option<(String, Option<String>)>; 3]> {
+    use proc_macro2::{Delimiter, TokenStream, TokenTree};
+    let mut items = Vec::new();
+    for attr in attrs.iter().filter(|a| a.path.is_ident("column")) {
+        if let Ok(Meta::List(list)) = attr.parse_meta() {
+            items.extend(list.nested.into_iter().filter_map(string_rule_item));
+        } else if attr.parse_meta().is_err() {
+            // Only definitely delimited invalid items; no recovery of valid
+            // rules and no attribution beyond an ambiguous top-level boundary.
+            let mut outer = attr.tokens.clone().into_iter();
+            let group = match (outer.next(), outer.next()) {
+                (Some(TokenTree::Group(g)), None) if g.delimiter() == Delimiter::Parenthesis => g,
+                _ => continue,
+            };
+            let mut item = TokenStream::new();
+            let mut ambiguous = false;
+            for token in group.stream() {
+                if matches!(&token, TokenTree::Punct(p) if matches!(p.as_char(), '<' | '>' | '|')) {
+                    ambiguous = true;
+                    break;
+                }
+                if matches!(&token, TokenTree::Punct(p) if p.as_char() == ',') {
+                    items.extend(malformed_string_rule_item(std::mem::take(&mut item)));
+                } else {
+                    item.extend(std::iter::once(token));
+                }
+            }
+            if !ambiguous {
+                items.extend(malformed_string_rule_item(item));
+            }
+        }
+    }
+
+    // Exactly one primary diagnostic for this field, in contract priority.
+    for message in [false, true] {
+        if let Some((index, span, _)) = items.iter().find(|(i, _, lit)|
+            (*i >= 3) == message && lit.is_none())
+        {
+            return Err(syn::Error::new(*span,
+                format!("{} requires a string literal", STRING_RULE_NAMES[*index])));
+        }
+    }
+    let mut seen = [false; 6];
+    for (index, span, _) in &items {
+        if seen[*index] {
+            return Err(syn::Error::new(*span, format!("duplicate {}", STRING_RULE_NAMES[*index])));
+        }
+        seen[*index] = true;
+    }
+    for (index, _, literal) in &items {
+        if *index < 3 {
+            let literal = literal.as_ref().expect("shape checked");
+            if literal.value().len() > 256 {
+                return Err(syn::Error::new_spanned(literal,
+                    format!("{} literal exceeds 256 UTF-8 bytes", STRING_RULE_NAMES[*index])));
+            }
+        }
+    }
+    if let Some((index, span, _)) = items.first() {
+        let rule = *index % 3;
+        let pair = format!("{} and {}", STRING_RULE_NAMES[rule], STRING_RULE_NAMES[rule + 3]);
+        if is_relation {
+            return Err(syn::Error::new(*span, format!("{} are not supported on relation fields", pair)));
+        }
+        if !one_of_string_type(ty) {
+            return Err(syn::Error::new(*span, format!("{} require String or Option<String>", pair)));
+        }
+    }
+    for (index, span, _) in &items {
+        if *index >= 3 && !seen[*index - 3] {
+            return Err(syn::Error::new(*span,
+                format!("{} requires {}", STRING_RULE_NAMES[*index], STRING_RULE_NAMES[*index - 3])));
+        }
+    }
+    let mut values: [Option<String>; 6] = Default::default();
+    for (index, _, literal) in items {
+        values[index] = literal.map(|s| s.value());
+    }
+    Ok(std::array::from_fn(|i| values[i].take().map(|needle| (needle, values[i + 3].take()))))
+}
+
 // VAL-001-03a: independent numeric parser; legacy/blank parser stays unchanged.
 const BOUND_NAMES: [&str; 4] = [
     "greater_than", "greater_than_or_equal", "less_than", "less_than_or_equal",
@@ -674,6 +805,14 @@ pub fn entity(input: TokenStream) -> TokenStream {
                         continue;
                     }
                 };
+                let strings = match string_rules(&field.attrs, &ty, is_relation) {
+                    Ok(rules) => rules,
+                    Err(error) => {
+                        if let Some(errors) = &mut blank_errors { errors.combine(error); }
+                        else { blank_errors = Some(error); }
+                        continue;
+                    }
+                };
                 if is_relation {
                     let table_num_tokens = match rel_table_number {
                         Some(v) => quote! { Some(#v) },
@@ -1029,6 +1168,16 @@ pub fn entity(input: TokenStream) -> TokenStream {
                         }
                     }
                 } else { quote! {} };
+                let string_checks: Vec<_> = strings.iter().enumerate().filter_map(|(index, rule)| {
+                    let (needle, custom) = rule.as_ref()?;
+                    let (predicate, suffix) = match index {
+                        0 => (quote! { value.as_str().starts_with(#needle) }, "has invalid prefix"),
+                        1 => (quote! { value.as_str().ends_with(#needle) }, "has invalid suffix"),
+                        _ => (quote! { value.as_str().contains(#needle) }, "is missing required substring"),
+                    };
+                    let message = custom.clone().unwrap_or_else(|| format!("{} {}", field_literal, suffix));
+                    Some(quote! { if !(#predicate) { errors.push(#message.to_string()); } })
+                }).collect();
                 let numeric_checks: Vec<_> = numeric.iter().map(|(index, bound, custom)| {
                     // All bounds already fit the exact field type; compare in that
                     // type, not via a possibly lossy conversion of entity data.
@@ -1059,6 +1208,7 @@ pub fn entity(input: TokenStream) -> TokenStream {
                             #regex_check
                             #blank_check
                             #one_of_check
+                            #(#string_checks)*
                         }
                     } else {
                         quote! { #(#numeric_checks)* }
@@ -1090,6 +1240,7 @@ pub fn entity(input: TokenStream) -> TokenStream {
                         #regex_check
                         #blank_check
                         #one_of_check
+                        #(#string_checks)*
                     });
                 } else if !numeric_checks.is_empty() {
                     validate_stmts.push(quote! {

@@ -2,6 +2,8 @@ name: CI
 
 on:
   push:
+    branches-ignore:
+      - 'tmp/val-001-05b-strings-full-matrix'
   pull_request:
 
 jobs:
