@@ -6,7 +6,7 @@ on:
 
 jobs:
   test:
-    if: ${{ github.ref != 'refs/heads/tmp/val-001-05a-one-of-functional-green' && github.head_ref != 'tmp/val-001-05a-one-of-functional-green' }}
+    if: ${{ github.ref != 'refs/heads/tmp/val-001-05a-one-of-functional-green' && github.head_ref != 'tmp/val-001-05a-one-of-functional-green' && github.ref != 'refs/heads/tmp/val-001-05a-one-of-functional-remaining' && github.head_ref != 'tmp/val-001-05a-one-of-functional-remaining' }}
     runs-on: ubuntu-latest
     services:
       mssql:
@@ -135,7 +135,7 @@ jobs:
 
 
   sqlite:
-    if: ${{ github.ref != 'refs/heads/tmp/val-001-05a-one-of-functional-green' && github.head_ref != 'tmp/val-001-05a-one-of-functional-green' }}
+    if: ${{ github.ref != 'refs/heads/tmp/val-001-05a-one-of-functional-green' && github.head_ref != 'tmp/val-001-05a-one-of-functional-green' && github.ref != 'refs/heads/tmp/val-001-05a-one-of-functional-remaining' && github.head_ref != 'tmp/val-001-05a-one-of-functional-remaining' }}
     name: SQLite fixture (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
@@ -306,7 +306,7 @@ jobs:
     # Analyze only after all regression and matrix tests succeed (GREEN).
     # The SonarCloud plan supports main-branch and PR analysis, not feature-branch pushes.
     if: >-
-      ${{ github.ref != 'refs/heads/tmp/val-001-05a-one-of-functional-green' && github.head_ref != 'tmp/val-001-05a-one-of-functional-green' && success() && ((github.event_name == 'push' && github.ref == 'refs/heads/master') ||
+      ${{ github.ref != 'refs/heads/tmp/val-001-05a-one-of-functional-green' && github.head_ref != 'tmp/val-001-05a-one-of-functional-green' && github.ref != 'refs/heads/tmp/val-001-05a-one-of-functional-remaining' && github.head_ref != 'tmp/val-001-05a-one-of-functional-remaining' && success() && ((github.event_name == 'push' && github.ref == 'refs/heads/master') ||
           (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -700,5 +700,38 @@ jobs:
         with:
           name: oneof-functional-green-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/oneof-functional-green-evidence
+          if-no-files-found: error
+          retention-days: 14
+
+  oneof_functional_remaining:
+    name: VAL-001-05a functional remaining B/D/legacy
+    if: ${{ github.repository == 'LuigimonSoft/rquery-orm' && github.event_name == 'push' && github.ref == 'refs/heads/tmp/val-001-05a-one-of-functional-remaining' && github.run_attempt == 1 && github.event.created == true && github.event.before == '0000000000000000000000000000000000000000' && github.event.after == github.sha }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      ONEOF_REMAINING_RUNNER_SHA256: '6a6794da06136b2bfe7bf116d2d32b4141470e2c54eab2f5adee907216e40297'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Verify exact runner and execute ordered remaining phases
+        timeout-minutes: 75
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(wc -c < tests/val_001_05a_remaining_ci.py)" -eq 45607
+          printf '%s  %s\n' "$ONEOF_REMAINING_RUNNER_SHA256" tests/val_001_05a_remaining_ci.py | sha256sum -c -
+          python3 -I -B tests/val_001_05a_remaining_ci.py
+      - name: Retain original remaining evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: oneof-functional-remaining-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/oneof-remaining-evidence
           if-no-files-found: error
           retention-days: 14
