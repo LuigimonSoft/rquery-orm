@@ -6,6 +6,7 @@ on:
 
 jobs:
   test:
+    if: ${{ github.ref != 'refs/heads/tmp/val-001-05a-one-of-functional-green' && github.head_ref != 'tmp/val-001-05a-one-of-functional-green' }}
     runs-on: ubuntu-latest
     services:
       mssql:
@@ -134,6 +135,7 @@ jobs:
 
 
   sqlite:
+    if: ${{ github.ref != 'refs/heads/tmp/val-001-05a-one-of-functional-green' && github.head_ref != 'tmp/val-001-05a-one-of-functional-green' }}
     name: SQLite fixture (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
@@ -304,7 +306,7 @@ jobs:
     # Analyze only after all regression and matrix tests succeed (GREEN).
     # The SonarCloud plan supports main-branch and PR analysis, not feature-branch pushes.
     if: >-
-      ${{ success() && ((github.event_name == 'push' && github.ref == 'refs/heads/master') ||
+      ${{ github.ref != 'refs/heads/tmp/val-001-05a-one-of-functional-green' && github.head_ref != 'tmp/val-001-05a-one-of-functional-green' && success() && ((github.event_name == 'push' && github.ref == 'refs/heads/master') ||
           (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -417,3 +419,286 @@ jobs:
             echo '| --- | --- | --- | --- | --- |'
             jq -r '.projectStatus.conditions[] | "| \(.metricKey) | \(.status) | \(.comparator) | \(.errorThreshold // "-") | \(.actualValue // "-") |"' <<< "$gate"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  oneof_functional_green:
+    name: VAL-001-05a functional GREEN smoke only
+    if: ${{ github.repository == 'LuigimonSoft/rquery-orm' && github.event_name == 'push' && github.ref == 'refs/heads/tmp/val-001-05a-one-of-functional-green' && github.run_attempt == 1 && github.event.created == true && github.event.before == '0000000000000000000000000000000000000000' && github.event.after == github.sha }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Compile and observe exact control then R01 GREEN
+        timeout-minutes: 14
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I -B - <<'PY'
+          import hashlib, json, os, pathlib, re, stat, subprocess, sys, time
+          
+          P = pathlib.Path
+          root = P.cwd().resolve()
+          base = "0df1379e0aa3f03ba64213cdc6894e623cd4582c"
+          ref = "refs/heads/tmp/val-001-05a-one-of-functional-green"
+          fix = "tests/val_001_05a_red.rs"
+          wf = ".github/workflows/ci.yml"
+          target = P(os.environ["RUNNER_TEMP"]) / "oneof-functional-green-target"
+          e = P(os.environ["RUNNER_TEMP"]) / "oneof-functional-green-evidence"
+          e.mkdir(mode=0o700)
+          states = dict(compile="NotRun", control="NotRun", r01="NotRun")
+          status = "STOP"
+          reason = "incomplete"
+          
+          def need(ok, why):
+              if not ok:
+                  raise ValueError(why)
+          
+          def rec(name, obj):
+              with (e / name).open("x", encoding="utf-8") as f:
+                  json.dump(obj, f, indent=2, sort_keys=True)
+                  f.write("\n")
+          
+          def digest(p):
+              with p.open("rb") as f:
+                  return hashlib.file_digest(f, "sha256").hexdigest()
+          
+          def pin(p):
+              s = p.lstat()
+              need(stat.S_ISREG(s.st_mode), "not regular: " + str(p))
+              return dict(bytes=s.st_size, sha256=digest(p), mode=stat.S_IMODE(s.st_mode),
+                          dev=s.st_dev, ino=s.st_ino)
+          
+          def git(*args):
+              return subprocess.check_output(["git", *args], cwd=root, timeout=20)
+          
+          def pairs(items):
+              d = {}
+              for k, v in items:
+                  need(k not in d, "duplicate JSON key")
+                  d[k] = v
+              return d
+          
+          def strict(b):
+              return json.loads(b, object_pairs_hook=pairs,
+                                parse_constant=lambda x: (_ for _ in ()).throw(ValueError(x)))
+          
+          pins = {
+              "Cargo.lock": (59340, "61c1daedd8c4c1f170b2bbfeed52cf3a3d67479595852959b040fc89ada58b9d"),
+              "Cargo.toml": (1350, "a113b5cd5780a4eb596e0c387759df1e57a99e09fad479229faad19486317419"),
+              "rquery-orm-macros/Cargo.toml": (546, "1e5547e77ae6ec5767104819f01041a1b04e9bd6b2b860b44adb7b2096ebde1a"),
+              "rquery-orm-macros/src/lib.rs": (63640, "470cd69283e7ef0e206f464f32daf2bed166eb02e8aa23750361a9e2b2318b1a"),
+              "tests/unit_validation.rs": (1366, "5d750babd2ae5028a2a9356c9ad6b473dec8b6add74ca127a6a4f9919a09c2b9"),
+              "tests/val_001_02a_characterization.rs": (13659, "15b92e4aa1b1c63b240b7d07d6138a949df94c6f51379208077552e2f2a8d9bc"),
+              "tests/val_001_02a_diagnostics.py": (7142, "31b9687b0f495c1ebc7a4cceab5c968b50fad079287afad050182b3854105ac1"),
+              "tests/val_001_02a_positive.rs": (9282, "8dd1b0b879b47bf7e397c9b5bc8653a5ef7c225ce7e65f415032326a8e1158fc"),
+              "tests/val_001_02a_red.rs": (449, "8bdb242abb260f85dd49ff7da1f8fa722ab384babca1d9203375c821cf426c15"),
+              "tests/val_001_03a_characterization.rs": (964, "f0d7481eb16e5e69a081f88ceb22b45ced867986eb2e1e46f96fe1d5f5cb66be"),
+              "tests/val_001_03a_diagnostics.py": (8756, "167c49f7e89f54fb460239ab27da660ce55b74676e2604c1d7c0f1eb8ac9c2e7"),
+              "tests/val_001_03a_positive.rs": (5793, "6e395cab1445aaf4a607f5df3b85cdcffec112bb3c9e69352fab74a9a3cabd99"),
+              "tests/val_001_03a_red.rs": (453, "fda4b4c15959eeec2dd7c1bb59a07b6be3e9aee760cb6e898450357e49e7fbc5"),
+              "tests/val_001_05a_behavior.rs": (26483, "c1f0cf5f2e0d3bd6f6788a3add321c92809f352ab012199185deb2e4138fccde"),
+              "tests/val_001_05a_red.rs": (545, "a06e4345a2c247d6ca8f11500f56b97219c8b6adf884f10c27f952a0a09c5e71"),
+              "tests/val_001_05a_ui/d01a.rs": (192, "28981c09b1dbe48e22a6c659984208419531609fa88843c8e5b1f308663dd51a"),
+              "tests/val_001_05a_ui/d01b.rs": (198, "2ffe098de47655bf5d88d6b37b203dc32b1bb7a7897753cd6e7b5c3e56ff9075"),
+              "tests/val_001_05a_ui/d02a.rs": (195, "625617d6cba5e1a33693bb4ff9fd38c2f57e20dc00c0fc006afb6077a9fe5c47"),
+              "tests/val_001_05a_ui/d02b.rs": (198, "aa5237724ee38e8fc20f5fff1b12de3544f1435066ddf85f52eeafdcd844ff7b"),
+              "tests/val_001_05a_ui/d02c.rs": (204, "1ee3f1590dd4d8d616594399270e257878ddd44c5d0e1efcb268e58a5455e85a"),
+              "tests/val_001_05a_ui/d02d.rs": (198, "2df4af8206a405bd91c0c86bac23120556e66c9073a41a6a9eb393e78c5d32fc"),
+              "tests/val_001_05a_ui/d02e.rs": (199, "8342d372845f166ade61eb5f6757070ade0f716882acf4b8b1258d8e9aec5b25"),
+              "tests/val_001_05a_ui/d02f.rs": (200, "65b6a823d61c512b24c50f317107029ea87142d5d012f90c8fb40cf055baccf6"),
+              "tests/val_001_05a_ui/d03.rs": (194, "175e29cf14ff01fe8ad3ca3e3bc8ec694e1db6ba5c888019e91bf6d94ce6f5d8"),
+              "tests/val_001_05a_ui/d04a.rs": (647, "1d2f087d83808968fce7b1a7e569e62e0b15db4c412b091defcdde322879d511"),
+              "tests/val_001_05a_ui/d04b.rs": (647, "de1eb0342bf314913d89a0357e516850b7b84358afaa3d1110bb6a4a87fefe1d"),
+              "tests/val_001_05a_ui/d05a.rs": (965, "a87edf978de47365c0d936a075c2f8dfcb8d8b1730279254f3f463f3b186f7b1"),
+              "tests/val_001_05a_ui/d05b.rs": (975, "8441027afb8128e1c448e8ca241300614ce2b5f4f8f920e10c0055a5fab2bc48"),
+              "tests/val_001_05a_ui/d06.rs": (203, "05f49e80713b465b8c2d3231ee176e519d0495702e4aae6ddfc202d968e6cbed"),
+              "tests/val_001_05a_ui/d06b.rs": (214, "ff054eef1a876080aa06ed3f0040ea1401567dbbe7f904829f58c6230ab248e5"),
+              "tests/val_001_05a_ui/d06c.rs": (200, "eadaee71b78cc0152ef0d369a1a3c2dae6f8460e25daf0ce8fd2535bb066d5af"),
+              "tests/val_001_05a_ui/d07a.rs": (210, "0d518de30ff48820d976fd656420bc8d90bad7503fa52b4c396ff192654b91f5"),
+              "tests/val_001_05a_ui/d07b.rs": (224, "6d23b4d12ebcc59867e0f772f53cecfe9e799e70cbdece799842f0c02b7ac1f6"),
+              "tests/val_001_05a_ui/d08a.rs": (211, "ac9bb8c46a7767b1c2999af0d92934db6e905d318f7e9466308efcecfc3056ea"),
+              "tests/val_001_05a_ui/d08b.rs": (216, "b61612f1af75bd13d55af3204a02db083270d706e4c80824a40bdab31ed129b2"),
+              "tests/val_001_05a_ui/d08c.rs": (215, "48bfb90684074850928e274670f16463f3310580fb5564db1c09ad0fae16e91e"),
+              "tests/val_001_05a_ui/d08d.rs": (220, "e4d0d6fceb253a8d6940756d3a30f5441800d6397b6ebf8e750fee426b80baf4"),
+              "tests/val_001_05a_ui/d09a.rs": (237, "11fcf08f2cd6a4d29665d12a27e9d6dae22d094cfede92dd9d67a8a798d68177"),
+              "tests/val_001_05a_ui/d09b.rs": (251, "3063cb1e8e1c047474dec57eaa6602bc0c9aff6be9add75369c4cdd0a7bc2560"),
+              "tests/val_001_05a_ui/d10.rs": (204, "ce2d130ae047b5ffe163465d470c474b1f1c12e94efcfa18b67d40a9abe41ee6"),
+              "tests/val_001_05a_ui/d11a.rs": (194, "60c4d3446dfef645c37c28dfc70e7b8020766133d80ecf53d9aa15e48608b969"),
+              "tests/val_001_05a_ui/d11b.rs": (202, "a3128629ef422b9b2dff1dfb87173afab76d142c319e80cf25587cfcc94b464e"),
+              "tests/val_001_05a_ui/d11c.rs": (210, "44894a49066429b47414ff064393d01d3583017f7fadd5c3dd7adae16eb34fc0"),
+              "tests/val_001_05a_ui/d11d.rs": (217, "659f715a7a13f7ee8e5ebf148fd473cff56fd8ff03cb75d10ea443d20bfee39b"),
+              "tests/val_001_05a_ui/d11e.rs": (213, "2d96c2b8f64bc068615de3977cf6ea1c546982817587c4c8f6cf0f04245f62fd"),
+              "tests/val_001_05a_ui/d11f.rs": (212, "90687413e1c96ac123a5ffc819779ef62b63c8b8cc729ddff4adaae69ec0f732"),
+              "tests/val_001_05a_ui/d11g.rs": (218, "088f310038ab3411a1c5cc59b27b4fd323ed8d3a3de5567734b3a58646a167f4"),
+              "tests/val_001_05a_ui/d11h.rs": (218, "c0efe7d433af5ae1f4c75f0e88ad8d6a62d5076790113ad9cf9491e431a9962b"),
+              "tests/val_001_05a_ui/d11i.rs": (203, "2386c4498c97d3a95a6a74fb8d6c04c2dd9774456e6f969254387f364db2129d"),
+              "tests/val_001_05a_ui/d11j.rs": (202, "12a254d72dc90c7d46876f41f6de9fc2d8230af41368dd465d7d97e669df66c5"),
+              "tests/val_001_05a_ui/d11k.rs": (201, "605b3a649a2b3b5c16f503282a651e346d1bc327522086648d3d594a60fd8017"),
+              "tests/val_001_05a_ui/d12a.rs": (252, "fc9d37c24effbfc114c593847457c501f3c2d719e537182dd13dcfa5cf9ddf3d"),
+              "tests/val_001_05a_ui/d12b.rs": (256, "d86ffb1a3957352d41b883d329c08bd988f51017b9459a0b7cf99f41d0be974f"),
+              "tests/val_001_05a_ui/d13a.rs": (233, "08103159c3d82f82c71e2a7704391a64e590752b48089191a338f0c33a3f3386"),
+              "tests/val_001_05a_ui/d13b.rs": (243, "731f17b5af13c3e588a4ee7d8583876c839dc13b5133352d70b134e04f143bdd"),
+              "tests/val_001_05a_ui/d13c.rs": (250, "10e0991e0ca87a9309ed961ab76f38e627d172bfa3180ca818f9ddfb6bba2bf0"),
+              "tests/val_001_05a_ui/d13d.rs": (201, "76035b7ab67ce1a4d31bfcb15d96b3da7a8fe7a2338134b2b4ccf181638ad350"),
+              "tests/val_001_05a_ui/d14.rs": (239, "095cec7f2f7bf9c30a17e25eb6cfb2c699cd81391cfdf2efab309a5265b47e60"),
+          }
+          expected_changes = "M\t.github/workflows/ci.yml\nM\trquery-orm-macros/src/lib.rs\nA\ttests/val_001_05a_behavior.rs\nA\ttests/val_001_05a_red.rs\nA\ttests/val_001_05a_ui/d01a.rs\nA\ttests/val_001_05a_ui/d01b.rs\nA\ttests/val_001_05a_ui/d02a.rs\nA\ttests/val_001_05a_ui/d02b.rs\nA\ttests/val_001_05a_ui/d02c.rs\nA\ttests/val_001_05a_ui/d02d.rs\nA\ttests/val_001_05a_ui/d02e.rs\nA\ttests/val_001_05a_ui/d02f.rs\nA\ttests/val_001_05a_ui/d03.rs\nA\ttests/val_001_05a_ui/d04a.rs\nA\ttests/val_001_05a_ui/d04b.rs\nA\ttests/val_001_05a_ui/d05a.rs\nA\ttests/val_001_05a_ui/d05b.rs\nA\ttests/val_001_05a_ui/d06.rs\nA\ttests/val_001_05a_ui/d06b.rs\nA\ttests/val_001_05a_ui/d06c.rs\nA\ttests/val_001_05a_ui/d07a.rs\nA\ttests/val_001_05a_ui/d07b.rs\nA\ttests/val_001_05a_ui/d08a.rs\nA\ttests/val_001_05a_ui/d08b.rs\nA\ttests/val_001_05a_ui/d08c.rs\nA\ttests/val_001_05a_ui/d08d.rs\nA\ttests/val_001_05a_ui/d09a.rs\nA\ttests/val_001_05a_ui/d09b.rs\nA\ttests/val_001_05a_ui/d10.rs\nA\ttests/val_001_05a_ui/d11a.rs\nA\ttests/val_001_05a_ui/d11b.rs\nA\ttests/val_001_05a_ui/d11c.rs\nA\ttests/val_001_05a_ui/d11d.rs\nA\ttests/val_001_05a_ui/d11e.rs\nA\ttests/val_001_05a_ui/d11f.rs\nA\ttests/val_001_05a_ui/d11g.rs\nA\ttests/val_001_05a_ui/d11h.rs\nA\ttests/val_001_05a_ui/d11i.rs\nA\ttests/val_001_05a_ui/d11j.rs\nA\ttests/val_001_05a_ui/d11k.rs\nA\ttests/val_001_05a_ui/d12a.rs\nA\ttests/val_001_05a_ui/d12b.rs\nA\ttests/val_001_05a_ui/d13a.rs\nA\ttests/val_001_05a_ui/d13b.rs\nA\ttests/val_001_05a_ui/d13c.rs\nA\ttests/val_001_05a_ui/d13d.rs\nA\ttests/val_001_05a_ui/d14.rs\n".encode('ascii')
+          
+          def source(label):
+              head = git("rev-parse", "HEAD").decode().strip()
+              parents = git("rev-list", "--parents", "-n", "1", head).decode().split()
+              changes = git("diff", "--name-status", "--no-renames", base, head)
+              clean = git("status", "--porcelain=v1", "-z", "--untracked-files=all")
+              observed = {p: pin(root / p) for p in (*pins, wf)}
+              rec(label + "-source.json", dict(head=head, parents=parents, diff=changes.decode(),
+                                               status_hex=clean.hex(), pins=observed))
+              need(head == os.environ["GITHUB_SHA"] and parents == [head, base], "HEAD/parent")
+              need(changes == expected_changes and clean == b"", "scope/status")
+              need(all((observed[p]["bytes"], observed[p]["sha256"]) == v
+                       for p, v in pins.items()), "frozen source pin")
+          
+          def invoke(label, argv, timeout):
+              states[label] = "STOP_OR_INCOMPLETE"
+              rec(label + "-argv.json", dict(argv=argv, cwd=str(root)))
+              started = time.monotonic()
+              rc = None
+              cause = None
+              try:
+                  with (e / (label + ".stdout")).open("xb") as out, (e / (label + ".stderr")).open("xb") as err:
+                      rc = subprocess.run(argv, cwd=root, env=env, stdin=subprocess.DEVNULL,
+                                          stdout=out, stderr=err, timeout=timeout).returncode
+              except BaseException as ex:
+                  cause = type(ex).__name__ + ": " + str(ex)
+                  raise
+              finally:
+                  rec(label + "-exit.json", dict(raw_exit=rc, cause=cause, seconds=time.monotonic()-started))
+              return rc, (e / (label + ".stdout")).read_bytes(), (e / (label + ".stderr")).read_bytes()
+          
+          def compiler(rc, out):
+              need(rc == 0 and out.endswith(b"\n") and b"\r" not in out, "compile exit/stream")
+              records = [strict(line) for line in out.splitlines()]
+              need(all(isinstance(x, dict) and x.get("reason") in
+                       ("compiler-artifact", "compiler-message", "build-script-executed", "build-finished")
+                       for x in records), "Cargo event")
+              terminals = [x for x in records if x["reason"] == "build-finished"]
+              need(len(terminals) == 1 and terminals[0] is records[-1]
+                   and set(terminals[0]) == {"reason", "success"} and terminals[0].get("success") is True, "Cargo terminal")
+              def no_error(m):
+                  need(type(m) is dict and m.get("level") in ("warning", "note", "help", "failure-note")
+                       and type(m.get("children")) is list, "compiler error/message")
+                  for c in m["children"]:
+                      no_error(c)
+              matches = []
+              for x in records:
+                  if x["reason"] == "compiler-message":
+                      no_error(x.get("message"))
+                  if x["reason"] == "compiler-artifact":
+                      t = x.get("target")
+                      need(type(t) is dict, "artifact target")
+                      if t.get("name") == "val_001_05a_red" or t.get("src_path") == str(root / fix):
+                          package_id = x.get("package_id")
+                          root_uri = "path+" + root.as_uri()
+                          allowed_ids = (root_uri + "#rquery-orm@0.1.0", root_uri + "#0.1.0")
+                          cargo_version = (e / "cargo-version.stdout").read_bytes()
+                          rec("package-id-" + str(len(matches)) + ".json", dict(
+                              observed=package_id, allowed=list(allowed_ids), root=str(root),
+                              root_uri=root_uri, pinned_name="rquery-orm", pinned_version="0.1.0",
+                              cargo_version_stdout_hex=cargo_version.hex(),
+                              cargo_version_sha256=hashlib.sha256(cargo_version).hexdigest()))
+                          need(t.get("name") == "val_001_05a_red" and t.get("src_path") == str(root / fix)
+                               and t.get("kind") == ["test"] and t.get("crate_types") == ["bin"]
+                               and t.get("test") is True and x.get("manifest_path") == str(root / "Cargo.toml")
+                               and root.name == "rquery-orm" and type(package_id) is str
+                               and package_id in allowed_ids
+                               and type(x.get("profile")) is dict and x["profile"].get("test") is True
+                               and x.get("fresh") is False and type(x.get("executable")) is str
+                               and type(x.get("filenames")) is list and all(type(f) is str for f in x["filenames"])
+                               and x["filenames"].count(x["executable"]) == 1, "artifact attribution")
+                          matches.append(x)
+              need(len(matches) == 1, "unique test target")
+              a = matches[0]
+              exe = P(a["executable"])
+              need(exe.is_absolute() and exe.resolve() == exe and target in exe.parents
+                   and bool(exe.stat().st_mode & stat.S_IXUSR), "executable path")
+              identity = pin(exe)
+              rec("executable.json", dict(path=str(exe), pin=identity, artifact=a))
+              return exe, identity
+          
+          def libtest(label, rc, out, err):
+              need(err == b"" and out.isascii(), "libtest stderr/encoding")
+              text = out.decode("ascii")
+              timing = r"[0-9]+\.[0-9]{2}s"
+              need(label in ("control", "r01"), "GREEN smoke label")
+              name = "r01_control" if label == "control" else "r01"
+              pattern = (r"\nrunning 1 test\ntest " + name + r" \.\.\. ok\n\n"
+                         r"test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in "
+                         + timing + r"\n\n")
+              need(rc == 0 and re.fullmatch(pattern, text), "GREEN " + label + " oracle")
+          
+          try:
+              ev = strict(P(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
+              rec("event.json", {k: ev[k] for k in ("created", "deleted", "forced", "before", "after", "ref")})
+              need(os.environ["GITHUB_REPOSITORY"] == "LuigimonSoft/rquery-orm"
+                   and os.environ["GITHUB_EVENT_NAME"] == "push" and os.environ["GITHUB_REF"] == ref
+                   and os.environ["GITHUB_RUN_ATTEMPT"] == "1" and ev["created"] is True
+                   and ev["deleted"] is False and ev["forced"] is False
+                   and ev["before"] == "0"*40 and ev["after"] == os.environ["GITHUB_SHA"]
+                   and ev["ref"] == ref, "first activation identity")
+              rec("run.json", {k: os.environ.get(k) for k in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT",
+                  "GITHUB_JOB", "GITHUB_SHA", "ImageOS", "ImageVersion", "RUNNER_OS", "RUNNER_ARCH")})
+              need(os.environ["RUNNER_OS"] == "Linux" and os.environ["RUNNER_ARCH"] == "X64", "runner")
+              source("initial")
+              target.mkdir(mode=0o700)
+              need(not list(target.iterdir()), "fresh target")
+              env = dict(os.environ, CARGO_TARGET_DIR=str(target), CARGO_TERM_COLOR="never",
+                         RUST_BACKTRACE="0", RUST_LIB_BACKTRACE="0")
+              need(not any(env.get(k) for k in ("RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER",
+                  "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_TARGET")), "unexpected override")
+              rec("toolchain.json", {k: env.get(k) for k in ("PATH", "RUSTUP_TOOLCHAIN", "CARGO_HOME",
+                  "RUSTC", "CARGO_TARGET_DIR", "CARGO_TERM_COLOR", "RUST_BACKTRACE", "RUST_LIB_BACKTRACE")})
+              for tool in ("cargo", "rustc"):
+                  p = subprocess.run([tool, "-Vv"], cwd=root, env=env, capture_output=True, timeout=20)
+                  (e / (tool + "-version.stdout")).write_bytes(p.stdout)
+                  (e / (tool + "-version.stderr")).write_bytes(p.stderr)
+                  need(p.returncode == 0 and p.stdout and not p.stderr, "toolchain identity")
+                  print(tool, p.stdout.decode("utf-8"), flush=True)
+              source("compile-before")
+              rc, out, err = invoke("compile", ["cargo", "test", "--locked", "--test",
+                                 "val_001_05a_red", "--no-run", "--message-format=json"], 600)
+              source("compile-after")
+              exe, identity = compiler(rc, out)
+              states["compile"] = "MATCH"
+              for label, name in (("control", "r01_control"), ("r01", "r01")):
+                  source(label + "-before")
+                  need(pin(exe) == identity, "binary before")
+                  rc, out, err = invoke(label, [str(exe), name, "--exact", "--test-threads=1",
+                                              "--color", "never"], 30)
+                  source(label + "-after")
+                  need(pin(exe) == identity, "binary after")
+                  libtest(label, rc, out, err)
+                  states[label] = "MATCH"
+                  print(label, "raw_exit", rc, out.decode("ascii"), flush=True)
+              status = "GREEN_SMOKE_OBSERVED"
+              reason = "exact unchanged control and R01 both passed"
+          except BaseException as ex:
+              reason = type(ex).__name__ + ": " + str(ex)
+          finally:
+              rec("result.json", dict(status=status, reason=reason, states=states,
+                                      credit=False, terminal="COMPLETE" if status == "GREEN_SMOKE_OBSERVED" else "STOP"))
+              print(status, reason, states, flush=True)
+          sys.exit(0 if status == "GREEN_SMOKE_OBSERVED" else 1)
+          PY
+      - name: Retain original evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: oneof-functional-green-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/oneof-functional-green-evidence
+          if-no-files-found: error
+          retention-days: 14

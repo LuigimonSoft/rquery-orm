@@ -150,6 +150,137 @@ fn blank_rule(
     Ok((flags.first().map_or(false, |(_, value)| *value), messages.pop().map(|(_, value)| value)))
 }
 
+// VAL-001-05a: exact, opt-in membership; do not recover malformed legacy attributes.
+fn one_of_string_type(ty: &syn::Type) -> bool {
+    use syn::{GenericArgument, PathArguments, Type};
+    fn direct_string(ty: &Type) -> bool {
+        matches!(ty, Type::Path(p) if p.qself.is_none() && p.path.is_ident("String"))
+    }
+    if direct_string(ty) { return true; }
+    let Type::Path(p) = ty else { return false };
+    if p.qself.is_some() || p.path.leading_colon.is_some() || p.path.segments.len() != 1 {
+        return false;
+    }
+    let segment = &p.path.segments[0];
+    if segment.ident != "Option" { return false; }
+    let PathArguments::AngleBracketed(args) = &segment.arguments else { return false };
+    args.colon2_token.is_none() && args.args.len() == 1
+        && matches!(args.args.first(), Some(GenericArgument::Type(inner)) if direct_string(inner))
+}
+
+fn one_of_rule(
+    attrs: &[syn::Attribute],
+    ty: &syn::Type,
+    is_relation: bool,
+) -> syn::Result<Option<(Vec<String>, Option<String>)>> {
+    use proc_macro2::Span;
+    let mut lists: Vec<(usize, Span, Vec<syn::LitStr>)> = Vec::new();
+    let mut messages: Vec<(usize, Span, String)> = Vec::new();
+    let mut bad_list: Option<syn::Error> = None;
+    let mut bad_message: Option<syn::Error> = None;
+    let mut first = None;
+    let mut ordinal = 0usize;
+    for attr in attrs.iter().filter(|a| a.path.is_ident("column")) {
+        let Ok(Meta::List(list)) = attr.parse_meta() else { continue };
+        for item in list.nested {
+            let NestedMeta::Meta(meta) = item else { continue };
+            let path = match &meta {
+                Meta::Path(path) => path,
+                Meta::List(list) => &list.path,
+                Meta::NameValue(nv) => &nv.path,
+            };
+            if !path.is_ident("one_of") && !path.is_ident("error_one_of") { continue; }
+            let span = path.segments[0].ident.span();
+            first.get_or_insert(span);
+            ordinal += 1;
+            if path.is_ident("one_of") {
+                match meta {
+                    Meta::List(list) => {
+                        let mut members = Vec::new();
+                        for member in list.nested {
+                            match member {
+                                NestedMeta::Lit(Lit::Str(s)) if s.suffix().is_empty() => members.push(s),
+                                other => {
+                                    if bad_list.is_none() {
+                                        bad_list = Some(syn::Error::new_spanned(other,
+                                            "one_of requires a list of string literals"));
+                                    }
+                                }
+                            }
+                        }
+                        lists.push((ordinal, span, members));
+                    }
+                    _ => {
+                        if bad_list.is_none() {
+                            bad_list = Some(syn::Error::new(span,
+                                "one_of requires a list of string literals"));
+                        }
+                    }
+                }
+            } else {
+                match meta {
+                    Meta::NameValue(nv) => match nv.lit {
+                        Lit::Str(s) if s.suffix().is_empty() => messages.push((ordinal, span, s.value())),
+                        _ => {
+                            if bad_message.is_none() {
+                                bad_message = Some(syn::Error::new(span,
+                                    "error_one_of requires a string literal"));
+                            }
+                        }
+                    },
+                    _ => {
+                        if bad_message.is_none() {
+                            bad_message = Some(syn::Error::new(span,
+                                "error_one_of requires a string literal"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Some(error) = bad_list { return Err(error); }
+    if let Some(error) = bad_message { return Err(error); }
+    if let Some((_, span, message)) = [
+        lists.get(1).map(|(i, s, _)| (*i, *s, "duplicate one_of")),
+        messages.get(1).map(|(i, s, _)| (*i, *s, "duplicate error_one_of")),
+    ].into_iter().flatten().min_by_key(|(i, _, _)| *i) {
+        return Err(syn::Error::new(span, message));
+    }
+    let list = lists.pop();
+    let mut values = Vec::new();
+    if let Some((_, span, members)) = list.as_ref() {
+        if members.is_empty() {
+            return Err(syn::Error::new(*span, "one_of requires at least one member"));
+        }
+        if members.len() > 64 {
+            return Err(syn::Error::new_spanned(&members[64], "one_of supports at most 64 members"));
+        }
+        for member in members {
+            let value = member.value();
+            if value.len() > 256 {
+                return Err(syn::Error::new_spanned(member, "one_of member exceeds 256 UTF-8 bytes"));
+            }
+            values.push(value);
+        }
+        for (index, value) in values.iter().enumerate() {
+            if values[..index].contains(value) {
+                return Err(syn::Error::new_spanned(&members[index], "duplicate one_of member"));
+            }
+        }
+    }
+    let Some(span) = first else { return Ok(None) };
+    if is_relation {
+        return Err(syn::Error::new(span, "one_of and error_one_of are not supported on relation fields"));
+    }
+    if !one_of_string_type(ty) {
+        return Err(syn::Error::new(span, "one_of and error_one_of require String or Option<String>"));
+    }
+    if list.is_none() {
+        return Err(syn::Error::new(span, "error_one_of requires one_of"));
+    }
+    Ok(Some((values, messages.pop().map(|(_, _, message)| message))))
+}
+
 // VAL-001-03a: independent numeric parser; legacy/blank parser stays unchanged.
 const BOUND_NAMES: [&str; 4] = [
     "greater_than", "greater_than_or_equal", "less_than", "less_than_or_equal",
@@ -535,6 +666,14 @@ pub fn entity(input: TokenStream) -> TokenStream {
                         continue;
                     }
                 };
+                let membership = match one_of_rule(&field.attrs, &ty, is_relation) {
+                    Ok(rule) => rule,
+                    Err(error) => {
+                        if let Some(errors) = &mut blank_errors { errors.combine(error); }
+                        else { blank_errors = Some(error); }
+                        continue;
+                    }
+                };
                 if is_relation {
                     let table_num_tokens = match rel_table_number {
                         Some(v) => quote! { Some(#v) },
@@ -882,6 +1021,14 @@ pub fn entity(input: TokenStream) -> TokenStream {
                     let message = err_not_blank.unwrap_or_else(|| format!("{} cannot be blank", field_literal));
                     quote! { if value.trim().is_empty() { errors.push(#message.to_string()); } }
                 } else { quote! {} };
+                let one_of_check = if let Some((values, custom)) = membership {
+                    let message = custom.unwrap_or_else(|| format!("{} is not an allowed value", field_literal));
+                    quote! {
+                        if ![#(#values),*].contains(&value.as_str()) {
+                            errors.push(#message.to_string());
+                        }
+                    }
+                } else { quote! {} };
                 let numeric_checks: Vec<_> = numeric.iter().map(|(index, bound, custom)| {
                     // All bounds already fit the exact field type; compare in that
                     // type, not via a possibly lossy conversion of entity data.
@@ -911,6 +1058,7 @@ pub fn entity(input: TokenStream) -> TokenStream {
                             #min_check
                             #regex_check
                             #blank_check
+                            #one_of_check
                         }
                     } else {
                         quote! { #(#numeric_checks)* }
@@ -941,6 +1089,7 @@ pub fn entity(input: TokenStream) -> TokenStream {
                         #min_check
                         #regex_check
                         #blank_check
+                        #one_of_check
                     });
                 } else if !numeric_checks.is_empty() {
                     validate_stmts.push(quote! {
