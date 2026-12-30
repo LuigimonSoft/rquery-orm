@@ -228,6 +228,8 @@ if let Err(errors) = user.validate() {
 
 可选的数值边界规则支持直接声明的 `i32`、`i64`、`Option<i32>` 和 `Option<i64>` 字段（不支持关系字段）。使用 `#[column(greater_than_or_equal = 0, less_than = 100, error_less_than = "Value must be below 100")]` 定义区间。可用规则为 `greater_than`、`greater_than_or_equal`、`less_than` 和 `less_than_or_equal`；最多使用一个下界和一个上界。边界必须是无符号、无后缀或分隔符的十进制整数字面量，或规范的带符号十进制字符串（例如 `"-10"`）；超出字段类型范围的边界或不存在可表示整数的区间会导致编译错误。每条规则仅在声明时才接受对应的带 `error_` 前缀的字符串消息。默认消息使用映射后的列名、比较关系和边界值。存在的值在比较时不会被修改；`None` 遵循现有存在性规则。默认不启用任何数值边界。
 
+可选的字面量成员检查只支持直接声明的 `String` 或 `Option<String>` 字段（不支持关系字段、别名或限定类型）。例如，在状态字段上声明 `#[column(one_of("Pending", "Paid"), error_one_of = "Invalid status")]`。直接且未限定的 `one_of` 列表必须包含 1 至 64 个无后缀的普通或原始字符串字面量（允许尾随逗号）；每个解码值为 0 至 256 个 UTF-8 字节，不允许重复的解码值。存在的值按精确字符串相等比较，不去除空白、不折叠大小写、不进行 Unicode 规范化，也不修改原值。空字符串和空白字符若列在列表中则是有效成员，但不跳过之前的存在性、空字符串、长度、正则和空白检查。成员检查在 `not_blank` 之后最后执行；`None` 遵循现有存在性规则，不进行比较。默认情况下，不在列表中的值会产生映射后的列名加上 ` is not an allowed value` 的消息。`error_one_of` 是仅可与 `one_of` 一起使用的无后缀可选字符串字面量（允许空字符串）；这两个属性项各自最多声明一次。默认不启用任何成员检查规则。
+
 直接调用 `Validatable::validate()` 保留原始消息。三个后端的普通仓储 INSERT 和 UPDATE 均在仓储写入执行前拒绝无效实体。Unreleased 返回 `EntityValidationError::Rejected`，固定 Display 为 `Entity validation failed`，不将原始消息保留为错误源。这不重新定义 returning-id、事务作用域 INSERT、DELETE、映射或原生错误。
 
 SQLite 普通显式键 INSERT 区分 `SqliteInsertError::Busy` 和 `SqliteInsertError::ConstraintViolation`；这些类别并不证明其他终结操作具有等效分类。有关各自的验证与错误契约，请参阅 [SQLite 指南](docs/sqlite.md)。

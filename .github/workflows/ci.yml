@@ -133,6 +133,36 @@ jobs:
           echo 'VAL-001-03a: 3 characterization, R01, 16 positive and 18 diagnostic oracles PASS.'
 
 
+      - name: VAL-001-05a one_of GREEN and diagnostic oracles
+        id: oneof_regression
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CARGO_TERM_COLOR=never
+          evidence="$RUNNER_TEMP/oneof-regression"
+          mkdir "$evidence"
+          cargo test --locked --test val_001_05a_red -- --test-threads=1 --color never 2>&1 | tee "$evidence/r01-control.log"
+          diff -u <(printf '%s\n' 'test r01 ... ok' 'test r01_control ... ok') <(sed -n '/^test .* \.\.\. /p' "$evidence/r01-control.log" | LC_ALL=C sort)
+          test "$(grep -Ec '^test result: ok\. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in [0-9]+\.[0-9]{2}s$' "$evidence/r01-control.log")" -eq 1
+          cargo test --locked --test val_001_05a_behavior -- --test-threads=1 --color never 2>&1 | tee "$evidence/behavior.log"
+          diff -u <(printf '%s\n' 'test b01 ... ok' 'test b02 ... ok' 'test b03 ... ok' 'test b04 ... ok' 'test b05 ... ok' 'test b06 ... ok' 'test b07 ... ok' 'test b08a ... ok' 'test b08b ... ok' 'test b09a ... ok' 'test b09b ... ok' 'test b10a ... ok' 'test b10b ... ok' 'test b11 ... ok' 'test b12 ... ok' 'test b13a ... ok' 'test b13b ... ok' 'test b14a ... ok' 'test b14b ... ok' 'test b14c ... ok' 'test b15a ... ok' 'test b15b ... ok' 'test b16a ... ok' 'test b16b ... ok' 'test b17a ... ok' 'test b17b ... ok' 'test b18 ... ok' 'test b19a ... ok' 'test b19b ... ok' 'test b19c ... ok' 'test b20a ... ok' 'test b20b ... ok' 'test b21 ... ok' 'test b22a ... ok' 'test b22b ... ok' 'test b23 ... ok' 'test b24 ... ok' 'test b25a ... ok' 'test b25b ... ok' 'test b25c ... ok' 'test b25d ... ok' 'test b25e ... ok' 'test b25f ... ok' 'test b26 ... ok' 'test b27 ... ok' 'test b28 ... ok' | LC_ALL=C sort) <(sed -n '/^test .* \.\.\. /p' "$evidence/behavior.log" | LC_ALL=C sort)
+          test "$(grep -Ec '^test result: ok\. 46 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in [0-9]+\.[0-9]{2}s$' "$evidence/behavior.log")" -eq 1
+          python3 tests/val_001_05a_diagnostics.py --evidence-dir "$evidence/diagnostics" 2>&1 | tee "$evidence/diagnostics.log"
+          diff -u <(printf '%s\n' 'D01A PASS (1 errors)' 'D01B PASS (1 errors)' 'D02A PASS (1 errors)' 'D02B PASS (1 errors)' 'D02C PASS (1 errors)' 'D02D PASS (1 errors)' 'D02E PASS (1 errors)' 'D02F PASS (1 errors)' 'D03 PASS (1 errors)' 'D04A PASS (1 errors)' 'D04B PASS (1 errors)' 'D05A PASS (1 errors)' 'D05B PASS (1 errors)' 'D06 PASS (1 errors)' 'D06B PASS (1 errors)' 'D06C PASS (1 errors)' 'D07A PASS (1 errors)' 'D07B PASS (1 errors)' 'D08A PASS (1 errors)' 'D08B PASS (1 errors)' 'D08C PASS (1 errors)' 'D08D PASS (1 errors)' 'D09A PASS (1 errors)' 'D09B PASS (1 errors)' 'D10 PASS (1 errors)' 'D11A PASS (1 errors)' 'D11B PASS (1 errors)' 'D11C PASS (1 errors)' 'D11D PASS (1 errors)' 'D11E PASS (1 errors)' 'D11F PASS (1 errors)' 'D11G PASS (1 errors)' 'D11H PASS (1 errors)' 'D11I PASS (1 errors)' 'D11J PASS (1 errors)' 'D11K PASS (1 errors)' 'D12A PASS (1 errors)' 'D12B PASS (1 errors)' 'D13A PASS (1 errors)' 'D13B PASS (1 errors)' 'D13C PASS (1 errors)' 'D13D PASS (1 errors)' 'D14 PASS (2 errors)') <(sed -n '/^D[0-9][0-9][A-Z]* PASS /p' "$evidence/diagnostics.log")
+          test "$(grep -Fxc 'VAL-001-05a diagnostics: 43/43 PASS, 44 errors' "$evidence/diagnostics.log")" -eq 1
+          echo 'VAL-001-05a: R01/control 2, behavior 46 and diagnostic 43 (44 errors) PASS.'
+
+      - name: Upload one_of regression evidence
+        if: ${{ always() && (steps.oneof_regression.outcome == 'success' || steps.oneof_regression.outcome == 'failure') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: val-001-05a-regression
+          path: ${{ runner.temp }}/oneof-regression
+          if-no-files-found: error
+          retention-days: 7
+
+
   sqlite:
     name: SQLite fixture (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
