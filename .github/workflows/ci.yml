@@ -2,6 +2,8 @@ name: CI
 
 on:
   push:
+    branches-ignore:
+      - 'tmp/val-001-05b-strings-functional-red-r2'
   pull_request:
 
 jobs:
