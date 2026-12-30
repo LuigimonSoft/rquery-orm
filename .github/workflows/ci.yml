@@ -6,6 +6,7 @@ on:
 
 jobs:
   test:
+    if: ${{ github.ref != 'refs/heads/tmp/val-001-05a-one-of-functional-red-selector' && github.head_ref != 'tmp/val-001-05a-one-of-functional-red-selector' }}
     runs-on: ubuntu-latest
     services:
       mssql:
@@ -134,6 +135,7 @@ jobs:
 
 
   sqlite:
+    if: ${{ github.ref != 'refs/heads/tmp/val-001-05a-one-of-functional-red-selector' && github.head_ref != 'tmp/val-001-05a-one-of-functional-red-selector' }}
     name: SQLite fixture (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
@@ -304,7 +306,7 @@ jobs:
     # Analyze only after all regression and matrix tests succeed (GREEN).
     # The SonarCloud plan supports main-branch and PR analysis, not feature-branch pushes.
     if: >-
-      ${{ success() && ((github.event_name == 'push' && github.ref == 'refs/heads/master') ||
+      ${{ github.ref != 'refs/heads/tmp/val-001-05a-one-of-functional-red-selector' && github.head_ref != 'tmp/val-001-05a-one-of-functional-red-selector' && success() && ((github.event_name == 'push' && github.ref == 'refs/heads/master') ||
           (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -417,3 +419,241 @@ jobs:
             echo '| --- | --- | --- | --- | --- |'
             jq -r '.projectStatus.conditions[] | "| \(.metricKey) | \(.status) | \(.comparator) | \(.errorThreshold // "-") | \(.actualValue // "-") |"' <<< "$gate"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  oneof_functional_red:
+    name: VAL-001-05a functional RED only
+    if: ${{ github.repository == 'LuigimonSoft/rquery-orm' && github.event_name == 'push' && github.ref == 'refs/heads/tmp/val-001-05a-one-of-functional-red-selector' && github.run_attempt == 1 && github.event.created == true && github.event.before == '0000000000000000000000000000000000000000' && github.event.after == github.sha }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Compile and observe exact control then causal RED
+        timeout-minutes: 14
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I -B - <<'PY'
+          import hashlib, json, os, pathlib, re, stat, subprocess, sys, time
+          
+          P = pathlib.Path
+          root = P.cwd().resolve()
+          base = "0df1379e0aa3f03ba64213cdc6894e623cd4582c"
+          ref = "refs/heads/tmp/val-001-05a-one-of-functional-red-selector"
+          fix = "tests/val_001_05a_red.rs"
+          wf = ".github/workflows/ci.yml"
+          target = P(os.environ["RUNNER_TEMP"]) / "oneof-functional-target"
+          e = P(os.environ["RUNNER_TEMP"]) / "oneof-functional-evidence"
+          e.mkdir(mode=0o700)
+          states = dict(compile="NotRun", control="NotRun", red="NotRun")
+          status = "STOP"
+          reason = "incomplete"
+          
+          def need(ok, why):
+              if not ok:
+                  raise ValueError(why)
+          
+          def rec(name, obj):
+              with (e / name).open("x", encoding="utf-8") as f:
+                  json.dump(obj, f, indent=2, sort_keys=True)
+                  f.write("\n")
+          
+          def digest(p):
+              with p.open("rb") as f:
+                  return hashlib.file_digest(f, "sha256").hexdigest()
+          
+          def pin(p):
+              s = p.lstat()
+              need(stat.S_ISREG(s.st_mode), "not regular: " + str(p))
+              return dict(bytes=s.st_size, sha256=digest(p), mode=stat.S_IMODE(s.st_mode),
+                          dev=s.st_dev, ino=s.st_ino)
+          
+          def git(*args):
+              return subprocess.check_output(["git", *args], cwd=root, timeout=20)
+          
+          def pairs(items):
+              d = {}
+              for k, v in items:
+                  need(k not in d, "duplicate JSON key")
+                  d[k] = v
+              return d
+          
+          def strict(b):
+              return json.loads(b, object_pairs_hook=pairs,
+                                parse_constant=lambda x: (_ for _ in ()).throw(ValueError(x)))
+          
+          pins = {
+              "Cargo.toml": (1350, "a113b5cd5780a4eb596e0c387759df1e57a99e09fad479229faad19486317419"),
+              "Cargo.lock": (59340, "61c1daedd8c4c1f170b2bbfeed52cf3a3d67479595852959b040fc89ada58b9d"),
+              "rquery-orm-macros/Cargo.toml": (546, "1e5547e77ae6ec5767104819f01041a1b04e9bd6b2b860b44adb7b2096ebde1a"),
+              "rquery-orm-macros/src/lib.rs": (56953, "45f49953a58ec04aa04314355af397cac2ede0170c11f8448f1d2e734271d071"),
+              fix: (545, "a06e4345a2c247d6ca8f11500f56b97219c8b6adf884f10c27f952a0a09c5e71"),
+          }
+          
+          def source(label):
+              head = git("rev-parse", "HEAD").decode().strip()
+              parents = git("rev-list", "--parents", "-n", "1", head).decode().split()
+              changes = git("diff", "--name-status", "--no-renames", base, head)
+              clean = git("status", "--porcelain=v1", "-z", "--untracked-files=all")
+              observed = {p: pin(root / p) for p in (*pins, wf)}
+              rec(label + "-source.json", dict(head=head, parents=parents, diff=changes.decode(),
+                                               status_hex=clean.hex(), pins=observed))
+              need(head == os.environ["GITHUB_SHA"] and parents == [head, base], "HEAD/parent")
+              need(changes == b"M\t.github/workflows/ci.yml\nA\ttests/val_001_05a_red.rs\n"
+                   and clean == b"", "scope/status")
+              need(all((observed[p]["bytes"], observed[p]["sha256"]) == v
+                       for p, v in pins.items()), "frozen source pin")
+          
+          def invoke(label, argv, timeout):
+              states[label] = "STOP_OR_INCOMPLETE"
+              rec(label + "-argv.json", dict(argv=argv, cwd=str(root)))
+              started = time.monotonic()
+              rc = None
+              cause = None
+              try:
+                  with (e / (label + ".stdout")).open("xb") as out, (e / (label + ".stderr")).open("xb") as err:
+                      rc = subprocess.run(argv, cwd=root, env=env, stdin=subprocess.DEVNULL,
+                                          stdout=out, stderr=err, timeout=timeout).returncode
+              except BaseException as ex:
+                  cause = type(ex).__name__ + ": " + str(ex)
+                  raise
+              finally:
+                  rec(label + "-exit.json", dict(raw_exit=rc, cause=cause, seconds=time.monotonic()-started))
+              return rc, (e / (label + ".stdout")).read_bytes(), (e / (label + ".stderr")).read_bytes()
+          
+          def compiler(rc, out):
+              need(rc == 0 and out.endswith(b"\n") and b"\r" not in out, "compile exit/stream")
+              records = [strict(line) for line in out.splitlines()]
+              need(all(isinstance(x, dict) and x.get("reason") in
+                       ("compiler-artifact", "compiler-message", "build-script-executed", "build-finished")
+                       for x in records), "Cargo event")
+              terminals = [x for x in records if x["reason"] == "build-finished"]
+              need(len(terminals) == 1 and terminals[0] is records[-1]
+                   and set(terminals[0]) == {"reason", "success"} and terminals[0].get("success") is True, "Cargo terminal")
+              def no_error(m):
+                  need(type(m) is dict and m.get("level") in ("warning", "note", "help", "failure-note")
+                       and type(m.get("children")) is list, "compiler error/message")
+                  for c in m["children"]:
+                      no_error(c)
+              matches = []
+              for x in records:
+                  if x["reason"] == "compiler-message":
+                      no_error(x.get("message"))
+                  if x["reason"] == "compiler-artifact":
+                      t = x.get("target")
+                      need(type(t) is dict, "artifact target")
+                      if t.get("name") == "val_001_05a_red" or t.get("src_path") == str(root / fix):
+                          package_id = x.get("package_id")
+                          root_uri = "path+" + root.as_uri()
+                          allowed_ids = (root_uri + "#rquery-orm@0.1.0", root_uri + "#0.1.0")
+                          cargo_version = (e / "cargo-version.stdout").read_bytes()
+                          rec("package-id-" + str(len(matches)) + ".json", dict(
+                              observed=package_id, allowed=list(allowed_ids), root=str(root),
+                              root_uri=root_uri, pinned_name="rquery-orm", pinned_version="0.1.0",
+                              cargo_version_stdout_hex=cargo_version.hex(),
+                              cargo_version_sha256=hashlib.sha256(cargo_version).hexdigest()))
+                          need(t.get("name") == "val_001_05a_red" and t.get("src_path") == str(root / fix)
+                               and t.get("kind") == ["test"] and t.get("crate_types") == ["bin"]
+                               and t.get("test") is True and x.get("manifest_path") == str(root / "Cargo.toml")
+                               and root.name == "rquery-orm" and type(package_id) is str
+                               and package_id in allowed_ids
+                               and type(x.get("profile")) is dict and x["profile"].get("test") is True
+                               and x.get("fresh") is False and type(x.get("executable")) is str
+                               and type(x.get("filenames")) is list and all(type(f) is str for f in x["filenames"])
+                               and x["filenames"].count(x["executable"]) == 1, "artifact attribution")
+                          matches.append(x)
+              need(len(matches) == 1, "unique test target")
+              a = matches[0]
+              exe = P(a["executable"])
+              need(exe.is_absolute() and exe.resolve() == exe and target in exe.parents
+                   and bool(exe.stat().st_mode & stat.S_IXUSR), "executable path")
+              identity = pin(exe)
+              rec("executable.json", dict(path=str(exe), pin=identity, artifact=a))
+              return exe, identity
+          
+          def libtest(label, rc, out, err):
+              need(err == b"" and out.isascii(), "libtest stderr/encoding")
+              text = out.decode("ascii")
+              timing = r"[0-9]+\.[0-9]{2}s"
+              if label == "control":
+                  pattern = (r"\nrunning 1 test\ntest r01_control \.\.\. ok\n\n"
+                             r"test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in "
+                             + timing + r"\n\n")
+                  need(rc == 0 and re.fullmatch(pattern, text), "control oracle")
+              else:
+                  path = r"(?:" + re.escape(str(root / fix)) + "|" + re.escape(fix) + r"):15:5"
+                  pattern = (r"\nrunning 1 test\ntest r01 \.\.\. FAILED\n\nfailures:\n\n---- r01 stdout ----\n\n"
+                             r"thread 'r01'(?: \([0-9]+\))? panicked at " + path + r":\n"
+                             r"assertion \x60left == right\x60 failed: R01\n  left: Ok\(\(\)\)\n right: Err\(\[\"status is not an allowed value\"\]\)\n"
+                             r"(?:note: run with \x60RUST_BACKTRACE=1\x60 environment variable to display a backtrace\n)?"
+                             r"\n\nfailures:\n    r01\n\ntest result: FAILED\. 0 passed; 1 failed; 0 ignored; 0 measured; 1 filtered out; finished in "
+                             + timing + r"\n\n")
+                  need(rc == 101 and re.fullmatch(pattern, text), "causal RED oracle")
+          
+          try:
+              ev = strict(P(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
+              rec("event.json", {k: ev[k] for k in ("created", "deleted", "forced", "before", "after", "ref")})
+              need(os.environ["GITHUB_REPOSITORY"] == "LuigimonSoft/rquery-orm"
+                   and os.environ["GITHUB_EVENT_NAME"] == "push" and os.environ["GITHUB_REF"] == ref
+                   and os.environ["GITHUB_RUN_ATTEMPT"] == "1" and ev["created"] is True
+                   and ev["deleted"] is False and ev["forced"] is False
+                   and ev["before"] == "0"*40 and ev["after"] == os.environ["GITHUB_SHA"]
+                   and ev["ref"] == ref, "first activation identity")
+              rec("run.json", {k: os.environ.get(k) for k in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT",
+                  "GITHUB_JOB", "GITHUB_SHA", "ImageOS", "ImageVersion", "RUNNER_OS", "RUNNER_ARCH")})
+              need(os.environ["RUNNER_OS"] == "Linux" and os.environ["RUNNER_ARCH"] == "X64", "runner")
+              source("initial")
+              target.mkdir(mode=0o700)
+              need(not list(target.iterdir()), "fresh target")
+              env = dict(os.environ, CARGO_TARGET_DIR=str(target), CARGO_TERM_COLOR="never",
+                         RUST_BACKTRACE="0", RUST_LIB_BACKTRACE="0")
+              need(not any(env.get(k) for k in ("RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER",
+                  "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_TARGET")), "unexpected override")
+              rec("toolchain.json", {k: env.get(k) for k in ("PATH", "RUSTUP_TOOLCHAIN", "CARGO_HOME",
+                  "RUSTC", "CARGO_TARGET_DIR", "CARGO_TERM_COLOR", "RUST_BACKTRACE", "RUST_LIB_BACKTRACE")})
+              for tool in ("cargo", "rustc"):
+                  p = subprocess.run([tool, "-Vv"], cwd=root, env=env, capture_output=True, timeout=20)
+                  (e / (tool + "-version.stdout")).write_bytes(p.stdout)
+                  (e / (tool + "-version.stderr")).write_bytes(p.stderr)
+                  need(p.returncode == 0 and p.stdout and not p.stderr, "toolchain identity")
+                  print(tool, p.stdout.decode("utf-8"), flush=True)
+              source("compile-before")
+              rc, out, err = invoke("compile", ["cargo", "test", "--locked", "--test",
+                                 "val_001_05a_red", "--no-run", "--message-format=json"], 600)
+              source("compile-after")
+              exe, identity = compiler(rc, out)
+              states["compile"] = "MATCH"
+              for label, name in (("control", "r01_control"), ("red", "r01")):
+                  source(label + "-before")
+                  need(pin(exe) == identity, "binary before")
+                  rc, out, err = invoke(label, [str(exe), name, "--exact", "--test-threads=1",
+                                              "--color", "never"], 30)
+                  source(label + "-after")
+                  need(pin(exe) == identity, "binary after")
+                  libtest(label, rc, out, err)
+                  states[label] = "MATCH"
+                  print(label, "raw_exit", rc, out.decode("ascii"), flush=True)
+              status = "CAUSAL_RED_OBSERVED"
+              reason = "exact control and causal assertion"
+          except BaseException as ex:
+              reason = type(ex).__name__ + ": " + str(ex)
+          finally:
+              rec("result.json", dict(status=status, reason=reason, states=states,
+                                      credit=False, terminal="STOP"))
+              print(status, reason, states, "STOP", flush=True)
+          sys.exit(1)
+          PY
+      - name: Retain original evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: oneof-functional-red-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/oneof-functional-evidence
+          if-no-files-found: error
+          retention-days: 14
