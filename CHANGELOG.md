@@ -7,7 +7,7 @@ Development source only; no published release is implied.
 ### Breaking changes
 
 - Ordinary `GenericRepository::insert_async` and `update_async` return redacted `EntityValidationError::Rejected` on all three backends. Downcast instead of matching validator messages. Direct `Validatable::validate()` and native errors are unchanged. Other terminals retain their own contracts.
-- `DbKind` and `DatabaseRef` include `Sqlite`; exhaustive matches must handle it or use a wildcard. Under pre-1.0 SemVer the next release containing this change should be at least 0.2.0 (current manifest 0.1.0). No version bump or publication is performed here.
+- `DbKind` and `DatabaseRef` include `Sqlite`; exhaustive matches must handle it or use a wildcard. The published ORM 1.0.0 is the compatibility baseline (development manifest 0.1.0). A 2.0.0 ORM release is proposed for owner review because this breaks exhaustive matches. No release version, version bump or publication is approved here.
 
 ### Added
 
