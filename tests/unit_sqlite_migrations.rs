@@ -463,3 +463,25 @@ async fn empty_sequence_is_noop_and_invalid_sequence_precedes_sql_execution() {
         assert_eq!(native.query_row("SELECT count(*) FROM main.sqlite_schema", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
     }).await.unwrap();
 }
+
+#[tokio::test]
+async fn ordinary_batch_prepare_failure_recovers_and_retries_on_same_handle() {
+    use rquery_orm::SqliteMigrationError;
+    use std::time::Duration;
+    let fixture = Fixture::new();
+    let DatabaseRef::Sqlite(db) = connect_sqlite(&fixture.0).await.unwrap() else { panic!() };
+    const BAD: &str = "CREATE TABLE extra(id INTEGER PRIMARY KEY); INSERT INTO extra VALUES(2); INSERT INTO records VALUES(3); INSERT INTO missing_recovery_fixture VALUES(4);";
+    tokio::time::timeout(Duration::from_secs(10), async {
+        db.migrate(&[(1, FIRST)]).await.unwrap();
+        let error = db.migrate(&[(1, FIRST), (2, BAD)]).await.unwrap_err();
+        assert!(matches!(error.downcast_ref::<SqliteMigrationError>(),
+            Some(SqliteMigrationError::Apply { version: 2, code: Some(rusqlite::ErrorCode::Unknown) })));
+        assert_ledger_state(&fixture, 1, false).await;
+        db.execute_batch("PRAGMA foreign_keys; BEGIN IMMEDIATE; SELECT id FROM main.records; COMMIT;").await.unwrap();
+        assert_ledger_state(&fixture, 1, false).await;
+        db.migrate(&[(1, FIRST), (2, SECOND)]).await.unwrap();
+        assert_ledger_state(&fixture, 2, true).await;
+        db.close().await.unwrap();
+        assert_ledger_state(&fixture, 2, true).await;
+    }).await.unwrap();
+}
