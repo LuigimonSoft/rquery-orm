@@ -1,0 +1,1548 @@
+{
+  "schema": "matrix-1",
+  "base": "c13759fa063c5e4ca2892cdc09bca7981c85d450",
+  "behavior": {
+    "path": "tests/val_001_05b_behavior.rs",
+    "recipe": "extract #8235624622 rust fence including existing final blank LF; replace bs9/be9/bc9 and BS9/BE9/BC9 with zero-padded forms only",
+    "selectors": [
+      "bs01",
+      "bs02",
+      "bs03",
+      "bs04",
+      "bs05",
+      "bs06",
+      "bs07",
+      "bs08",
+      "bs09",
+      "bs10",
+      "bs11",
+      "bs12",
+      "bs13",
+      "bs14",
+      "bs15",
+      "bs16",
+      "bs17",
+      "bs18",
+      "be01",
+      "be02",
+      "be03",
+      "be04",
+      "be05",
+      "be06",
+      "be07",
+      "be08",
+      "be09",
+      "be10",
+      "be11",
+      "be12",
+      "be13",
+      "be14",
+      "be15",
+      "be16",
+      "be17",
+      "be18",
+      "bc01",
+      "bc02",
+      "bc03",
+      "bc04",
+      "bc05",
+      "bc06",
+      "bc07",
+      "bc08",
+      "bc09",
+      "bc10",
+      "bc11",
+      "bc12",
+      "bc13",
+      "bc14",
+      "bc15",
+      "bc16",
+      "bc17",
+      "bc18",
+      "b19",
+      "b20",
+      "b21",
+      "b22",
+      "b23",
+      "b24",
+      "b25",
+      "b26"
+    ],
+    "pin": [
+      37547,
+      "6e430fe7459b391b791a9d032869225fa286b0a84bd18dbe9b366c2dba88b2fd",
+      "5bbecc11538d08faf60efde052cf1cbeb7b120ce"
+    ]
+  },
+  "ordinary": [
+    {
+      "id": "DS01",
+      "path": "tests/val_001_05b_ui/ds01.rs",
+      "message": "starts_with requires a string literal",
+      "span": {
+        "byte_start": 148,
+        "byte_end": 159,
+        "line_start": 7,
+        "line_end": 7,
+        "column_start": 14,
+        "column_end": 25,
+        "text": "    #[column(starts_with)]"
+      }
+    },
+    {
+      "id": "DS02",
+      "path": "tests/val_001_05b_ui/ds02.rs",
+      "message": "starts_with requires a string literal",
+      "span": {
+        "byte_start": 148,
+        "byte_end": 159,
+        "line_start": 7,
+        "line_end": 7,
+        "column_start": 14,
+        "column_end": 25,
+        "text": "    #[column(starts_with(\"x\"))]"
+      }
+    },
+    {
+      "id": "DS03",
+      "path": "tests/val_001_05b_ui/ds03.rs",
+      "message": "starts_with requires a string literal",
+      "span": {
+        "byte_start": 148,
+        "byte_end": 159,
+        "line_start": 7,
+        "line_end": 7,
+        "column_start": 14,
+        "column_end": 25,
+        "text": "    #[column(starts_with = 1)]"
+      }
+    },
+    {
+      "id": "DS04",
+      "path": "tests/val_001_05b_ui/ds04.rs",
+      "message": "starts_with requires a string literal",
+      "span": {
+        "byte_start": 148,
+        "byte_end": 159,
+        "line_start": 7,
+        "line_end": 7,
+        "column_start": 14,
+        "column_end": 25,
+        "text": "    #[column(starts_with = b\"x\")]"
+      }
+    },
+    {
+      "id": "DS07",
+      "path": "tests/val_001_05b_ui/ds07.rs",
+      "message": "error_starts_with requires a string literal",
+      "span": {
+        "byte_start": 167,
+        "byte_end": 184,
+        "line_start": 7,
+        "line_end": 7,
+        "column_start": 33,
+        "column_end": 50,
+        "text": "    #[column(starts_with = \"x\", error_starts_with)]"
+      }
+    },
+    {
+      "id": "DS08",
+      "path": "tests/val_001_05b_ui/ds08.rs",
+      "message": "error_starts_with requires a string literal",
+      "span": {
+        "byte_start": 167,
+        "byte_end": 184,
+        "line_start": 7,
+        "line_end": 7,
+        "column_start": 33,
+        "column_end": 50,
+        "text": "    #[column(starts_with = \"x\", error_starts_with = 1)]"
+      }
+    },
+    {
+      "id": "DS09",
+      "path": "tests/val_001_05b_ui/ds09.rs",
+      "message": "duplicate starts_with",
+      "span": {
+        "byte_start": 167,
+        "byte_end": 178,
+        "line_start": 7,
+        "line_end": 7,
+        "column_start": 33,
+        "column_end": 44,
+        "text": "    #[column(starts_with = \"x\", starts_with = \"x\")]"
+      }
+    },
+    {
+      "id": "DS10",
+      "path": "tests/val_001_05b_ui/ds10.rs",
+      "message": "duplicate error_starts_with",
+      "span": {
+        "byte_start": 206,
+        "byte_end": 223,
+        "line_start": 8,
+        "line_end": 8,
+        "column_start": 14,
+        "column_end": 31,
+        "text": "    #[column(error_starts_with = \"b\")]"
+      }
+    },
+    {
+      "id": "DS11",
+      "path": "tests/val_001_05b_ui/ds11.rs",
+      "message": "error_starts_with requires starts_with",
+      "span": {
+        "byte_start": 148,
+        "byte_end": 165,
+        "line_start": 7,
+        "line_end": 7,
+        "column_start": 14,
+        "column_end": 31,
+        "text": "    #[column(error_starts_with = \"x\")]"
+      }
+    },
+    {
+      "id": "DS12",
+      "path": "tests/val_001_05b_ui/ds12.rs",
+      "message": "starts_with and error_starts_with require String or Option<String>",
+      "span": {
+        "byte_start": 148,
+        "byte_end": 159,
+        "line_start": 7,
+        "line_end": 7,
+        "column_start": 14,
+        "column_end": 25,
+        "text": "    #[column(starts_with = \"x\")]"
+      }
+    },
+    {
+      "id": "DS13",
+      "path": "tests/val_001_05b_ui/ds13.rs",
+      "message": "starts_with and error_starts_with require String or Option<String>",
+      "span": {
+        "byte_start": 148,
+        "byte_end": 159,
+        "line_start": 7,
+        "line_end": 7,
+        "column_start": 14,
+        "column_end": 25,
+        "text": "    #[column(starts_with = \"x\")]"
+      }
+    },
+    {
+      "id": "DS14",
+      "path": "tests/val_001_05b_ui/ds14.rs",
+      "message": "starts_with and error_starts_with require String or Option<String>",
+      "span": {
+        "byte_start": 148,
+        "byte_end": 159,
+        "line_start": 7,
+        "line_end": 7,
+        "column_start": 14,
+        "column_end": 25,
+        "text": "    #[column(starts_with = \"x\")]"
+      }
+    },
+    {
+      "id": "DS15",
+      "path": "tests/val_001_05b_ui/ds15.rs",
+      "message": "starts_with and error_starts_with are not supported on relation fields",
+      "span": {
+        "byte_start": 148,
+        "byte_end": 159,
+        "line_start": 7,
+        "line_end": 7,
+        "column_start": 14,
+        "column_end": 25,
+        "text": "    #[column(starts_with = \"x\")]"
+      }
+    },
+    {
+      "id": "DS16",
+      "path": "tests/val_001_05b_ui/ds16.rs",
+      "message": "starts_with literal exceeds 256 UTF-8 bytes",
+      "span": {
+        "byte_start": 162,
+        "byte_end": 933,
+        "line_start": 7,
+        "line_end": 7,
+        "column_start": 28,
+        "column_end": 799,
+        "text": "    #[column(starts_with = \"\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}x\")]"
+      }
+    },
+    {
+      "id": "DE01",
+      "path": "tests/val_001_05b_ui/de01.rs",
+      "message": "ends_with requires a string literal",
+      "span": {
+        "byte_start": 148,
+        "byte_end": 157,
+        "line_start": 7,
+        "line_end": 7,
+        "column_start": 14,
+        "column_end": 23,
+        "text": "    #[column(ends_with)]"
+      }
+    },
+    {
+      "id": "DE02",
+      "path": "tests/val_001_05b_ui/de02.rs",
+      "message": "ends_with requires a string literal",
+      "span": {
+        "byte_start": 148,
+        "byte_end": 157,
+        "line_start": 7,
+        "line_end": 7,
+        "column_start": 14,
+        "column_end": 23,
+        "text": "    #[column(ends_with(\"x\"))]"
+      }
+    },
+    {
+      "id": "DE03",
+      "path": "tests/val_001_05b_ui/de03.rs",
+      "message": "ends_with requires a string literal",
+      "span": {
+        "byte_start": 148,
+        "byte_end": 157,
+        "line_start": 7,
+        "line_end": 7,
+        "column_start": 14,
+        "column_end": 23,
+        "text": "    #[column(ends_with = 1)]"
+      }
+    },
+    {
+      "id": "DE04",
+      "path": "tests/val_001_05b_ui/de04.rs",
+      "message": "ends_with requires a string literal",
+      "span": {
+        "byte_start": 148,
+        "byte_end": 157,
+        "line_start": 7,
+        "line_end": 7,
+        "column_start": 14,
+        "column_end": 23,
+        "text": "    #[column(ends_with = b\"x\")]"
+      }
+    },
+    {
+      "id": "DE07",
+      "path": "tests/val_001_05b_ui/de07.rs",
+      "message": "error_ends_with requires a string literal",
+      "span": {
+        "byte_start": 165,
+        "byte_end": 180,
+        "line_start": 7,
+        "line_end": 7,
+        "column_start": 31,
+        "column_end": 46,
+        "text": "    #[column(ends_with = \"x\", error_ends_with)]"
+      }
+    },
+    {
+      "id": "DE08",
+      "path": "tests/val_001_05b_ui/de08.rs",
+      "message": "error_ends_with requires a string literal",
+      "span": {
+        "byte_start": 165,
+        "byte_end": 180,
+        "line_start": 7,
+        "line_end": 7,
+        "column_start": 31,
+        "column_end": 46,
+        "text": "    #[column(ends_with = \"x\", error_ends_with = 1)]"
+      }
+    },
+    {
+      "id": "DE09",
+      "path": "tests/val_001_05b_ui/de09.rs",
+      "message": "duplicate ends_with",
+      "span": {
+        "byte_start": 165,
+        "byte_end": 174,
+        "line_start": 7,
+        "line_end": 7,
+        "column_start": 31,
+        "column_end": 40,
+        "text": "    #[column(ends_with = \"x\", ends_with = \"x\")]"
+      }
+    },
+    {
+      "id": "DE10",
+      "path": "tests/val_001_05b_ui/de10.rs",
+      "message": "duplicate error_ends_with",
+      "span": {
+        "byte_start": 202,
+        "byte_end": 217,
+        "line_start": 8,
+        "line_end": 8,
+        "column_start": 14,
+        "column_end": 29,
+        "text": "    #[column(error_ends_with = \"b\")]"
+      }
+    },
+    {
+      "id": "DE11",
+      "path": "tests/val_001_05b_ui/de11.rs",
+      "message": "error_ends_with requires ends_with",
+      "span": {
+        "byte_start": 148,
+        "byte_end": 163,
+        "line_start": 7,
+        "line_end": 7,
+        "column_start": 14,
+        "column_end": 29,
+        "text": "    #[column(error_ends_with = \"x\")]"
+      }
+    },
+    {
+      "id": "DE12",
+      "path": "tests/val_001_05b_ui/de12.rs",
+      "message": "ends_with and error_ends_with require String or Option<String>",
+      "span": {
+        "byte_start": 148,
+        "byte_end": 157,
+        "line_start": 7,
+        "line_end": 7,
+        "column_start": 14,
+        "column_end": 23,
+        "text": "    #[column(ends_with = \"x\")]"
+      }
+    },
+    {
+      "id": "DE13",
+      "path": "tests/val_001_05b_ui/de13.rs",
+      "message": "ends_with and error_ends_with require String or Option<String>",
+      "span": {
+        "byte_start": 148,
+        "byte_end": 157,
+        "line_start": 7,
+        "line_end": 7,
+        "column_start": 14,
+        "column_end": 23,
+        "text": "    #[column(ends_with = \"x\")]"
+      }
+    },
+    {
+      "id": "DE14",
+      "path": "tests/val_001_05b_ui/de14.rs",
+      "message": "ends_with and error_ends_with require String or Option<String>",
+      "span": {
+        "byte_start": 148,
+        "byte_end": 157,
+        "line_start": 7,
+        "line_end": 7,
+        "column_start": 14,
+        "column_end": 23,
+        "text": "    #[column(ends_with = \"x\")]"
+      }
+    },
+    {
+      "id": "DE15",
+      "path": "tests/val_001_05b_ui/de15.rs",
+      "message": "ends_with and error_ends_with are not supported on relation fields",
+      "span": {
+        "byte_start": 148,
+        "byte_end": 157,
+        "line_start": 7,
+        "line_end": 7,
+        "column_start": 14,
+        "column_end": 23,
+        "text": "    #[column(ends_with = \"x\")]"
+      }
+    },
+    {
+      "id": "DE16",
+      "path": "tests/val_001_05b_ui/de16.rs",
+      "message": "ends_with literal exceeds 256 UTF-8 bytes",
+      "span": {
+        "byte_start": 160,
+        "byte_end": 931,
+        "line_start": 7,
+        "line_end": 7,
+        "column_start": 26,
+        "column_end": 797,
+        "text": "    #[column(ends_with = \"\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}x\")]"
+      }
+    },
+    {
+      "id": "DC01",
+      "path": "tests/val_001_05b_ui/dc01.rs",
+      "message": "contains requires a string literal",
+      "span": {
+        "byte_start": 148,
+        "byte_end": 156,
+        "line_start": 7,
+        "line_end": 7,
+        "column_start": 14,
+        "column_end": 22,
+        "text": "    #[column(contains)]"
+      }
+    },
+    {
+      "id": "DC02",
+      "path": "tests/val_001_05b_ui/dc02.rs",
+      "message": "contains requires a string literal",
+      "span": {
+        "byte_start": 148,
+        "byte_end": 156,
+        "line_start": 7,
+        "line_end": 7,
+        "column_start": 14,
+        "column_end": 22,
+        "text": "    #[column(contains(\"x\"))]"
+      }
+    },
+    {
+      "id": "DC03",
+      "path": "tests/val_001_05b_ui/dc03.rs",
+      "message": "contains requires a string literal",
+      "span": {
+        "byte_start": 148,
+        "byte_end": 156,
+        "line_start": 7,
+        "line_end": 7,
+        "column_start": 14,
+        "column_end": 22,
+        "text": "    #[column(contains = 1)]"
+      }
+    },
+    {
+      "id": "DC04",
+      "path": "tests/val_001_05b_ui/dc04.rs",
+      "message": "contains requires a string literal",
+      "span": {
+        "byte_start": 148,
+        "byte_end": 156,
+        "line_start": 7,
+        "line_end": 7,
+        "column_start": 14,
+        "column_end": 22,
+        "text": "    #[column(contains = b\"x\")]"
+      }
+    },
+    {
+      "id": "DC07",
+      "path": "tests/val_001_05b_ui/dc07.rs",
+      "message": "error_contains requires a string literal",
+      "span": {
+        "byte_start": 164,
+        "byte_end": 178,
+        "line_start": 7,
+        "line_end": 7,
+        "column_start": 30,
+        "column_end": 44,
+        "text": "    #[column(contains = \"x\", error_contains)]"
+      }
+    },
+    {
+      "id": "DC08",
+      "path": "tests/val_001_05b_ui/dc08.rs",
+      "message": "error_contains requires a string literal",
+      "span": {
+        "byte_start": 164,
+        "byte_end": 178,
+        "line_start": 7,
+        "line_end": 7,
+        "column_start": 30,
+        "column_end": 44,
+        "text": "    #[column(contains = \"x\", error_contains = 1)]"
+      }
+    },
+    {
+      "id": "DC09",
+      "path": "tests/val_001_05b_ui/dc09.rs",
+      "message": "duplicate contains",
+      "span": {
+        "byte_start": 164,
+        "byte_end": 172,
+        "line_start": 7,
+        "line_end": 7,
+        "column_start": 30,
+        "column_end": 38,
+        "text": "    #[column(contains = \"x\", contains = \"x\")]"
+      }
+    },
+    {
+      "id": "DC10",
+      "path": "tests/val_001_05b_ui/dc10.rs",
+      "message": "duplicate error_contains",
+      "span": {
+        "byte_start": 200,
+        "byte_end": 214,
+        "line_start": 8,
+        "line_end": 8,
+        "column_start": 14,
+        "column_end": 28,
+        "text": "    #[column(error_contains = \"b\")]"
+      }
+    },
+    {
+      "id": "DC11",
+      "path": "tests/val_001_05b_ui/dc11.rs",
+      "message": "error_contains requires contains",
+      "span": {
+        "byte_start": 148,
+        "byte_end": 162,
+        "line_start": 7,
+        "line_end": 7,
+        "column_start": 14,
+        "column_end": 28,
+        "text": "    #[column(error_contains = \"x\")]"
+      }
+    },
+    {
+      "id": "DC12",
+      "path": "tests/val_001_05b_ui/dc12.rs",
+      "message": "contains and error_contains require String or Option<String>",
+      "span": {
+        "byte_start": 148,
+        "byte_end": 156,
+        "line_start": 7,
+        "line_end": 7,
+        "column_start": 14,
+        "column_end": 22,
+        "text": "    #[column(contains = \"x\")]"
+      }
+    },
+    {
+      "id": "DC13",
+      "path": "tests/val_001_05b_ui/dc13.rs",
+      "message": "contains and error_contains require String or Option<String>",
+      "span": {
+        "byte_start": 148,
+        "byte_end": 156,
+        "line_start": 7,
+        "line_end": 7,
+        "column_start": 14,
+        "column_end": 22,
+        "text": "    #[column(contains = \"x\")]"
+      }
+    },
+    {
+      "id": "DC14",
+      "path": "tests/val_001_05b_ui/dc14.rs",
+      "message": "contains and error_contains require String or Option<String>",
+      "span": {
+        "byte_start": 148,
+        "byte_end": 156,
+        "line_start": 7,
+        "line_end": 7,
+        "column_start": 14,
+        "column_end": 22,
+        "text": "    #[column(contains = \"x\")]"
+      }
+    },
+    {
+      "id": "DC15",
+      "path": "tests/val_001_05b_ui/dc15.rs",
+      "message": "contains and error_contains are not supported on relation fields",
+      "span": {
+        "byte_start": 148,
+        "byte_end": 156,
+        "line_start": 7,
+        "line_end": 7,
+        "column_start": 14,
+        "column_end": 22,
+        "text": "    #[column(contains = \"x\")]"
+      }
+    },
+    {
+      "id": "DC16",
+      "path": "tests/val_001_05b_ui/dc16.rs",
+      "message": "contains literal exceeds 256 UTF-8 bytes",
+      "span": {
+        "byte_start": 159,
+        "byte_end": 930,
+        "line_start": 7,
+        "line_end": 7,
+        "column_start": 25,
+        "column_end": 796,
+        "text": "    #[column(contains = \"\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}x\")]"
+      }
+    },
+    {
+      "id": "D17",
+      "path": "tests/val_001_05b_ui/d17.rs",
+      "message": "contains requires a string literal",
+      "span": {
+        "byte_start": 171,
+        "byte_end": 179,
+        "line_start": 7,
+        "line_end": 7,
+        "column_start": 37,
+        "column_end": 45,
+        "text": "    #[column(error_starts_with = 1, contains = 1)]"
+      }
+    },
+    {
+      "id": "D18",
+      "path": "tests/val_001_05b_ui/d18.rs",
+      "message": "duplicate ends_with",
+      "span": {
+        "byte_start": 184,
+        "byte_end": 193,
+        "line_start": 7,
+        "line_end": 7,
+        "column_start": 50,
+        "column_end": 59,
+        "text": "    #[column(starts_with = \"a\", ends_with = \"z\", ends_with = \"z\", starts_with = \"a\")]"
+      }
+    },
+    {
+      "id": "D19",
+      "path": "tests/val_001_05b_ui/d19.rs",
+      "message": "contains literal exceeds 256 UTF-8 bytes",
+      "span": {
+        "byte_start": 178,
+        "byte_end": 949,
+        "line_start": 7,
+        "line_end": 7,
+        "column_start": 44,
+        "column_end": 815,
+        "text": "    #[column(starts_with = \"a\", contains = \"\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}\\u{e9}x\")]"
+      }
+    },
+    {
+      "id": "D20",
+      "path": "tests/val_001_05b_ui/d20.rs",
+      "message": "error_ends_with requires ends_with",
+      "span": {
+        "byte_start": 148,
+        "byte_end": 163,
+        "line_start": 7,
+        "line_end": 7,
+        "column_start": 14,
+        "column_end": 29,
+        "text": "    #[column(error_ends_with = \"a\", error_contains = \"b\")]"
+      }
+    }
+  ],
+  "hold": [
+    {
+      "id": "DS05",
+      "path": "tests/val_001_05b_ui/ds05.rs",
+      "message": "starts_with requires a string literal",
+      "span": {
+        "byte_start": 148,
+        "byte_end": 159,
+        "line_start": 7,
+        "line_end": 7,
+        "column_start": 14,
+        "column_end": 25,
+        "text": "    #[column(starts_with = \"x\"suffix)]"
+      }
+    },
+    {
+      "id": "DS06",
+      "path": "tests/val_001_05b_ui/ds06.rs",
+      "message": "starts_with requires a string literal",
+      "span": {
+        "byte_start": 148,
+        "byte_end": 159,
+        "line_start": 7,
+        "line_end": 7,
+        "column_start": 14,
+        "column_end": 25,
+        "text": "    #[column(starts_with = concat!(\"a\",\"b\"))]"
+      }
+    },
+    {
+      "id": "DE05",
+      "path": "tests/val_001_05b_ui/de05.rs",
+      "message": "ends_with requires a string literal",
+      "span": {
+        "byte_start": 148,
+        "byte_end": 157,
+        "line_start": 7,
+        "line_end": 7,
+        "column_start": 14,
+        "column_end": 23,
+        "text": "    #[column(ends_with = \"x\"suffix)]"
+      }
+    },
+    {
+      "id": "DE06",
+      "path": "tests/val_001_05b_ui/de06.rs",
+      "message": "ends_with requires a string literal",
+      "span": {
+        "byte_start": 148,
+        "byte_end": 157,
+        "line_start": 7,
+        "line_end": 7,
+        "column_start": 14,
+        "column_end": 23,
+        "text": "    #[column(ends_with = concat!(\"a\",\"b\"))]"
+      }
+    },
+    {
+      "id": "DC05",
+      "path": "tests/val_001_05b_ui/dc05.rs",
+      "message": "contains requires a string literal",
+      "span": {
+        "byte_start": 148,
+        "byte_end": 156,
+        "line_start": 7,
+        "line_end": 7,
+        "column_start": 14,
+        "column_end": 22,
+        "text": "    #[column(contains = \"x\"suffix)]"
+      }
+    },
+    {
+      "id": "DC06",
+      "path": "tests/val_001_05b_ui/dc06.rs",
+      "message": "contains requires a string literal",
+      "span": {
+        "byte_start": 148,
+        "byte_end": 156,
+        "line_start": 7,
+        "line_end": 7,
+        "column_start": 14,
+        "column_end": 22,
+        "text": "    #[column(contains = concat!(\"a\",\"b\"))]"
+      }
+    }
+  ],
+  "source_pins": [
+    "DS01 192 56ed9a7e8f7846a5aeeb8dbb48723ebb86ff621d5a34b176fe3af9b933930bba 11c6e0126b466aca4517c4f0971bd493a6be4c34",
+    "DS02 197 37c50c3b8daf9752a321f73b12aec0f6824e97bb6d1fc150918ebc2ecc49b9e5 704a8e09b4f952e2a707cd461c15412c68b0f99b",
+    "DS03 196 d47cd891ac9816b3948f5d1efab40e1453bc0be76f5dfda90329d388cc2efe91 418d0da2d7c6385bd78e218dd658310c8623e808",
+    "DS04 199 20e617635eae058801c33e0444aeb8a7b587fd1f19921beb0e1703846c0a4d01 b81088e947486b1dbfc56c2f76cdb53e73202933",
+    "DS07 217 fe929732a887fd9118198cb140c9477efaea9ecb1d4c0c1cce671d2c70224a49 887675e89d5ab6c9a3d485964870dc2880dda6d4",
+    "DS08 221 ce74107920bb3afa08c8cd1eaaf01a2448919f7d0130c6e9e0e72c1139bd4915 e51e169046f540ce618dacb0e9be89e0fa6a8250",
+    "DS09 217 fbceb0cd5542e7e05ed23aa9ba8b5028c7c041142264b8297b95d4f4092d2624 ed3bb568645328402acd9d2d5b4d3c55e501f37c",
+    "DS10 262 d5950dc4398b5b0da72d45e16cfb94fd81eac3262c72b8eeaf68a20905f57082 53e026102132dbf5d425d745bf36981e8cd98ba1",
+    "DS11 204 63979f810ec097ce2462ad7791723f53245ff5346a052dcb36268b200900e63a 61b793e58175c44e5037b36fc2fbf60a05327a68",
+    "DS12 195 e62eddc1939a596cee7ba965259a111b176f886bc8b4ff5077251a7209a9e581 10ec7dfa34cb6f28cb67d7925fe0b78f147b4144",
+    "DS13 214 58d87ea608cacb887ab7cf4fa3fee784735ea62a9030400c95a7d49120b9ec51 ff915c3d6a31a3b1415ebca769908ddbce69ff3b",
+    "DS14 211 c8d5cdd614075bac1881894be0e79a36a0f2ddb6a41f6f1eebf44e6fe89bb4a3 0c4535878c182bd9ce727f01646bcca1344dc8a1",
+    "DS15 251 71c29db8e0b8d62f96dd1a2954134753f5f35ed88d797d3ad0e59a8e7b35608e 694db46368e48c9196b5819f11d95fdceae9051c",
+    "DS16 966 5f4e8de3ef4ba6acfb108c0279de8f8f2e7a47cc22a9a0c6dd3532c1401159b3 3cc8f1f0ecd4fbab9b695a08cd47d4ab5114c230",
+    "DE01 190 64a55f85570c0ac49f9b91dd3677b5f7caa4ab61da158b63d97743b7bc7c812c 96580a15ccadbe7ded2b214611407dd846e2ed8a",
+    "DE02 195 1bdf26d7e14b002a577a8bf7198cc058f1fd35296d186341e4599b212dac22bc bd30edac015c9d18e96ba642be0e52975689fe7d",
+    "DE03 194 3cd3b33aaf7484bdb2ade851a5bc90c61071e1893e04c7d1a06298b1b7129c20 62c26ec6407170adac82a3ce71910b061003cfd6",
+    "DE04 197 e270ffeae21c3ae1cdf1ce99ff6cd5c619c4a435c0d61ec86ea69019f5747ed6 d19865349dc1aed9420df7d4dc20595592eba02e",
+    "DE07 213 fadb768824757b0b0b21e92f48c539a9a010fa46cc64cf8ec7de7bdc5b6fbfa2 7bb5fff62dc183cc168910134cb37edd27d4078e",
+    "DE08 217 8dbe8e4dbd06c10284e92fea8e94bfc2d3d750bf47195e5bef42252464d696b9 fb22f8b347c0aa5d397dd39786bea2b5eef5d09b",
+    "DE09 213 1de148fc645aaaba2f30e74dc81527ac648698150215a387f5d32001bb67bcbd be50661d945154b1f1a482bd03e86de97a986695",
+    "DE10 256 9c1dd641c39b018105edc65dfa36ee6157b97ffa8f7ad89253a16c0f5bd1772a b341ce66b9bcd8eda019fb19e94bb2e9f297a482",
+    "DE11 202 5488a4f04809bc51b254d6619542d2a5492aa27e0b73c34d39fad2aa86158c0e 65dc8b2d31cee855bd705dce215d72d24f6d40cc",
+    "DE12 193 8557063145b57851ca4b0b617d34c6f259018637ebe510ca5e0c9f27c07ce63d 9367cb782b77e8f3c261947605e0afa24ba75ad3",
+    "DE13 212 bb3a8b568b38fa3e02b667018348b74f66d78f854d83cf5dd160cc042426bea7 ffd5dac75a5902e20902907c5cabff696cebdedd",
+    "DE14 209 3e5f9d8f72e0dab3ecaf3d7682ab93a5fc608f5b61ac002871059f838a3a978c 2b1c2173f36bc059bde30803ff229f9ad7a1ae23",
+    "DE15 249 085ad0e339335b1f8c51d95710394cdaefb7b676cc49ce861a43c81778be2653 7cb4f7a0ed5a15b6ee338edab9e3e12f290c2e21",
+    "DE16 964 7e406fa5dc4f2a84942a589cd34d6082283346712340ab3fa9217250b14c5add a2f80a0bd1c70118f34be4487fe34f343178c1d2",
+    "DC01 189 f94fe04307afd696d6e6700cb1b9cba241b588e0d99f2bbb15d69fd5cac956f8 960da5a441b096f6dcc2d43b351716d90ec1a252",
+    "DC02 194 c5b76da6a938b63c4626eda67d4d7aa9f79d67373ead40a0fda6f17766701df9 3e46fdf649dbf1f9fbe23350274850d5d95b6a37",
+    "DC03 193 29d37e55db7bef16f2b39e0a3cdc9281f5744fee7638b3b65c9ffe5e307e12bc 7b038e8d1c1c7521c1d535b7a161386fcc65dcd6",
+    "DC04 196 558e363194278ce41cf50dc08822438a71377b440264d013428bb39c9417ad8c 3c2c54ce2b027700cdb82ec2cdf9b72293514c45",
+    "DC07 211 85fb30afe8f323688e063396e4163eec01211a1c1fba686779a9db631aea6b16 e2ee2c522c8c8606ec7e878bf304a99f15a60996",
+    "DC08 215 b27e2286080f62020c475d55dc59b3127015ec3fd84f83899d41b22e5de99311 a7f3e4ccb5340f9c171e8ad4b9153eed3640c32b",
+    "DC09 211 a104cf90c29e55c661cd3154306b0ca127f4250aaa87e6661b5993b9b6062627 32209ead0b757d48ac2e5e7a9e6a5b6dd9724e3b",
+    "DC10 253 396407f28c10a21b0cd6a964c11e4f5b9d9380a2cac387dca028b090bb4e8663 56eec5630c0859d30c7e683ad98d2d4356064392",
+    "DC11 201 e0cd9013457293bccde5053efea33db1ec47dd1c240bd8f7cdb04a1f98f21912 9b86ad11ddfc1c1b7b782aad4c7f6b3a4772fbef",
+    "DC12 192 2c5f6a3f1b91b678dfc339030d75cf5b63c034e754d8015cfc3926a17963951e a4990a2390e8965fdf4933c7061801e19e8d8591",
+    "DC13 211 f895eb449c50743131d43346ebf7833308c7b1e6ac667df7363fece17e19f569 9934e08dd0c2702c9f0d990ef404bf21ea18cb9c",
+    "DC14 208 3a7d1d0ab8a356260a36f03aa97176223ab67fb6233e4dc55fbcd499406c6f23 3de375a6b42726979bb9ed314d91e72c00840be0",
+    "DC15 248 14f030fb921a5e88ff16d409c437b48648cb41377b2f2eed8cb0a78d8292c23a 8b779e632b69c04ba5ca1f0f048a0266853b31a2",
+    "DC16 963 b8e8e585d6b89938d9051d0b03e04ecce3e37f6e39efe0fc37aeb7302a25f4f7 d1c09828ea126d8b938476dab8ca90427f23e3b5",
+    "D17 216 088ea2efe52a1be267cef446d420c36b88de1d9357a23f015a69cfc42ae14519 a5ad7cdd1b22a10a50282a3515449843d0fa3d45",
+    "D18 251 aa4ffe8cc2a991f814daec8c4940f6b8af36edecb40427143ba5f7da6a4fd37a 375da52ea675eac4b29de3c601e4d986bf22e456",
+    "D19 979 6e1d85f56ac344c89165e668496519064196b535f36dd9fc71c20523707fae3d 00ab0cf18eae75d977b07b693e39d8fef09d1f6d",
+    "D20 224 ed1d0e016c5d47e26c36980c364082834917397be0f961c8fde88421349420ab 49edc8bf072da4cd6133bb7f373b665cb90b4a32",
+    "DS05 204 b89e24995838a5128f3b3848de354273d3fef0b6a7610a417a9cda8d5589a952 5a7b5a5ab54eb3e8073e320d69b0a31e429c530a",
+    "DS06 211 91a77849c7ffb12681280dd0e813991511c4664255d6e3fb2e9cee97f9abd8ef 3d4fe5835ea7a90a290833809f4614c5f8692ef5",
+    "DE05 202 4bef124ebec888fcba028193f390e4aa4ffba7b72da2465da88e520f5c533078 c1da37f5732873cd16d667b47a61987cd22024b0",
+    "DE06 209 ded3bd567277d7323edd741659ebab2f60c2ac9cd2d99617527f7878413a6e83 73a52f263ab2ba5871a367b338ff87a015ae9c5c",
+    "DC05 201 d38b5f89ab5355a95c731b753b86caa2770862c0e70d5d773c28e43d7f13f75d c7bbebd9adb77a3cd599e407925a6b3795073c37",
+    "DC06 208 1e46682daa2716ef5bd14ecdb8afe59ff5a52bd256b951147a1c7f6edf24cf0e bb98969772ed5371b5b8b9149c9f7bf96483598b"
+  ],
+  "regressions": {
+    "total": 220,
+    "status": "NotRun",
+    "pins": [
+      [
+        "tests/val_001_02a_characterization.rs",
+        "13659",
+        "15b92e4aa1b1c63b240b7d07d6138a949df94c6f51379208077552e2f2a8d9bc",
+        "1d792b5170d06e6474b58e30d0be7b59c33c7212"
+      ],
+      [
+        "tests/val_001_02a_diagnostics.py",
+        "7142",
+        "31b9687b0f495c1ebc7a4cceab5c968b50fad079287afad050182b3854105ac1",
+        "2ebc13a69fc565ca1df71ffd65a60b7ce52b0f0d"
+      ],
+      [
+        "tests/val_001_02a_positive.rs",
+        "9282",
+        "8dd1b0b879b47bf7e397c9b5bc8653a5ef7c225ce7e65f415032326a8e1158fc",
+        "108bf86f0e0340395dd7706e924b451c249b3068"
+      ],
+      [
+        "tests/val_001_02a_red.rs",
+        "449",
+        "8bdb242abb260f85dd49ff7da1f8fa722ab384babca1d9203375c821cf426c15",
+        "df3b212e4adde1eb238b28774e0eb7e6389f499f"
+      ],
+      [
+        "tests/val_001_03a_characterization.rs",
+        "964",
+        "f0d7481eb16e5e69a081f88ceb22b45ced867986eb2e1e46f96fe1d5f5cb66be",
+        "a57214f361c2875eef89a6e9af26f273257945dc"
+      ],
+      [
+        "tests/val_001_03a_diagnostics.py",
+        "8756",
+        "167c49f7e89f54fb460239ab27da660ce55b74676e2604c1d7c0f1eb8ac9c2e7",
+        "99733238e89e172954eb8a1ddb2a19b1e67dd596"
+      ],
+      [
+        "tests/val_001_03a_positive.rs",
+        "5793",
+        "6e395cab1445aaf4a607f5df3b85cdcffec112bb3c9e69352fab74a9a3cabd99",
+        "b3ac513c930311b03dd117d2845273542dda92ca"
+      ],
+      [
+        "tests/val_001_03a_red.rs",
+        "453",
+        "fda4b4c15959eeec2dd7c1bb59a07b6be3e9aee760cb6e898450357e49e7fbc5",
+        "9d4b32ac605b865b7b866a258290b0c92ccc26b5"
+      ],
+      [
+        "tests/val_001_05a_behavior.rs",
+        "26483",
+        "c1f0cf5f2e0d3bd6f6788a3add321c92809f352ab012199185deb2e4138fccde",
+        "93228c5def1fb4851472258d326cc24744d69288"
+      ],
+      [
+        "tests/val_001_05a_diagnostics.py",
+        "31106",
+        "f5c4b6aee5c0b3521026e36b4ead1ba1d3130b6b50040e723706729f8a5c964c",
+        "e59dad90f4cd4cda627f48bd4fb42c0340aac73d"
+      ],
+      [
+        "tests/val_001_05a_red.rs",
+        "545",
+        "a06e4345a2c247d6ca8f11500f56b97219c8b6adf884f10c27f952a0a09c5e71",
+        "a7676e8b7335c998e7a473fac2e7702c8372f7bf"
+      ],
+      [
+        ".github/workflows/ci.yml",
+        "21722",
+        "fa85f10117f9b6995c50dc8ff14eaa4d5b6e3f4316721985ddb14cb8cf284903",
+        "d246ca8a7846a2e644844d950a4413fa0540bbb4"
+      ],
+      [
+        "tests/unit_validation.rs",
+        "1366",
+        "5d750babd2ae5028a2a9356c9ad6b473dec8b6add74ca127a6a4f9919a09c2b9",
+        "218d2db4a9194c05c79a51d9bd6e62544ea9e7b8"
+      ],
+      [
+        "tests/val_001_05a_ui/d01a.rs",
+        "192",
+        "28981c09b1dbe48e22a6c659984208419531609fa88843c8e5b1f308663dd51a",
+        "a27054fbaa061138a0ff439a848d172a11837243"
+      ],
+      [
+        "tests/val_001_05a_ui/d01b.rs",
+        "198",
+        "2ffe098de47655bf5d88d6b37b203dc32b1bb7a7897753cd6e7b5c3e56ff9075",
+        "8eff75ab8e2aba676401b0cc03957a3109dc12ca"
+      ],
+      [
+        "tests/val_001_05a_ui/d02a.rs",
+        "195",
+        "625617d6cba5e1a33693bb4ff9fd38c2f57e20dc00c0fc006afb6077a9fe5c47",
+        "38719a5cf28237ce3693028895facc50a259c825"
+      ],
+      [
+        "tests/val_001_05a_ui/d02b.rs",
+        "198",
+        "aa5237724ee38e8fc20f5fff1b12de3544f1435066ddf85f52eeafdcd844ff7b",
+        "37a68c9c533408bfc34b77c3fd149082eada3c17"
+      ],
+      [
+        "tests/val_001_05a_ui/d02c.rs",
+        "204",
+        "1ee3f1590dd4d8d616594399270e257878ddd44c5d0e1efcb268e58a5455e85a",
+        "c57515f945565edc0074348a3c58427329aa0e62"
+      ],
+      [
+        "tests/val_001_05a_ui/d02d.rs",
+        "198",
+        "2df4af8206a405bd91c0c86bac23120556e66c9073a41a6a9eb393e78c5d32fc",
+        "947012dc52ec3ad7d603c7f9549f85149e7d1d03"
+      ],
+      [
+        "tests/val_001_05a_ui/d02e.rs",
+        "199",
+        "8342d372845f166ade61eb5f6757070ade0f716882acf4b8b1258d8e9aec5b25",
+        "192b9883e8acb7ea7170173a8e7b1eef6d761651"
+      ],
+      [
+        "tests/val_001_05a_ui/d02f.rs",
+        "200",
+        "65b6a823d61c512b24c50f317107029ea87142d5d012f90c8fb40cf055baccf6",
+        "a04b8f03438a9ae80a40b1c22e569e5014a81c78"
+      ],
+      [
+        "tests/val_001_05a_ui/d03.rs",
+        "194",
+        "175e29cf14ff01fe8ad3ca3e3bc8ec694e1db6ba5c888019e91bf6d94ce6f5d8",
+        "046bc12ca0d3bd727b24461ebe754a5d0270f989"
+      ],
+      [
+        "tests/val_001_05a_ui/d04a.rs",
+        "647",
+        "1d2f087d83808968fce7b1a7e569e62e0b15db4c412b091defcdde322879d511",
+        "ff484d2b3ed2c88945b0693f0a819d05a8a937a3"
+      ],
+      [
+        "tests/val_001_05a_ui/d04b.rs",
+        "647",
+        "de1eb0342bf314913d89a0357e516850b7b84358afaa3d1110bb6a4a87fefe1d",
+        "11cbf18a0270a8e432b77308c91c4605f8d62a2e"
+      ],
+      [
+        "tests/val_001_05a_ui/d05a.rs",
+        "965",
+        "a87edf978de47365c0d936a075c2f8dfcb8d8b1730279254f3f463f3b186f7b1",
+        "f4eeb73028fd5dceffc95b42be7ed84f78839978"
+      ],
+      [
+        "tests/val_001_05a_ui/d05b.rs",
+        "975",
+        "8441027afb8128e1c448e8ca241300614ce2b5f4f8f920e10c0055a5fab2bc48",
+        "3316a8ffc6130965960bdd78bf76dc46ac2b4b14"
+      ],
+      [
+        "tests/val_001_05a_ui/d06.rs",
+        "203",
+        "05f49e80713b465b8c2d3231ee176e519d0495702e4aae6ddfc202d968e6cbed",
+        "38c93805ce372cc66f4861d98723b92dfc731def"
+      ],
+      [
+        "tests/val_001_05a_ui/d06b.rs",
+        "214",
+        "ff054eef1a876080aa06ed3f0040ea1401567dbbe7f904829f58c6230ab248e5",
+        "e7fce6196d159ab463b3546f057aace3b27c6b5f"
+      ],
+      [
+        "tests/val_001_05a_ui/d06c.rs",
+        "200",
+        "eadaee71b78cc0152ef0d369a1a3c2dae6f8460e25daf0ce8fd2535bb066d5af",
+        "bfeb4c25cc4ad19ca43321da63a308196bab626e"
+      ],
+      [
+        "tests/val_001_05a_ui/d07a.rs",
+        "210",
+        "0d518de30ff48820d976fd656420bc8d90bad7503fa52b4c396ff192654b91f5",
+        "c8ae07aa70675a9c359a2e5e068b6e661057a6cd"
+      ],
+      [
+        "tests/val_001_05a_ui/d07b.rs",
+        "224",
+        "6d23b4d12ebcc59867e0f772f53cecfe9e799e70cbdece799842f0c02b7ac1f6",
+        "7932af8cd89d8d68cef33818933b688dec8c5de1"
+      ],
+      [
+        "tests/val_001_05a_ui/d08a.rs",
+        "211",
+        "ac9bb8c46a7767b1c2999af0d92934db6e905d318f7e9466308efcecfc3056ea",
+        "0d95cb92f4c8efcda290dbea6a933cfd29454d47"
+      ],
+      [
+        "tests/val_001_05a_ui/d08b.rs",
+        "216",
+        "b61612f1af75bd13d55af3204a02db083270d706e4c80824a40bdab31ed129b2",
+        "24453b1e5ff01b6b9c14fe770797cf4e3d3eb740"
+      ],
+      [
+        "tests/val_001_05a_ui/d08c.rs",
+        "215",
+        "48bfb90684074850928e274670f16463f3310580fb5564db1c09ad0fae16e91e",
+        "4f514771fbdd967aa72215f26670551206f6c6dd"
+      ],
+      [
+        "tests/val_001_05a_ui/d08d.rs",
+        "220",
+        "e4d0d6fceb253a8d6940756d3a30f5441800d6397b6ebf8e750fee426b80baf4",
+        "84b55d446c483c023beaf0ffb3473bc865950837"
+      ],
+      [
+        "tests/val_001_05a_ui/d09a.rs",
+        "237",
+        "11fcf08f2cd6a4d29665d12a27e9d6dae22d094cfede92dd9d67a8a798d68177",
+        "0a0bfca46336bd215eb70ef5dc17a230cf328a86"
+      ],
+      [
+        "tests/val_001_05a_ui/d09b.rs",
+        "251",
+        "3063cb1e8e1c047474dec57eaa6602bc0c9aff6be9add75369c4cdd0a7bc2560",
+        "cd06cdfff50310489a91454ac39ea5b2fc5a0d9c"
+      ],
+      [
+        "tests/val_001_05a_ui/d10.rs",
+        "204",
+        "ce2d130ae047b5ffe163465d470c474b1f1c12e94efcfa18b67d40a9abe41ee6",
+        "11a6cb95d448bb68eeeebcb75c51312556f00297"
+      ],
+      [
+        "tests/val_001_05a_ui/d11a.rs",
+        "194",
+        "60c4d3446dfef645c37c28dfc70e7b8020766133d80ecf53d9aa15e48608b969",
+        "bd5d8c06bbca6681017564afe986aac7e7f28ea2"
+      ],
+      [
+        "tests/val_001_05a_ui/d11b.rs",
+        "202",
+        "a3128629ef422b9b2dff1dfb87173afab76d142c319e80cf25587cfcc94b464e",
+        "e9094b88ffcc42b7b9fa33a884786b78e4506544"
+      ],
+      [
+        "tests/val_001_05a_ui/d11c.rs",
+        "210",
+        "44894a49066429b47414ff064393d01d3583017f7fadd5c3dd7adae16eb34fc0",
+        "d87eb3b52d38210e99ad52d97854c91535f1dfe4"
+      ],
+      [
+        "tests/val_001_05a_ui/d11d.rs",
+        "217",
+        "659f715a7a13f7ee8e5ebf148fd473cff56fd8ff03cb75d10ea443d20bfee39b",
+        "6c82aecabb5b1e9ad9b5d59ff7c288c8fa6acf33"
+      ],
+      [
+        "tests/val_001_05a_ui/d11e.rs",
+        "213",
+        "2d96c2b8f64bc068615de3977cf6ea1c546982817587c4c8f6cf0f04245f62fd",
+        "4ae0575638d2abc35c75e0f0e3f6ef300ed406aa"
+      ],
+      [
+        "tests/val_001_05a_ui/d11f.rs",
+        "212",
+        "90687413e1c96ac123a5ffc819779ef62b63c8b8cc729ddff4adaae69ec0f732",
+        "99f6ea6cce37e67c64308bd6ad9622ce179b29a4"
+      ],
+      [
+        "tests/val_001_05a_ui/d11g.rs",
+        "218",
+        "088f310038ab3411a1c5cc59b27b4fd323ed8d3a3de5567734b3a58646a167f4",
+        "ce8889e213f2cc2c840a2305f99c440019ee048e"
+      ],
+      [
+        "tests/val_001_05a_ui/d11h.rs",
+        "218",
+        "c0efe7d433af5ae1f4c75f0e88ad8d6a62d5076790113ad9cf9491e431a9962b",
+        "c8264de601c02d6270de2b5c2d23ec8ab3b5c50f"
+      ],
+      [
+        "tests/val_001_05a_ui/d11i.rs",
+        "203",
+        "2386c4498c97d3a95a6a74fb8d6c04c2dd9774456e6f969254387f364db2129d",
+        "b4704ff2e50757a3161f661761515cc99334aca0"
+      ],
+      [
+        "tests/val_001_05a_ui/d11j.rs",
+        "202",
+        "12a254d72dc90c7d46876f41f6de9fc2d8230af41368dd465d7d97e669df66c5",
+        "8dba4094fd24ec540b7001c3449a1ac41e6e0922"
+      ],
+      [
+        "tests/val_001_05a_ui/d11k.rs",
+        "201",
+        "605b3a649a2b3b5c16f503282a651e346d1bc327522086648d3d594a60fd8017",
+        "524ff263cab1012b903baa8ff2e865e48755f8a1"
+      ],
+      [
+        "tests/val_001_05a_ui/d12a.rs",
+        "252",
+        "fc9d37c24effbfc114c593847457c501f3c2d719e537182dd13dcfa5cf9ddf3d",
+        "9d387f38dc52c5158af919dda51fddcfdf2f559a"
+      ],
+      [
+        "tests/val_001_05a_ui/d12b.rs",
+        "256",
+        "d86ffb1a3957352d41b883d329c08bd988f51017b9459a0b7cf99f41d0be974f",
+        "194542a5d31e4bed0030bc63f1ea73d4b0001c52"
+      ],
+      [
+        "tests/val_001_05a_ui/d13a.rs",
+        "233",
+        "08103159c3d82f82c71e2a7704391a64e590752b48089191a338f0c33a3f3386",
+        "b356c5b4f81b6e629c7227affffc03d2694c9804"
+      ],
+      [
+        "tests/val_001_05a_ui/d13b.rs",
+        "243",
+        "731f17b5af13c3e588a4ee7d8583876c839dc13b5133352d70b134e04f143bdd",
+        "7a095feab15b239e41f7b96ce44fa5cbc6450f32"
+      ],
+      [
+        "tests/val_001_05a_ui/d13c.rs",
+        "250",
+        "10e0991e0ca87a9309ed961ab76f38e627d172bfa3180ca818f9ddfb6bba2bf0",
+        "34c8e5ef7c387b29f5f3e3d70eb38d07d6be0530"
+      ],
+      [
+        "tests/val_001_05a_ui/d13d.rs",
+        "201",
+        "76035b7ab67ce1a4d31bfcb15d96b3da7a8fe7a2338134b2b4ccf181638ad350",
+        "97cd2659c073f21033db02f56a864fde1aae5cb4"
+      ],
+      [
+        "tests/val_001_05a_ui/d14.rs",
+        "239",
+        "095cec7f2f7bf9c30a17e25eb6cfb2c699cd81391cfdf2efab309a5265b47e60",
+        "32febbee8e36edc791826e2704bf7c7b0da19dba"
+      ]
+    ],
+    "targets": {
+      "unit_validation": [
+        "validation_fails",
+        "validation_passes"
+      ],
+      "val_001_02a_characterization": [
+        "l01",
+        "l02",
+        "l03",
+        "l04",
+        "l05",
+        "l06",
+        "l07",
+        "l08",
+        "l09",
+        "l10",
+        "l11",
+        "l12",
+        "l13",
+        "l14",
+        "l15",
+        "l16",
+        "l17",
+        "l18",
+        "l19",
+        "l20",
+        "l21",
+        "l22",
+        "l23",
+        "l24",
+        "l25",
+        "l26",
+        "l27",
+        "l28",
+        "l29",
+        "l30",
+        "l31",
+        "l32",
+        "l33",
+        "l34",
+        "l35",
+        "p01",
+        "p02",
+        "p03"
+      ],
+      "val_001_02a_red": [
+        "r01"
+      ],
+      "val_001_02a_positive": [
+        "p04",
+        "p05",
+        "p06",
+        "p07",
+        "p08",
+        "p09",
+        "p10",
+        "p11",
+        "p12",
+        "p13",
+        "p14",
+        "p15",
+        "p16",
+        "p17",
+        "p18",
+        "p19",
+        "p20",
+        "p21",
+        "p22",
+        "p23",
+        "p24",
+        "p25",
+        "p26",
+        "p27"
+      ],
+      "val_001_03a_characterization": [
+        "l01",
+        "l02",
+        "l03"
+      ],
+      "val_001_03a_red": [
+        "r01"
+      ],
+      "val_001_03a_positive": [
+        "p01",
+        "p02",
+        "p03",
+        "p04",
+        "p05",
+        "p06",
+        "p07",
+        "p08",
+        "p09",
+        "p10",
+        "p11",
+        "p12",
+        "p13",
+        "p14",
+        "p15",
+        "p16"
+      ],
+      "val_001_05a_red": [
+        "r01",
+        "r01_control"
+      ],
+      "val_001_05a_behavior": [
+        "b01",
+        "b02",
+        "b03",
+        "b04",
+        "b05",
+        "b06",
+        "b07",
+        "b08a",
+        "b08b",
+        "b09a",
+        "b09b",
+        "b10a",
+        "b10b",
+        "b11",
+        "b12",
+        "b13a",
+        "b13b",
+        "b14a",
+        "b14b",
+        "b14c",
+        "b15a",
+        "b15b",
+        "b16a",
+        "b16b",
+        "b17a",
+        "b17b",
+        "b18",
+        "b19a",
+        "b19b",
+        "b19c",
+        "b20a",
+        "b20b",
+        "b21",
+        "b22a",
+        "b22b",
+        "b23",
+        "b24",
+        "b25a",
+        "b25b",
+        "b25c",
+        "b25d",
+        "b25e",
+        "b25f",
+        "b26",
+        "b27",
+        "b28"
+      ]
+    },
+    "diagnostics": {
+      "02a": [
+        "C01",
+        "C02",
+        "C03",
+        "C04",
+        "C05",
+        "C06",
+        "C07",
+        "C08",
+        "C09",
+        "C10",
+        "C11",
+        "C12",
+        "C13",
+        "C14",
+        "C15",
+        "C16",
+        "C17",
+        "C18",
+        "C19",
+        "C20",
+        "C21",
+        "C22",
+        "C23",
+        "C24",
+        "C25",
+        "C26"
+      ],
+      "03a": [
+        "C01",
+        "C02",
+        "C03",
+        "C04",
+        "C05",
+        "C06",
+        "C07",
+        "C08",
+        "C09",
+        "C10",
+        "C11",
+        "C12",
+        "C13",
+        "C14",
+        "C15",
+        "C16",
+        "C17",
+        "C18"
+      ],
+      "05a": [
+        "D01A",
+        "D01B",
+        "D02A",
+        "D02B",
+        "D02C",
+        "D02D",
+        "D02E",
+        "D02F",
+        "D03",
+        "D04A",
+        "D04B",
+        "D05A",
+        "D05B",
+        "D06",
+        "D06B",
+        "D06C",
+        "D07A",
+        "D07B",
+        "D08A",
+        "D08B",
+        "D08C",
+        "D08D",
+        "D09A",
+        "D09B",
+        "D10",
+        "D11A",
+        "D11B",
+        "D11C",
+        "D11D",
+        "D11E",
+        "D11F",
+        "D11G",
+        "D11H",
+        "D11I",
+        "D11J",
+        "D11K",
+        "D12A",
+        "D12B",
+        "D13A",
+        "D13B",
+        "D13C",
+        "D13D",
+        "D14"
+      ]
+    },
+    "diagnostic_rows": {
+      "02a": [
+        "C01 PASS D1",
+        "C02 PASS D1",
+        "C03 PASS D1",
+        "C04 PASS D2",
+        "C05 PASS D2",
+        "C06 PASS D2",
+        "C07 PASS D3",
+        "C08 PASS D3",
+        "C09 PASS D4",
+        "C10 PASS D4",
+        "C11 PASS D5",
+        "C12 PASS D5",
+        "C13 PASS D6",
+        "C14 PASS D6",
+        "C15 PASS D6",
+        "C16 PASS D6",
+        "C17 PASS D6",
+        "C18 PASS D6",
+        "C19 PASS D7",
+        "C20 PASS D7",
+        "C21 PASS D5",
+        "C22 PASS D6",
+        "C23 PASS D1",
+        "C24 PASS D2",
+        "C25 PASS D1",
+        "C26 PASS D2"
+      ],
+      "03a": [
+        "C01 PASS Q1",
+        "C02 PASS Q1",
+        "C03 PASS Q1",
+        "C04 PASS Q1",
+        "C05 PASS Q1",
+        "C06 PASS Q2",
+        "C07 PASS Q3",
+        "C08 PASS Q3",
+        "C09 PASS Q4",
+        "C10 PASS Q5",
+        "C11 PASS Q5",
+        "C12 PASS Q6",
+        "C13 PASS Q7",
+        "C14 PASS Q7",
+        "C15 PASS Q8",
+        "C16 PASS Q8",
+        "C17 PASS Q9",
+        "C18 PASS Q9"
+      ],
+      "05a": [
+        "D01A PASS (1 errors)",
+        "D01B PASS (1 errors)",
+        "D02A PASS (1 errors)",
+        "D02B PASS (1 errors)",
+        "D02C PASS (1 errors)",
+        "D02D PASS (1 errors)",
+        "D02E PASS (1 errors)",
+        "D02F PASS (1 errors)",
+        "D03 PASS (1 errors)",
+        "D04A PASS (1 errors)",
+        "D04B PASS (1 errors)",
+        "D05A PASS (1 errors)",
+        "D05B PASS (1 errors)",
+        "D06 PASS (1 errors)",
+        "D06B PASS (1 errors)",
+        "D06C PASS (1 errors)",
+        "D07A PASS (1 errors)",
+        "D07B PASS (1 errors)",
+        "D08A PASS (1 errors)",
+        "D08B PASS (1 errors)",
+        "D08C PASS (1 errors)",
+        "D08D PASS (1 errors)",
+        "D09A PASS (1 errors)",
+        "D09B PASS (1 errors)",
+        "D10 PASS (1 errors)",
+        "D11A PASS (1 errors)",
+        "D11B PASS (1 errors)",
+        "D11C PASS (1 errors)",
+        "D11D PASS (1 errors)",
+        "D11E PASS (1 errors)",
+        "D11F PASS (1 errors)",
+        "D11G PASS (1 errors)",
+        "D11H PASS (1 errors)",
+        "D11I PASS (1 errors)",
+        "D11J PASS (1 errors)",
+        "D11K PASS (1 errors)",
+        "D12A PASS (1 errors)",
+        "D12B PASS (1 errors)",
+        "D13A PASS (1 errors)",
+        "D13B PASS (1 errors)",
+        "D13C PASS (1 errors)",
+        "D13D PASS (1 errors)",
+        "D14 PASS (2 errors)"
+      ]
+    }
+  }
+}
