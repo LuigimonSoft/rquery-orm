@@ -13,7 +13,7 @@ anyhow = "1"
 
 Adjust the path. ORM manifest 0.1.0 uses local macro 1.1.0, Rust edition 2021 and rusqlite 0.32.1 with bundled SQLite. All three drivers are included; there are no independent backend-selection Cargo features. The edition is not an MSRV declaration. Minimum Rust and SQLite compatibility policies are not established here. Matching registry version numbers do not establish Unreleased availability. Exhaustive matches on `DbKind` and `DatabaseRef` must handle `Sqlite` or a wildcard.
 
-For reproducibility, use the exact baseline checkout linked below and retain its Cargo.lock when verifying the ORM itself. A consumer path dependency does not automatically inherit that lockfile; retain the consumer's own resolved lockfile. The matching macro is built from the checked-in source at exact version 1.1.0; rusqlite is pinned to 0.32.1. Publish the matching macro before any future ORM release. Under pre-1.0 SemVer the next release containing the new enum variants should be at least 0.2.0; this is not a release announcement.
+For reproducibility, use the exact baseline checkout linked below and retain its Cargo.lock when verifying the ORM itself. A consumer path dependency does not automatically inherit that lockfile; retain the consumer's own resolved lockfile. The matching macro is built from the checked-in source at exact version 1.1.0; rusqlite is pinned to 0.32.1. Publish the matching macro before any future ORM release. The published ORM 1.0.0 is the compatibility baseline, not the development manifest version. The new enum variants are a breaking change for exhaustive matches; a 2.0.0 ORM release is proposed for owner review, not approved or announced.
 
 ## Connections and concurrency
 

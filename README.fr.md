@@ -91,7 +91,7 @@ rquery-orm = { path = "../rquery-orm" }
 
 Adaptez le chemin local. Le manifeste de développement déclare ORM 0.1.0 et macro locale 1.1.0. Les trois pilotes sont inclus ; aucune feature Cargo indépendante ne sélectionne le moteur. SQLite utilise rusqlite 0.32.1 avec moteur embarqué. Des versions publiées identiques ne prouvent pas la disponibilité d’Unreleased. Les matches exhaustifs sur `DbKind` et `DatabaseRef` doivent traiter `Sqlite` ou un joker.
 
-Pour un développement reproductible, utilisez le checkout exact de référence et conservez le Cargo.lock de l’ORM ; les applications clientes doivent conserver leur propre fichier de verrouillage. La macro correspondante est compilée depuis les sources incluses et doit précéder toute future publication de l’ORM. La prochaine version contenant les nouvelles variantes d’enum devrait être au moins 0.2.0 selon SemVer avant 1.0 ; aucune publication n’est annoncée.
+Pour un développement reproductible, utilisez le checkout exact de référence et conservez le Cargo.lock de l’ORM ; les applications clientes doivent conserver leur propre fichier de verrouillage. La macro correspondante est compilée depuis les sources incluses et doit précéder toute future publication de l’ORM. La référence de compatibilité est l’ORM 1.0.0 publié, et non la version du manifeste de développement. Les nouvelles variantes d’enum constituent une rupture de compatibilité pour les correspondances exhaustives ; une version 2.0.0 de l’ORM est proposée pour examen par le propriétaire, sans approbation ni annonce de publication.
 
 ### Déclarer une entité
 

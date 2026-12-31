@@ -42,8 +42,9 @@ file removal or immediate resource release is required.
 Compatibility: adding Sqlite to the public DbKind and DatabaseRef enums
 requires downstream exhaustive matches to add a Sqlite arm (or wildcard).
 This breaking API change is recorded in the root [CHANGELOG.md](../../CHANGELOG.md)
-under Unreleased; the next release containing it requires at least 0.2.0.
-Publishing and the actual version bump are reserved for the release milestone.
+under Unreleased. The compatibility baseline is the published ORM 1.0.0,
+not the development manifest version. ORM 2.0.0 is proposed for owner review;
+no release version, version bump or publication is approved here.
 
 ## Row mapping milestone
 
