@@ -522,4 +522,61 @@ mod test_support {
     async fn successful_rollback_releases_typed_waiters_and_preserves_clone_reuse() {
         cleanup_waiters(false).await;
     }
+
+    #[tokio::test]
+    async fn cleanup_panic_discards_reserved_connection_and_settles_waiters() {
+        static PERMITS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+        let fixture = cancellation_fixture();
+        let db = SqliteConnection::open(&fixture.0).await.unwrap();
+        db.migrate(&[(1, CANCEL_FIRST)]).await.unwrap();
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let migrations = [(1, CANCEL_FIRST), (2, "CREATE TABLE extra(id INTEGER PRIMARY KEY); INSERT INTO records VALUES(2); INSERT INTO missing_panic_fixture VALUES(3);")];
+        let mut migration = Box::pin(db.migrate_with_cleanup(&migrations, &PERMITS, move |connection| {
+            assert!(!connection.is_autocommit());
+            assert_eq!(connection.query_row("PRAGMA main.user_version", [], |r| r.get::<_, i32>(0)).unwrap(), 1);
+            assert_eq!(connection.query_row("SELECT count(*) FROM records WHERE id=2", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+            // Synthetic cleanup hook: the original migration hook is already removed.
+            connection.authorizer(Some(|_: AuthContext<'_>| Authorization::Deny));
+            entered_tx.send(()).unwrap();
+            release_rx.recv_timeout(Duration::from_secs(20)).unwrap();
+            panic!("synthetic migration cleanup panic");
+        }));
+        tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::select! {
+                signal = entered_rx => signal.unwrap(),
+                result = &mut migration => panic!("migration completed before panic gate: {result:?}"),
+            }
+        }).await.unwrap();
+        let mut cancelled = Box::pin(db.execute_batch("INSERT INTO records VALUES(99)"));
+        assert!(poll_fn(|cx| Poll::Ready(matches!(cancelled.as_mut().poll(cx), Poll::Pending))).await);
+        drop(cancelled);
+        let mut waiter = Box::pin(db.query_rows("SELECT id FROM records".to_owned(), vec![]));
+        assert!(poll_fn(|cx| Poll::Ready(matches!(waiter.as_mut().poll(cx), Poll::Pending))).await);
+        assert!(db.inner.try_lock().is_err());
+        assert_eq!(PERMITS.available_permits(), 0);
+        release_tx.send(()).unwrap();
+        let (migration_result, waiter_result) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(migration, waiter)
+        }).await.unwrap();
+        let discarded = db.inner.lock().await.0.is_none();
+        let later = tokio::time::timeout(Duration::from_secs(10), db.execute_batch("SELECT 1")).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(10), db.close()).await.unwrap().unwrap();
+        tokio::time::timeout(Duration::from_secs(10), db.close()).await.unwrap().unwrap();
+        let path = fixture.0.clone();
+        tokio::time::timeout(Duration::from_secs(10), tokio::task::spawn_blocking(move || {
+            let native = Connection::open(path).unwrap();
+            assert_eq!(native.query_row("PRAGMA main.user_version", [], |r| r.get::<_, i32>(0)).unwrap(), 1);
+            let mut stmt = native.prepare("SELECT name, sql FROM main.sqlite_schema ORDER BY name").unwrap();
+            let schema = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap();
+            assert_eq!(schema, vec![("records".to_owned(), "CREATE TABLE records(id INTEGER PRIMARY KEY)".to_owned())]);
+            let mut stmt = native.prepare("SELECT id FROM records ORDER BY id").unwrap();
+            assert_eq!(stmt.query_map([], |r| r.get::<_, i64>(0)).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap(), vec![1]);
+        })).await.unwrap().unwrap();
+        assert_eq!(PERMITS.available_permits(), 1);
+        assert!(matches!(migration_result.unwrap_err().downcast_ref::<SqliteMigrationError>(), Some(SqliteMigrationError::Worker)));
+        assert!(discarded, "panicked cleanup returned an uncertain native connection");
+        assert!(matches!(waiter_result.err().expect("discarded waiter must fail").downcast_ref::<SqliteBatchError>(), Some(SqliteBatchError::Unusable)));
+        assert!(matches!(later.unwrap_err().downcast_ref::<SqliteBatchError>(), Some(SqliteBatchError::Unusable)));
+    }
 }
