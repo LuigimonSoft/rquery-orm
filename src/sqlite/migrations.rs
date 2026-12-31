@@ -122,22 +122,34 @@ impl SqliteConnection {
         self.reject_reentry()?;
         let supported = validate_sequence(migrations)?;
         let migrations: Vec<_> = migrations.iter().map(|(v, sql)| (*v, (*sql).to_owned())).collect();
-        let mut guard = self.inner.clone().lock_owned().await;
+        let guard = self.inner.clone().lock_owned().await;
         let permit = permits.acquire().await.map_err(|_| SqliteMigrationError::Worker)?;
         tokio::task::spawn_blocking(move || -> Result<()> {
+            let mut guard = guard;
             let _permit = permit;
-            let connection = guard.0.as_ref().ok_or(SqliteBatchError::Unusable)?;
+            // Own the native handle locally so unwind discards it before
+            // releasing the execution permit and shared reservation.
+            let connection = guard.0.take().ok_or(SqliteBatchError::Unusable)?;
             loop {
-                match step(connection, &migrations, supported) {
+                match step(&connection, &migrations, supported) {
                     Ok(true) => continue,
-                    Ok(false) => return Ok(()),
+                    Ok(false) => {
+                        if !connection.is_autocommit() {
+                            return Err(SqliteMigrationError::Worker.into());
+                        }
+                        guard.0 = Some(connection);
+                        return Ok(());
+                    }
                     Err(primary) => {
                         if !connection.is_autocommit() {
-                            if let Err(error) = rollback(connection) {
-                                drop(guard.0.take());
+                            if let Err(error) = rollback(&connection) {
                                 return Err(SqliteMigrationError::Cleanup { code: error.sqlite_error_code(), primary }.into());
                             }
                         }
+                        if !connection.is_autocommit() {
+                            return Err(SqliteMigrationError::Cleanup { code: None, primary }.into());
+                        }
+                        guard.0 = Some(connection);
                         return Err(primary);
                     }
                 }
