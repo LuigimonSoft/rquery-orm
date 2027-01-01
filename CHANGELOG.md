@@ -14,6 +14,7 @@ Development source only; no published release is implied.
 - Opt-in `not_blank` for recognized string fields, with optional `error_not_blank` custom message. Rejects present Unicode-trimmed blank values without mutation; `None` follows existing presence rules. Existing validation behavior is retained.
 - Opt-in signed integer bounds (`greater_than`, `greater_than_or_equal`, `less_than`, `less_than_or_equal`) with corresponding custom error messages for direct `i32`, `i64` and supported `Option` fields. Compile-time checks reject invalid, conflicting or unrepresentable bounds; existing presence rules and repository error contracts are unchanged.
 - Opt-in `one_of` literal string membership with optional `error_one_of` for direct `String` and `Option<String>` fields. Exact comparisons, existing presence rules and validation order are preserved; membership runs after `not_blank`.
+- Opt-in `starts_with`, `ends_with` and `contains` for direct `String` and `Option<String>` fields, with optional corresponding `error_` messages. Exact literal checks follow membership in prefix, suffix, substring order; existing presence and nonmutation semantics remain.
 - Checked SQLite SELECT dialect and numbered bound parameters.
 - Async SQLite file and isolated memory connections, typed errors, foreign keys enabled initially, bounded lock contention, explicit close and shared-handle invalidation.
 - Opt-in SQLite named and prefixed entity mapping, including optional joined entities; per-type metadata. Matching local macro 1.1.0 is required; publish the macro before the ORM release.
@@ -41,7 +42,7 @@ Development source only; no published release is implied.
 ### Documentation
 
 - Canonical English README and equivalent Spanish, French and Simplified Chinese README translations, organized by backend with shared instructions last.
-- Consolidated [SQLite guide](docs/sqlite.md), including development status, operation-specific limits and CI #328 evidence.
+- Consolidated [SQLite guide](docs/sqlite.md), including historical evidence and later scoped-write/cancellation coverage. Four synchronized validation guides with source-backed examples; standalone consumer compilation remains unverified.
 
 ### Limitations
 

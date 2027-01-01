@@ -8,6 +8,7 @@
 - [PostgreSQL](#postgresql)
 - [SQL Server](#sql-server)
 - [Utilisation commune](#shared-usage)
+- [Règles de validation et exemples](#validation-rules)
 - [Comment contribuer](#contributing)
 
 ORM léger pour Rust avec constructeur de requêtes de style SQL, dérivation d’entités, mapping de lignes et dépôts asynchrones. Ce guide décrit le code de développement Unreleased, non un paquet publié. La sémantique varie selon le moteur.
@@ -87,6 +88,12 @@ Utilisez `connect_mssql` ; consultez [l’implémentation de connexion](src/db.r
 ```toml
 [dependencies]
 rquery-orm = { path = "../rquery-orm" }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+anyhow = "1"
+chrono = { version = "0.4", features = ["clock"] }
+regex = "1"
+tiberius = { version = "0.12.3", default-features = false, features = ["native-tls", "tds73", "chrono", "rust_decimal"] }
+tokio-postgres = { version = "0.7", features = ["with-uuid-1", "with-chrono-0_4", "with-serde_json-1"] }
 ```
 
 Adaptez le chemin local. Le manifeste de développement déclare ORM 0.1.0 et macro locale 1.1.0. Les trois pilotes sont inclus ; aucune feature Cargo indépendante ne sélectionne le moteur. SQLite utilise rusqlite 0.32.1 avec moteur embarqué. Des versions publiées identiques ne prouvent pas la disponibilité d’Unreleased. Les matches exhaustifs sur `DbKind` et `DatabaseRef` doivent traiter `Sqlite` ou un joker.
@@ -204,7 +211,15 @@ repo.delete_by_key_async(val!(e.employee_id)).await?;
 
 Utilisez les terminaux scalaires uniquement pour les clés simples appropriées. PostgreSQL et SQL Server conservent la recherche et DELETE scalaires historiques sur la première clé des métadonnées composites ; ce n’est pas un comportement de clé composite complète. Utilisez des prédicats complets pour la recherche composite. L’unicité physique est requise ; les erreurs de nombre de lignes après écriture ne garantissent pas le rollback. Les triggers peuvent affecter d’autres lignes.
 
+<a name="validation-rules"></a>
+
 ### Validations
+
+Ces exemples indépendants illustrent la validation directe sans base de données. Utilisez le code de développement local ; ils reposent sur le code source, mais n’ont pas été compilés comme programmes consommateurs autonomes. Le code généré par la macro se réfère à `tiberius::Row`, `tokio_postgres::Row` et, pour les expressions régulières, `regex::Regex` ; déclarez les dépendances directes compatibles indiquées dans le [guide SQLite](docs/sqlite.md#status-and-installation) ainsi que `regex = "1"` pour l’exemple de regex.
+
+#### Présence, longueur et expressions régulières
+
+`required` rejette les chaînes vides et les valeurs optionnelles absentes. `allow_null` vaut false par défaut pour les champs `Option`, tandis que `allow_empty` vaut true par défaut pour les chaînes. `required` est prioritaire. `min_length` et `max_length` comptent les octets UTF-8 (Rust `str::len`), non les caractères ni les graphèmes : `"é"` occupe 2 octets, `"你"` en occupe 3. Utilisez `error_required`, `error_allow_null`, `error_allow_empty`, `error_min_length`, `error_max_length` et `error_regex` pour choisir les messages. Les messages par défaut utilisent le nom de colonne mappé. La regex utilise la correspondance Rust ; employez des ancres pour valider la chaîne entière et un motif valide (un motif invalide peut provoquer un panic lors de son initialisation pendant la validation). Le champ n’est pas modifié.
 
 ```rust
 use rquery_orm::{Entity, Validatable};
@@ -218,21 +233,133 @@ pub struct User {
     #[column(regex = "^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$", error_regex = "Invalid email format")]
     pub email: String,
 }
-let user = User { id: 0, username: "".into(), email: "bad".into() };
-if let Err(errors) = user.validate() {
-    for e in errors { println!("{e}"); }
+fn main() {
+    let user = User { id: 0, username: "".into(), email: "bad".into() };
+    if let Err(errors) = user.validate() {
+        for e in errors { println!("{e}"); }
+    }
 }
 ```
 
+#### Chaînes non blanches et optionnelles
+
 Activez la règle avec `#[column(not_blank)]` ou `#[column(not_blank = true, error_not_blank = "Name cannot be blank")]` sur les champs chaîne reconnus, y compris les chaînes optionnelles prises en charge. Les valeurs présentes pour lesquelles `trim().is_empty()` de Rust (espaces Unicode) est vrai sont rejetées sans modification. `None` suit les règles de présence existantes. Le message par défaut utilise le nom de colonne mappé suivi de ` cannot be blank` ; un message personnalisé exige que la règle soit activée. `not_blank = false` la désactive. Les contrôles existants de présence, de chaîne vide, de longueur et de regex restent inchangés ; le contrôle des blancs intervient après la regex.
+
+```rust
+use rquery_orm::{Entity, Validatable};
+
+#[derive(Entity)]
+#[table(name = "Profiles")]
+struct Profile {
+    #[key(is_identity = true)]
+    id: i32,
+    #[column(required, not_blank, min_length = 2, max_length = 40,
+             error_not_blank = "Enter a display name")]
+    name: String,
+    #[column(allow_null = true, allow_empty = false)]
+    nickname: Option<String>,
+}
+
+fn main() {
+    let mut p = Profile { id: 1, name: "  ".into(), nickname: None };
+    assert_eq!(p.validate().unwrap_err(), vec!["Enter a display name".to_string()]);
+    p.name = "Ada".into();
+    assert!(p.validate().is_ok());
+    p.nickname = Some("".into());
+    assert_eq!(p.validate().unwrap_err(), vec!["nickname cannot be empty".to_string()]);
+}
+```
+
+#### Bornes d’entiers signés
 
 Les bornes numériques facultatives prennent en charge les champs directs `i32`, `i64`, `Option<i32>` et `Option<i64>` (hors relations). Utilisez `#[column(greater_than_or_equal = 0, less_than = 100, error_less_than = "Value must be below 100")]` pour un intervalle. Les règles disponibles sont `greater_than`, `greater_than_or_equal`, `less_than` et `less_than_or_equal` ; utilisez au plus une borne inférieure et une borne supérieure. Les bornes sont des littéraux entiers décimaux non signés, sans suffixe ni séparateur, ou des chaînes décimales signées canoniques (p. ex. `"-10"`) ; une borne hors plage du type ou un intervalle sans entier représentable provoque une erreur de compilation. Chaque règle accepte son message de type chaîne préfixé par `error_`, uniquement lorsque la règle est déclarée. Le message par défaut utilise le nom de colonne mappé, la comparaison et la borne. Les valeurs présentes sont comparées sans modification ; `None` suit les règles de présence existantes. Aucune borne numérique n’est activée par défaut.
 
-L’appartenance littérale facultative accepte uniquement les champs directs `String` ou `Option<String>` (hors relations, alias et types qualifiés). Par exemple, déclarez `#[column(one_of("Pending", "Paid"), error_one_of = "Invalid status")]` sur un champ de statut. La liste directe et non qualifiée `one_of` doit contenir de 1 à 64 littéraux de chaîne ordinaires ou bruts sans suffixe (une virgule finale est autorisée) ; chaque valeur décodée doit compter de 0 à 256 octets UTF-8 et les doublons décodés sont rejetés. Les valeurs présentes sont comparées par égalité exacte de chaînes, sans suppression des espaces, changement de casse, normalisation Unicode ni mutation. Les chaînes vides et les espaces sont des membres valides s’ils figurent dans la liste, mais ne dispensent pas des contrôles précédents de présence, chaîne vide, longueur, regex ou blancs. L’appartenance intervient en dernier, après `not_blank` ; `None` suit les règles de présence existantes et n’est pas comparé. Par défaut, une valeur absente de la liste produit le nom de colonne mappé suivi de ` is not an allowed value`. `error_one_of` est un littéral de chaîne facultatif sans suffixe (même vide), uniquement avec `one_of` ; chacun des deux éléments ne peut être déclaré qu’une fois. Aucune règle d’appartenance n’est activée par défaut.
+```rust
+use rquery_orm::{Entity, Validatable};
+
+#[derive(Entity)]
+#[table(name = "Limits")]
+struct Limits {
+    #[key(is_identity = true)]
+    id: i32,
+    #[column(greater_than_or_equal = "-10", less_than = 100)]
+    score: i32,
+    #[column(allow_null = true, greater_than = 0, less_than_or_equal = 5000)]
+    quota: Option<i64>,
+}
+
+fn main() {
+    let mut v = Limits { id: 1, score: -10, quota: None };
+    assert!(v.validate().is_ok());
+    v.score = 100;
+    v.quota = Some(0);
+    assert_eq!(v.validate().unwrap_err(), vec![
+        "score must be less than 100".to_string(),
+        "quota must be greater than 0".to_string(),
+    ]);
+}
+```
+
+#### Valeurs littérales autorisées
+
+L’appartenance littérale facultative accepte uniquement les champs directs `String` ou `Option<String>` (hors relations, alias et types qualifiés). Par exemple, déclarez `#[column(one_of("Pending", "Paid"), error_one_of = "Invalid status")]` sur un champ de statut. La liste directe et non qualifiée `one_of` doit contenir de 1 à 64 littéraux de chaîne ordinaires ou bruts sans suffixe (une virgule finale est autorisée) ; chaque valeur décodée doit compter de 0 à 256 octets UTF-8 et les doublons décodés sont rejetés. Les valeurs présentes sont comparées par égalité exacte de chaînes, sans suppression des espaces, changement de casse, normalisation Unicode ni mutation. Les chaînes vides et les espaces sont des membres valides s’ils figurent dans la liste, mais ne dispensent pas des contrôles précédents de présence, chaîne vide, longueur, regex ou blancs. L’appartenance intervient après `not_blank` et avant les trois prédicats de chaîne ; `None` suit les règles de présence existantes et n’est pas comparé. Par défaut, une valeur absente de la liste produit le nom de colonne mappé suivi de ` is not an allowed value`. `error_one_of` est un littéral de chaîne facultatif sans suffixe (même vide), uniquement avec `one_of` ; chacun des deux éléments ne peut être déclaré qu’une fois. Aucune règle d’appartenance n’est activée par défaut.
+
+```rust
+use rquery_orm::{Entity, Validatable};
+
+#[derive(Entity)]
+#[table(name = "Orders")]
+struct Order {
+    #[key(is_identity = true)]
+    id: i32,
+    #[column(not_blank, one_of("Pending", "Paid"), error_one_of = "Invalid status")]
+    status: String,
+}
+
+fn main() {
+    let mut order = Order { id: 1, status: "Pending".into() };
+    assert!(order.validate().is_ok());
+    order.status = "pending".into();
+    assert_eq!(order.validate().unwrap_err(), vec!["Invalid status".to_string()]);
+}
+```
+
+#### Préfixe, suffixe et sous-chaîne
+
+Utilisez `starts_with = "prefix"`, `ends_with = "suffix"` et `contains = "substring"` uniquement sur les champs directs `String`/`Option<String>` (hors relations, alias et types qualifiés). Chaque règle accepte un littéral de chaîne sans suffixe, de 0 à 256 octets UTF-8 décodés ; elle peut apparaître une fois. `error_starts_with`, `error_ends_with` et `error_contains` sont des messages de chaîne facultatifs sans suffixe, uniquement avec la règle correspondante. Un motif vide correspond à toute chaîne présente ; les comparaisons distinguent la casse et ne suppriment pas les espaces, ne normalisent pas Unicode et ne modifient pas la valeur. Les messages par défaut ajoutent ` has invalid prefix`, ` has invalid suffix` ou ` is missing required substring` au nom de colonne mappé. Les valeurs optionnelles absentes ne sont pas comparées.
+
+```rust
+use rquery_orm::{Entity, Validatable};
+
+#[derive(Entity)]
+#[table(name = "Documents")]
+struct Document {
+    #[key(is_identity = true)]
+    id: i32,
+    #[column(starts_with = "INV-", ends_with = ".pdf", contains = "-2027-",
+             error_ends_with = "Expected a PDF filename")]
+    reference: String,
+}
+
+fn main() {
+    let mut doc = Document { id: 1, reference: "INV-2027-001.pdf".into() };
+    assert!(doc.validate().is_ok());
+    doc.reference = "draft.txt".into();
+    assert_eq!(doc.validate().unwrap_err(), vec![
+        "reference has invalid prefix".to_string(),
+        "Expected a PDF filename".to_string(),
+        "reference is missing required substring".to_string(),
+    ]);
+}
+```
+
+Pour chaque chaîne présente, les erreurs suivent cet ordre : présence/chaîne vide, longueur maximale, longueur minimale, regex, `not_blank`, `one_of`, `starts_with`, `ends_with`, `contains`. Des contrôles indépendants peuvent produire plusieurs messages. Pour les valeurs optionnelles absentes, seule la présence est vérifiée. Préférez `not_blank` à `required` seul pour les noms saisis ; utilisez l’appartenance pour les statuts finis et des prédicats simples plutôt qu’une regex pour les motifs littéraux. Validez à la frontière de l’application avant la persistance et conservez les contraintes de la base. Ne journalisez pas les messages originaux contenant des données définies par l’application dans des journaux publics. La précision/échelle Decimal et les validateurs conditionnels ou personnalisés par callback ne sont pas pris en charge par ces règles : ils relèvent de travaux futurs, pas d’API opérationnelles.
+
+#### Validation du dépôt et erreurs SQLite
 
 L’appel direct `Validatable::validate()` conserve les messages originaux. INSERT et UPDATE ordinaires rejettent les entités invalides avant l’écriture du dépôt sur les trois moteurs. Unreleased renvoie `EntityValidationError::Rejected` avec Display fixe `Entity validation failed`, sans les messages originaux comme source. Cela ne redéfinit pas returning-id, INSERT transactionnel, DELETE, mapping ni les erreurs natives.
 
-L’INSERT SQLite ordinaire à clé explicite distingue `SqliteInsertError::Busy` et `SqliteInsertError::ConstraintViolation` ; ces catégories ne prouvent pas une classification équivalente pour les autres terminaux. Consultez le [guide SQLite](docs/sqlite.md) pour les contrats distincts de validation et d’erreurs.
+Les INSERT/UPDATE SQLite ordinaires à clé explicite et DELETE par clé ou entité ont leurs propres catégories Busy et ConstraintViolation. L’INSERT ordinaire admissible à clé générée classe les BUSY/CONSTRAINT natifs de requête d’instruction et d’itération des lignes, pas l’admissibilité, la préparation ni l’extraction. L’INSERT transactionnel à clé explicite classe uniquement les codes natifs d’exécution d’instruction de FK, clé primaire et unicité en `SqliteInsertError::ConstraintViolation` (2104) ; les autres erreurs d’exécution restent Execute, dont BUSY, LOCKED, CHECK, NOTNULL et les contraintes de déclencheurs. COMMIT différé et nettoyage conservent des contrats distincts. Aucune nouvelle tentative n’est impliquée. Voir le [guide SQLite](docs/sqlite.md).
 
 ```rust
 use rquery_orm::EntityValidationError;
@@ -256,6 +383,8 @@ let pairs: Vec<(Employees, Countries)> =
 C’est le terminal de paires obligatoires. Les API SQLite spécifiques de côté droit optionnel, dictionnaire, returning-id et callback transactionnel ne prouvent pas des API serveur équivalentes. Voir le [guide SQLite](docs/sqlite.md).
 
 ### Tests et compatibilité
+
+Dernier travail intégré sur les erreurs transactionnelles : [CI #405](https://github.com/LuigimonSoft/rquery-orm/actions/runs/53200936752) sur `bcb5f1c0ebf10a1fad0296df7e7556fef8513c3e` a réussi. Voir [PR #51](https://github.com/LuigimonSoft/rquery-orm/pull/51) et [PR #50](https://github.com/LuigimonSoft/rquery-orm/pull/50) pour la classification FK/clés en double en transaction et la caractérisation de l’annulation de l’INSERT local ordinaire. Cela ne valide pas tous les terminaux ni les transactions distantes.
 
 Base `f6fa7b6edecd4e07d45ade47b9a496ed6b9e1c2b` : [CI #328](https://github.com/LuigimonSoft/rquery-orm/actions/runs/50886150982) a réussi 5/5 jobs, SQLite sous Linux/macOS/Windows, PostgreSQL 16 (10 tests), SQL Server 2022 (11 tests) et Sonar. Le succès des régressions existantes ne constitue pas une acceptation commune complète. Les nouveaux exemples documentaires n’ont pas été compilés. Voir [preuves](docs/sqlite.md#verification-evidence), [changelog](CHANGELOG.md), [exemples](examples/usage.rs) et [tests](tests/).
 

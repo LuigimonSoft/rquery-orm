@@ -8,6 +8,7 @@
 - [PostgreSQL](#postgresql)
 - [SQL Server](#sql-server)
 - [通用用法](#shared-usage)
+- [验证规则与示例](#validation-rules)
 - [如何贡献](#contributing)
 
 轻量级 Rust ORM，提供 SQL 风格查询构建器、实体派生、行映射和异步仓储。本指南描述 Unreleased 开发源码，而非已发布的软件包。各数据库后端的语义有所不同。
@@ -87,6 +88,12 @@ async fn main() -> anyhow::Result<()> {
 ```toml
 [dependencies]
 rquery-orm = { path = "../rquery-orm" }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+anyhow = "1"
+chrono = { version = "0.4", features = ["clock"] }
+regex = "1"
+tiberius = { version = "0.12.3", default-features = false, features = ["native-tls", "tds73", "chrono", "rust_decimal"] }
+tokio-postgres = { version = "0.7", features = ["with-uuid-1", "with-chrono-0_4", "with-serde_json-1"] }
 ```
 
 请调整本地路径。开发清单声明 ORM 0.1.0 和本地宏 1.1.0。包含全部三个驱动，没有独立选择后端的 Cargo features。SQLite 使用内置引擎的 rusqlite 0.32.1。已发布版本号相同并不证明 Unreleased 功能可用。对 `DbKind` 和 `DatabaseRef` 的穷尽匹配必须处理 `Sqlite` 或通配分支。
@@ -204,7 +211,15 @@ repo.delete_by_key_async(val!(e.employee_id)).await?;
 
 标量终结方法仅用于适当的简单键。PostgreSQL 和 SQL Server 对复合键元数据保留按首键进行标量查找和 DELETE 的历史行为；这并非完整复合键行为。复合键查找应使用完整谓词。需要物理唯一性；写入后的受影响行数错误不保证回滚。触发器可能影响其他行。
 
+<a name="validation-rules"></a>
+
 ### 验证
+
+这些相互独立的示例演示无需数据库的直接验证。请使用本地开发源码；示例依据源码编写，但尚未作为独立的使用方程序编译。宏生成的代码引用 `tiberius::Row`、`tokio_postgres::Row`，使用正则时还引用 `regex::Regex`；请声明 [SQLite 指南](docs/sqlite.md#status-and-installation) 中所述的兼容直接依赖，正则示例还需 `regex = "1"`。
+
+#### 存在性、长度与正则表达式
+
+`required` 拒绝空字符串和缺失的可选值。`Option` 字段的 `allow_null` 默认为 false，字符串的 `allow_empty` 默认为 true。`required` 优先。`min_length` 和 `max_length` 计算 UTF-8 字节数（Rust `str::len`），而非字符数或字素簇数：`"é"` 占 2 字节，`"你"` 占 3 字节。使用 `error_required`、`error_allow_null`、`error_allow_empty`、`error_min_length`、`error_max_length` 和 `error_regex` 定义消息。默认消息使用映射后的列名。正则表达式使用 Rust 的匹配语义；验证整个字符串时应使用锚点，并确保模式有效（无效模式可能在验证初始化正则时触发 panic）。验证不会修改字段。
 
 ```rust
 use rquery_orm::{Entity, Validatable};
@@ -218,21 +233,133 @@ pub struct User {
     #[column(regex = "^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$", error_regex = "Invalid email format")]
     pub email: String,
 }
-let user = User { id: 0, username: "".into(), email: "bad".into() };
-if let Err(errors) = user.validate() {
-    for e in errors { println!("{e}"); }
+fn main() {
+    let user = User { id: 0, username: "".into(), email: "bad".into() };
+    if let Err(errors) = user.validate() {
+        for e in errors { println!("{e}"); }
+    }
 }
 ```
 
+#### 非空白及可选字符串
+
 在受支持的字符串字段（包括受支持的可选字符串）上使用 `#[column(not_blank)]` 或 `#[column(not_blank = true, error_not_blank = "Name cannot be blank")]` 启用规则。如果存在的值经 Rust 支持 Unicode 空白字符的 `trim().is_empty()` 检查返回 true，则拒绝该值，但不修改原值。`None` 遵循现有存在性规则。默认消息由映射后的列名加上 ` cannot be blank` 组成；自定义消息要求启用该规则。`not_blank = false` 禁用规则。现有存在性、空字符串、长度和正则检查不变；空白检查在正则检查之后执行。
+
+```rust
+use rquery_orm::{Entity, Validatable};
+
+#[derive(Entity)]
+#[table(name = "Profiles")]
+struct Profile {
+    #[key(is_identity = true)]
+    id: i32,
+    #[column(required, not_blank, min_length = 2, max_length = 40,
+             error_not_blank = "Enter a display name")]
+    name: String,
+    #[column(allow_null = true, allow_empty = false)]
+    nickname: Option<String>,
+}
+
+fn main() {
+    let mut p = Profile { id: 1, name: "  ".into(), nickname: None };
+    assert_eq!(p.validate().unwrap_err(), vec!["Enter a display name".to_string()]);
+    p.name = "Ada".into();
+    assert!(p.validate().is_ok());
+    p.nickname = Some("".into());
+    assert_eq!(p.validate().unwrap_err(), vec!["nickname cannot be empty".to_string()]);
+}
+```
+
+#### 有符号整数边界
 
 可选的数值边界规则支持直接声明的 `i32`、`i64`、`Option<i32>` 和 `Option<i64>` 字段（不支持关系字段）。使用 `#[column(greater_than_or_equal = 0, less_than = 100, error_less_than = "Value must be below 100")]` 定义区间。可用规则为 `greater_than`、`greater_than_or_equal`、`less_than` 和 `less_than_or_equal`；最多使用一个下界和一个上界。边界必须是无符号、无后缀或分隔符的十进制整数字面量，或规范的带符号十进制字符串（例如 `"-10"`）；超出字段类型范围的边界或不存在可表示整数的区间会导致编译错误。每条规则仅在声明时才接受对应的带 `error_` 前缀的字符串消息。默认消息使用映射后的列名、比较关系和边界值。存在的值在比较时不会被修改；`None` 遵循现有存在性规则。默认不启用任何数值边界。
 
-可选的字面量成员检查只支持直接声明的 `String` 或 `Option<String>` 字段（不支持关系字段、别名或限定类型）。例如，在状态字段上声明 `#[column(one_of("Pending", "Paid"), error_one_of = "Invalid status")]`。直接且未限定的 `one_of` 列表必须包含 1 至 64 个无后缀的普通或原始字符串字面量（允许尾随逗号）；每个解码值为 0 至 256 个 UTF-8 字节，不允许重复的解码值。存在的值按精确字符串相等比较，不去除空白、不折叠大小写、不进行 Unicode 规范化，也不修改原值。空字符串和空白字符若列在列表中则是有效成员，但不跳过之前的存在性、空字符串、长度、正则和空白检查。成员检查在 `not_blank` 之后最后执行；`None` 遵循现有存在性规则，不进行比较。默认情况下，不在列表中的值会产生映射后的列名加上 ` is not an allowed value` 的消息。`error_one_of` 是仅可与 `one_of` 一起使用的无后缀可选字符串字面量（允许空字符串）；这两个属性项各自最多声明一次。默认不启用任何成员检查规则。
+```rust
+use rquery_orm::{Entity, Validatable};
+
+#[derive(Entity)]
+#[table(name = "Limits")]
+struct Limits {
+    #[key(is_identity = true)]
+    id: i32,
+    #[column(greater_than_or_equal = "-10", less_than = 100)]
+    score: i32,
+    #[column(allow_null = true, greater_than = 0, less_than_or_equal = 5000)]
+    quota: Option<i64>,
+}
+
+fn main() {
+    let mut v = Limits { id: 1, score: -10, quota: None };
+    assert!(v.validate().is_ok());
+    v.score = 100;
+    v.quota = Some(0);
+    assert_eq!(v.validate().unwrap_err(), vec![
+        "score must be less than 100".to_string(),
+        "quota must be greater than 0".to_string(),
+    ]);
+}
+```
+
+#### 允许的字面量值
+
+可选的字面量成员检查只支持直接声明的 `String` 或 `Option<String>` 字段（不支持关系字段、别名或限定类型）。例如，在状态字段上声明 `#[column(one_of("Pending", "Paid"), error_one_of = "Invalid status")]`。直接且未限定的 `one_of` 列表必须包含 1 至 64 个无后缀的普通或原始字符串字面量（允许尾随逗号）；每个解码值为 0 至 256 个 UTF-8 字节，不允许重复的解码值。存在的值按精确字符串相等比较，不去除空白、不折叠大小写、不进行 Unicode 规范化，也不修改原值。空字符串和空白字符若列在列表中则是有效成员，但不跳过之前的存在性、空字符串、长度、正则和空白检查。成员检查在 `not_blank` 之后、三个字符串谓词之前执行；`None` 遵循现有存在性规则，不进行比较。默认情况下，不在列表中的值会产生映射后的列名加上 ` is not an allowed value` 的消息。`error_one_of` 是仅可与 `one_of` 一起使用的无后缀可选字符串字面量（允许空字符串）；这两个属性项各自最多声明一次。默认不启用任何成员检查规则。
+
+```rust
+use rquery_orm::{Entity, Validatable};
+
+#[derive(Entity)]
+#[table(name = "Orders")]
+struct Order {
+    #[key(is_identity = true)]
+    id: i32,
+    #[column(not_blank, one_of("Pending", "Paid"), error_one_of = "Invalid status")]
+    status: String,
+}
+
+fn main() {
+    let mut order = Order { id: 1, status: "Pending".into() };
+    assert!(order.validate().is_ok());
+    order.status = "pending".into();
+    assert_eq!(order.validate().unwrap_err(), vec!["Invalid status".to_string()]);
+}
+```
+
+#### 前缀、后缀与子串
+
+仅在直接声明的 `String`/`Option<String>` 字段上使用 `starts_with = "prefix"`、`ends_with = "suffix"` 和 `contains = "substring"`（不支持关系字段、别名或限定类型）。每条规则接收一个无后缀字符串字面量，解码后为 0–256 个 UTF-8 字节；每条规则最多出现一次。`error_starts_with`、`error_ends_with` 和 `error_contains` 是可选的无后缀字符串消息，只能与对应规则一起使用。空模式匹配所有存在的字符串；比较区分大小写，不去除空白、不规范化 Unicode，也不修改原值。默认消息在映射列名后追加 ` has invalid prefix`、` has invalid suffix` 或 ` is missing required substring`。这些规则不比较缺失的可选值。
+
+```rust
+use rquery_orm::{Entity, Validatable};
+
+#[derive(Entity)]
+#[table(name = "Documents")]
+struct Document {
+    #[key(is_identity = true)]
+    id: i32,
+    #[column(starts_with = "INV-", ends_with = ".pdf", contains = "-2027-",
+             error_ends_with = "Expected a PDF filename")]
+    reference: String,
+}
+
+fn main() {
+    let mut doc = Document { id: 1, reference: "INV-2027-001.pdf".into() };
+    assert!(doc.validate().is_ok());
+    doc.reference = "draft.txt".into();
+    assert_eq!(doc.validate().unwrap_err(), vec![
+        "reference has invalid prefix".to_string(),
+        "Expected a PDF filename".to_string(),
+        "reference is missing required substring".to_string(),
+    ]);
+}
+```
+
+对每个存在的字符串，错误顺序为存在性/空字符串、最大长度、最小长度、正则、`not_blank`、`one_of`、`starts_with`、`ends_with`、`contains`。独立检查可能返回多个消息。可选值缺失时仅执行存在性检查。对于人工输入的姓名，建议使用 `not_blank`，而非仅使用 `required`；有限状态使用成员检查；字面模式优先使用简单谓词而非正则。在应用边界进行验证后再持久化，并保留数据库约束。不要在公开日志中记录含应用自定义数据的原始消息。这些规则不支持 Decimal 精度/小数位数、条件验证器或自定义回调验证器；它们属于后续工作，并非可用 API。
+
+#### 仓储验证与 SQLite 错误
 
 直接调用 `Validatable::validate()` 保留原始消息。三个后端的普通仓储 INSERT 和 UPDATE 均在仓储写入执行前拒绝无效实体。Unreleased 返回 `EntityValidationError::Rejected`，固定 Display 为 `Entity validation failed`，不将原始消息保留为错误源。这不重新定义 returning-id、事务作用域 INSERT、DELETE、映射或原生错误。
 
-SQLite 普通显式键 INSERT 区分 `SqliteInsertError::Busy` 和 `SqliteInsertError::ConstraintViolation`；这些类别并不证明其他终结操作具有等效分类。有关各自的验证与错误契约，请参阅 [SQLite 指南](docs/sqlite.md)。
+SQLite 普通显式键 INSERT/UPDATE 和按键或实体 DELETE 各有 Busy 和 ConstraintViolation 错误类别。符合条件的普通生成键 INSERT 对语句查询及行迭代产生的原生 BUSY/CONSTRAINT 分类，不涉及资格检查、语句准备或值提取。事务作用域内显式键 INSERT 仅将语句执行时原生外键、主键和唯一约束错误代码归类为现有 `SqliteInsertError::ConstraintViolation` (2104)；其他执行错误仍为 Execute，包括 BUSY、LOCKED、CHECK、NOTNULL 和触发器约束错误。延迟 COMMIT 与清理仍遵循各自契约。不意味着自动重试。详见 [SQLite 指南](docs/sqlite.md)。
 
 ```rust
 use rquery_orm::EntityValidationError;
@@ -256,6 +383,8 @@ let pairs: Vec<(Employees, Countries)> =
 这是必需实体对终结方法。SQLite 专用的右侧可选、字典、returning-id 和事务回调 API 并不证明服务器存在等效 API。参见 [SQLite 指南](docs/sqlite.md)。
 
 ### 测试与兼容性
+
+最近集成的事务作用域错误工作：[CI #405](https://github.com/LuigimonSoft/rquery-orm/actions/runs/53200936752) 在 `bcb5f1c0ebf10a1fad0296df7e7556fef8513c3e` 上成功。参见 [PR #51](https://github.com/LuigimonSoft/rquery-orm/pull/51) 与 [PR #50](https://github.com/LuigimonSoft/rquery-orm/pull/50)，分别记录事务内外键与重复键错误分类，以及普通本地 INSERT 取消行为的刻画。这不代表所有终结操作或远程事务均已验收。
 
 基线 `f6fa7b6edecd4e07d45ade47b9a496ed6b9e1c2b`：[CI #328](https://github.com/LuigimonSoft/rquery-orm/actions/runs/50886150982) 的 5/5 个任务通过，包括 Linux/macOS/Windows 上的 SQLite、PostgreSQL 16（10 项测试）、SQL Server 2022（11 项测试）及 Sonar。现有回归测试成功不等于完整共同验收。新文档示例尚未编译。参见[证据](docs/sqlite.md#verification-evidence)、[变更日志](CHANGELOG.md)、[示例](examples/usage.rs)和[测试](tests/)。
 
