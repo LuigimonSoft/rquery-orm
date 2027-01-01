@@ -318,12 +318,12 @@ impl SqliteConnection {
             }
             let mut statement = connection.prepare(&sql).map_err(|_| SqliteInsertError::Prepare)?;
             let values = params.into_iter().map(bind_value).collect::<Vec<_>>();
-            let mut rows = statement.query(params_from_iter(values.iter())).map_err(|_| SqliteInsertError::Execute)?;
-            let id: i64 = rows.next().map_err(|_| SqliteInsertError::Execute)?
+            let mut rows = statement.query(params_from_iter(values.iter())).map_err(|error| explicit_insert_error(error, SqliteInsertError::Execute))?;
+            let id: i64 = rows.next().map_err(|error| explicit_insert_error(error, SqliteInsertError::Execute))?
                 .ok_or(SqliteInsertError::AffectedRows)?
                 .get(0).map_err(|_| SqliteInsertError::Execute)?;
             // Step through completion, not just the first returned row.
-            if rows.next().map_err(|_| SqliteInsertError::Execute)?.is_some() {
+            if rows.next().map_err(|error| explicit_insert_error(error, SqliteInsertError::Execute))?.is_some() {
                 return Err(SqliteInsertError::AffectedRows.into());
             }
             Ok(id)
