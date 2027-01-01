@@ -767,10 +767,19 @@ async fn sqlite_update_explicit_key_distinguishes_busy() -> anyhow::Result<()> {
     use std::time::Duration;
     use tokio::time::timeout;
     let limit = Duration::from_secs(15);
-    struct Directory(std::path::PathBuf);
+    struct Directory(std::path::PathBuf, bool);
+    impl Directory {
+        // A timed-out open or unconfirmed close may still own the database.
+        // Keep the isolated fixture files, but release the owned path normally.
+        fn retain_unsettled(&mut self) {
+            self.1 = false;
+        }
+    }
     impl Drop for Directory {
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
+            if self.1 {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
         }
     }
     let path = std::env::temp_dir().join(format!(
@@ -779,11 +788,11 @@ async fn sqlite_update_explicit_key_distinguishes_busy() -> anyhow::Result<()> {
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()
     ));
     std::fs::create_dir(&path)?;
-    let dir = Directory(path);
+    let mut dir = Directory(path, true);
     let path = dir.0.join("err01a-update.sqlite");
     let db = match timeout(limit, connect_sqlite(&path)).await {
         Ok(result) => result?,
-        Err(error) => { std::mem::forget(dir); return Err(error.into()); }
+        Err(error) => { dir.retain_unsettled(); return Err(error.into()); }
     };
     let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
     let conn = conn.clone();
@@ -815,13 +824,13 @@ async fn sqlite_update_explicit_key_distinguishes_busy() -> anyhow::Result<()> {
         Ok(busy)
     }.await;
     if let Err(error) = timeout(limit, conn.close()).await.map_err(anyhow::Error::from).and_then(|result| result) {
-        std::mem::forget(dir);
+        dir.retain_unsettled();
         return Err(error);
     }
     let busy = controls?;
     let reopened = match timeout(limit, connect_sqlite(&path)).await {
         Ok(result) => result?,
-        Err(error) => { std::mem::forget(dir); return Err(error.into()); }
+        Err(error) => { dir.retain_unsettled(); return Err(error.into()); }
     };
     let DatabaseRef::Sqlite(reopened_conn) = &reopened else { anyhow::bail!("expected SQLite"); };
     let reopened_conn = reopened_conn.clone();
@@ -829,7 +838,7 @@ async fn sqlite_update_explicit_key_distinguishes_busy() -> anyhow::Result<()> {
     let persisted = timeout(limit, reader.Select().OrderBy("Id").to_list_async()).await;
     drop(reader);
     if let Err(error) = timeout(limit, reopened_conn.close()).await.map_err(anyhow::Error::from).and_then(|result| result) {
-        std::mem::forget(dir);
+        dir.retain_unsettled();
         return Err(error);
     }
     assert_eq!(persisted??, vec![changed(), second()]);
