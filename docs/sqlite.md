@@ -9,7 +9,11 @@ This guide describes Unreleased development source at `c65409b6408db087d392428cd
 rquery-orm = { path = "../rquery-orm" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 anyhow = "1"
+tiberius = { version = "0.12.3", default-features = false, features = ["native-tls", "tds73", "chrono", "rust_decimal"] }
+tokio-postgres = { version = "0.7", features = ["with-uuid-1", "with-chrono-0_4", "with-serde_json-1"] }
 ```
+
+The checked-in `Entity` derive also emits SQL Server and PostgreSQL row-mapping methods that reference `tiberius::Row` and `tokio_postgres::Row` directly in the consumer, including for SQLite-opted-in entities. Declare both driver crates directly in this consumer manifest; the version constraints and features above match the development ORM manifest. The frozen verification lock contains tiberius 0.12.3 and tokio-postgres 0.7.13; this does not pin a separately resolved consumer lock or imply use of either remote backend.
 
 Adjust the path. ORM manifest 0.1.0 uses local macro 1.1.0, Rust edition 2021 and rusqlite 0.32.1 with bundled SQLite. All three drivers are included; there are no independent backend-selection Cargo features. The edition is not an MSRV declaration. Minimum Rust and SQLite compatibility policies are not established here. Matching registry version numbers do not establish Unreleased availability. Exhaustive matches on `DbKind` and `DatabaseRef` must handle `Sqlite` or a wildcard.
 
@@ -72,7 +76,7 @@ async fn main() -> anyhow::Result<()> {
 }
 ```
 
-This assembled example has not been independently compiled. Use a temporary file for persistence across reopen.
+This assembled example has not passed independent compile verification (HOLD). An isolated compile-only observation of the earlier dependency block reported E0433 at the `Entity` derive; the unresolved name was not retained. The direct dependency requirements above follow from the checked-in macro source, not from a demonstrated causal fix, and successful standalone compilation remains unverified. Use a temporary file for persistence across reopen.
 
 ### INSERT and UPDATE
 
