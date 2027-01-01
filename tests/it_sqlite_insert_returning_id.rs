@@ -59,17 +59,29 @@ async fn sqlite_generated_insert_returns_database_id_for_each_inserted_row() -> 
 async fn sqlite_generated_insert_constraint_failure_never_returns_previous_identity() -> anyhow::Result<()> {
     let repo = GenericRepository::<GeneratedRecord>::new(fixture().await?);
     // Seed INSERT on the same connection establishes an earlier identity.
-    let error = repo.insert_returning_id_async(&GeneratedRecord { id: -1, label: "Seed".into(), quantity: 9 }).await.unwrap_err();
-    assert!(matches!(error.downcast_ref::<SqliteInsertError>(), Some(SqliteInsertError::Execute)), "{error}");
+    let unique_error = repo.insert_returning_id_async(&GeneratedRecord { id: -1, label: "Seed".into(), quantity: 9 }).await.unwrap_err();
     assert_eq!(repo.Select().OrderBy("Id").to_list_async().await?, vec![seed()]);
     let id = repo.insert_returning_id_async(&GeneratedRecord { id: -1, label: "Valid".into(), quantity: 9 }).await?;
     assert_eq!(id, 3_000_000_001);
-    let error = repo.insert_returning_id_async(&GeneratedRecord { id: -2, label: "Invalid".into(), quantity: 0 }).await.unwrap_err();
-    assert!(matches!(error.downcast_ref::<SqliteInsertError>(), Some(SqliteInsertError::Execute)), "{error}");
+    let check_error = repo.insert_returning_id_async(&GeneratedRecord { id: -2, label: "Invalid".into(), quantity: 0 }).await.unwrap_err();
     assert_eq!(repo.Select().OrderBy("Id").to_list_async().await?, vec![seed(), GeneratedRecord { id, label: "Valid".into(), quantity: 9 }]);
     let next = repo.insert_returning_id_async(&GeneratedRecord { id: -3, label: "Recovery".into(), quantity: 12 }).await?;
     assert_eq!(next, 3_000_000_002);
     assert_eq!(repo.get_by_key_async(SqlParam::I64(next)).await?, Some(GeneratedRecord { id: next, label: "Recovery".into(), quantity: 12 }));
+    // Complete both calls and their state/recovery controls before comparing categories.
+    let mut accepted = 0;
+    for (case, error) in [("C01_UNIQUE", unique_error), ("C02_CHECK", check_error)] {
+        let disposition = match (error.downcast_ref::<SqliteInsertError>(), error.to_string().as_str(), error.chain().count()) {
+            (Some(SqliteInsertError::ConstraintViolation), "SQLite INSERT constraint violation", 1) => {
+                accepted += 1;
+                "EXPECTED_CONSTRAINT"
+            }
+            (Some(SqliteInsertError::Execute), "SQLite INSERT execution failed", 1) => "HISTORICAL_EXECUTE",
+            _ => "UNCLASSIFIED",
+        };
+        eprintln!("ERR-01c {case} {disposition} STATE_RECOVERY_VERIFIED");
+    }
+    assert_eq!(accepted, 2, "ERR-01c C01-C02 expected constraint categories");
     Ok(())
 }
 
@@ -373,21 +385,37 @@ async fn sqlite_generated_insert_direct_returning_and_after_triggers() -> anyhow
 
 #[tokio::test]
 async fn sqlite_generated_insert_overrides_conflict_policies_and_fk() -> anyhow::Result<()> {
-    for policy in ["REPLACE", "IGNORE"] {
+    let mut errors = Vec::new();
+    for (policy, unique_case, fk_case) in [("REPLACE", "C03_REPLACE_UNIQUE", "C04_REPLACE_FK"),
+        ("IGNORE", "C05_IGNORE_UNIQUE", "C06_IGNORE_FK")] {
         let db = connect_sqlite(":memory:").await?;
         let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
         conn.execute_batch(&format!("CREATE TABLE Allowed (N INTEGER PRIMARY KEY); INSERT INTO Allowed VALUES(3),(9);
             CREATE TABLE GeneratedRecords (Id INTEGER PRIMARY KEY, Label TEXT UNIQUE ON CONFLICT {policy}, Quantity INTEGER REFERENCES Allowed(N));
             INSERT INTO GeneratedRecords VALUES(3000000000,'Seed',3);")).await?;
         let repo = GenericRepository::<GeneratedRecord>::new(db);
-        for (label, quantity) in [("Seed",9),("Other",99)] {
+        for (case, label, quantity) in [(unique_case,"Seed",9),(fk_case,"Other",99)] {
             let error = repo.insert_returning_id_async(&GeneratedRecord { id:-1,label:label.into(),quantity }).await.unwrap_err();
-            assert!(matches!(error.downcast_ref::<SqliteInsertError>(),Some(SqliteInsertError::Execute)));
-            assert_eq!(error.to_string(),"SQLite INSERT execution failed");
             assert_eq!(repo.Select().to_list_async().await?,vec![seed()]);
+            errors.push((case, error));
         }
         assert_eq!(repo.insert_returning_id_async(&GeneratedRecord { id:-1,label:"Other".into(),quantity:9 }).await?,3_000_000_001);
     }
+    // Both policies must finish their existing state and next-ID controls first.
+    assert_eq!(errors.len(), 4);
+    let mut accepted = 0;
+    for (case, error) in errors {
+        let disposition = match (error.downcast_ref::<SqliteInsertError>(), error.to_string().as_str(), error.chain().count()) {
+            (Some(SqliteInsertError::ConstraintViolation), "SQLite INSERT constraint violation", 1) => {
+                accepted += 1;
+                "EXPECTED_CONSTRAINT"
+            }
+            (Some(SqliteInsertError::Execute), "SQLite INSERT execution failed", 1) => "HISTORICAL_EXECUTE",
+            _ => "UNCLASSIFIED",
+        };
+        eprintln!("ERR-01c {case} {disposition} STATE_RECOVERY_VERIFIED");
+    }
+    assert_eq!(accepted, 4, "ERR-01c C03-C06 expected constraint categories");
     Ok(())
 }
 
@@ -574,13 +602,14 @@ async fn sqlite_generated_insert_contention_preserves_stage_and_identity() -> an
     // A normal writer reservation should leave the eligibility reads available
     // and reject the generated INSERT at execution. A different stage is a
     // characterization mismatch, not proof of a new category.
-    match error.downcast_ref::<SqliteInsertError>() {
-        Some(SqliteInsertError::Execute) => {}
-        Some(SqliteInsertError::GeneratedKeyRequired) => anyhow::bail!("ERR-01b characterization mismatch: eligibility"),
-        Some(SqliteInsertError::Prepare) => anyhow::bail!("ERR-01b characterization mismatch: prepare"),
-        _ => anyhow::bail!("ERR-01b characterization mismatch: other error category"),
-    }
-    assert_eq!(error.to_string(), "SQLite INSERT execution failed");
-    assert_eq!(error.chain().count(), 1, "ERR-01b unexpected error source");
+    let disposition = match (error.downcast_ref::<SqliteInsertError>(), error.to_string().as_str(), error.chain().count()) {
+        (Some(SqliteInsertError::Busy), "SQLite INSERT database is busy", 1) => "EXPECTED_BUSY",
+        (Some(SqliteInsertError::Execute), "SQLite INSERT execution failed", 1) => "HISTORICAL_EXECUTE",
+        (Some(SqliteInsertError::GeneratedKeyRequired), _, _) => "UNCLASSIFIED_ELIGIBILITY",
+        (Some(SqliteInsertError::Prepare), _, _) => "UNCLASSIFIED_PREPARE",
+        _ => "UNCLASSIFIED",
+    };
+    eprintln!("ERR-01c B01_CONTENTION {disposition} STATE_RECOVERY_REOPEN_CLEANUP_VERIFIED");
+    assert_eq!(disposition, "EXPECTED_BUSY", "ERR-01c B01 expected busy category");
     Ok(())
 }
