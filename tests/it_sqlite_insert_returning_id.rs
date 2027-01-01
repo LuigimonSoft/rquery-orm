@@ -469,3 +469,118 @@ async fn sqlite_generated_insert_manual_quoted_typed_and_default_values() -> any
         INSERT INTO Verified SELECT COUNT(*)-1 FROM "Generated "" Records";"#).await?;
     Ok(())
 }
+
+
+// Characterize the existing generated-key terminal under ordinary local contention.
+// This is the current stage-error contract, not a new Busy/Constraint category.
+#[tokio::test]
+async fn sqlite_generated_insert_contention_preserves_stage_and_identity() -> anyhow::Result<()> {
+    use std::time::Duration;
+    use tokio::time::timeout;
+
+    let limit = Duration::from_secs(15);
+    struct Directory(std::path::PathBuf, bool);
+    impl Directory {
+        // An unsettled open or close may still own the database file.
+        fn retain_unsettled(&mut self) {
+            self.1 = false;
+        }
+    }
+    impl Drop for Directory {
+        fn drop(&mut self) {
+            if self.1 {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+    }
+    let path = std::env::temp_dir().join(format!(
+        "rquery-err01b-generated-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()
+    ));
+    std::fs::create_dir(&path)?;
+    let mut dir = Directory(path, true);
+    let path = dir.0.join("err01b-generated.sqlite");
+    let db = match timeout(limit, connect_sqlite(&path)).await {
+        Ok(result) => result?,
+        Err(error) => {
+            dir.retain_unsettled();
+            return Err(error.into());
+        }
+    };
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    let conn = conn.clone();
+    let input = GeneratedRecord { id: -1, label: "Contended".into(), quantity: 9 };
+    let generated = || GeneratedRecord { id: 3_000_000_001, label: "Contended".into(), quantity: 9 };
+    let controls: anyhow::Result<_> = async {
+        timeout(limit, conn.execute_batch("CREATE TABLE GeneratedRecords (
+            Id INTEGER PRIMARY KEY,
+            Label TEXT NOT NULL UNIQUE,
+            Quantity INTEGER NOT NULL CHECK (Quantity > 0)
+        );
+        INSERT INTO GeneratedRecords VALUES (3000000000, 'Seed', 3);")).await??;
+        timeout(limit, conn.execute_batch("PRAGMA busy_timeout=0;
+            CREATE TEMP TABLE TimeoutCheck (N INTEGER NOT NULL CHECK(N=0));
+            INSERT INTO TimeoutCheck SELECT timeout FROM pragma_busy_timeout;
+            CREATE TEMP TABLE TimeoutCount (N INTEGER NOT NULL CHECK(N=1));
+            INSERT INTO TimeoutCount SELECT count(*) FROM TimeoutCheck;")).await??;
+        let repo = GenericRepository::<GeneratedRecord>::new(db);
+        anyhow::ensure!(timeout(limit, repo.Select().OrderBy("Id").to_list_async()).await?? == vec![seed()],
+            "ERR-01b initial rows mismatch");
+        // A separate normal local transaction reserves the writer, without mutation.
+        let mut locker = rusqlite::Connection::open(&path)?;
+        locker.busy_timeout(Duration::ZERO)?;
+        let lock = locker.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let observed = timeout(limit, repo.insert_returning_id_async(&input)).await;
+        lock.rollback()?;
+        drop(locker);
+        let error = observed?.err().ok_or_else(|| anyhow::anyhow!("contended generated INSERT unexpectedly returned an identity"))?;
+        anyhow::ensure!(input.id == -1, "ERR-01b contended input identity changed");
+        anyhow::ensure!(timeout(limit, repo.Select().OrderBy("Id").to_list_async()).await?? == vec![seed()],
+            "ERR-01b contended operation changed rows");
+        // Independent explicit operation after release, not an automatic retry.
+        let id = timeout(limit, repo.insert_returning_id_async(&input)).await??;
+        anyhow::ensure!(id == 3_000_000_001 && input.id == -1,
+            "ERR-01b post-release generated identity mismatch");
+        anyhow::ensure!(timeout(limit, repo.Select().OrderBy("Id").to_list_async()).await?? == vec![seed(), generated()],
+            "ERR-01b post-release rows mismatch");
+        Ok(error)
+    }.await;
+    if let Err(error) = timeout(limit, conn.close()).await.map_err(anyhow::Error::from).and_then(|result| result) {
+        dir.retain_unsettled();
+        return Err(error);
+    }
+    let error = controls?;
+    let reopened = match timeout(limit, connect_sqlite(&path)).await {
+        Ok(result) => result?,
+        Err(error) => {
+            dir.retain_unsettled();
+            return Err(error.into());
+        }
+    };
+    let DatabaseRef::Sqlite(reopened_conn) = &reopened else { anyhow::bail!("expected SQLite"); };
+    let reopened_conn = reopened_conn.clone();
+    let reader = GenericRepository::<GeneratedRecord>::new(reopened);
+    let persisted = timeout(limit, reader.Select().OrderBy("Id").to_list_async()).await;
+    drop(reader);
+    if let Err(error) = timeout(limit, reopened_conn.close()).await.map_err(anyhow::Error::from).and_then(|result| result) {
+        dir.retain_unsettled();
+        return Err(error);
+    }
+    assert_eq!(persisted??, vec![seed(), generated()]);
+    std::fs::remove_dir_all(&dir.0)?;
+    assert!(!dir.0.exists());
+
+    // A normal writer reservation should leave the eligibility reads available
+    // and reject the generated INSERT at execution. A different stage is a
+    // characterization mismatch, not proof of a new category.
+    match error.downcast_ref::<SqliteInsertError>() {
+        Some(SqliteInsertError::Execute) => {}
+        Some(SqliteInsertError::GeneratedKeyRequired) => anyhow::bail!("ERR-01b characterization mismatch: eligibility"),
+        Some(SqliteInsertError::Prepare) => anyhow::bail!("ERR-01b characterization mismatch: prepare"),
+        _ => anyhow::bail!("ERR-01b characterization mismatch: other error category"),
+    }
+    assert_eq!(error.to_string(), "SQLite INSERT execution failed");
+    assert_eq!(error.chain().count(), 1, "ERR-01b unexpected error source");
+    Ok(())
+}
