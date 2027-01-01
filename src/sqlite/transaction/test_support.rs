@@ -17,6 +17,7 @@ const DEADLINE: Duration = Duration::from_secs(15);
 pub(in crate::sqlite) enum Phase {
     Begin,
     Insert,
+    OrdinaryInsert,
     Commit,
     FinishError,
     Rollback,
@@ -72,7 +73,7 @@ impl Hooks {
         }
     }
 
-    pub(super) fn pause(&self, phase: Phase) {
+    pub(in crate::sqlite) fn pause(&self, phase: Phase) {
         let gate = self.gates.lock().unwrap().remove(&phase);
         if let Some(gate) = gate {
             gate.entered.send(()).expect("test waiting for worker");
@@ -459,4 +460,98 @@ async fn cancel_after_commit_dispatch_does_not_claim_rollback() {
     commit.release();
     bounded(writer).await.unwrap();
     fixture.reopen(&[1, 2, 50]).await;
+}
+
+// Dedicated ordinary-write fixture: never remove an unsettled database.
+struct OrdinaryFixture {
+    path: PathBuf,
+    conn: Arc<SqliteConnection>,
+    cleanup_armed: bool,
+}
+
+impl OrdinaryFixture {
+    async fn new() -> Self {
+        // A timed-out directory worker may leave an isolated path; do not force cleanup.
+        let path = bounded(tokio::task::spawn_blocking(Fixture::create_database_path))
+            .await.expect("ordinary fixture directory worker failed")
+            .expect("failed to create ordinary fixture directory");
+        let conn = Arc::new(bounded(SqliteConnection::open(&path)).await.unwrap());
+        let fixture = Self { path, conn, cleanup_armed: false };
+        bounded(fixture.conn.execute_batch(
+            "CREATE TABLE BoundaryParents (Id INTEGER PRIMARY KEY, Name TEXT NOT NULL);
+             CREATE TABLE BoundaryChildren (Id INTEGER PRIMARY KEY, ParentId INTEGER NOT NULL REFERENCES BoundaryParents(Id));"
+        )).await.unwrap();
+        bounded(Fixture::repo(&fixture.conn).insert_async(&parent(50))).await.unwrap();
+        fixture
+    }
+
+    async fn assert_rows(conn: &Arc<SqliteConnection>, expected: &[i32]) {
+        let rows = bounded(Fixture::repo(conn).Select().OrderBy("BoundaryParents.Id").to_list_async()).await.unwrap();
+        assert_eq!(rows, expected.iter().copied().map(parent).collect::<Vec<_>>());
+        let children = GenericRepository::<Child>::new(DatabaseRef::Sqlite(conn.clone()));
+        assert!(bounded(children.Select().to_list_async()).await.unwrap().is_empty());
+    }
+
+    async fn finish(mut self, expected: &[i32]) {
+        Self::assert_rows(&self.conn, expected).await;
+        bounded(self.conn.close()).await.unwrap();
+        let reopened = Arc::new(bounded(SqliteConnection::open(&self.path)).await.unwrap());
+        Self::assert_rows(&reopened, expected).await;
+        bounded(reopened.close()).await.unwrap();
+        let dir = self.path.parent().unwrap().to_path_buf();
+        self.cleanup_armed = true;
+        drop(self);
+        assert!(!dir.exists(), "settled ordinary fixture directory must be removed");
+    }
+}
+
+impl Drop for OrdinaryFixture {
+    fn drop(&mut self) {
+        if self.cleanup_armed {
+            std::fs::remove_dir_all(self.path.parent().unwrap())
+                .expect("failed to remove settled ordinary fixture directory");
+        }
+    }
+}
+
+#[tokio::test]
+async fn ordinary_insert_cancel_before_reservation_never_dispatches() {
+    let fixture = OrdinaryFixture::new().await;
+    OrdinaryFixture::assert_rows(&fixture.conn, &[50]).await;
+    let mut first = fixture.conn.transaction_hooks.gate(Phase::OrdinaryInsert);
+    let conn = fixture.conn.clone();
+    let writer = tokio::spawn(async move { Fixture::repo(&conn).insert_async(&parent(1)).await });
+    first.wait().await; // the first ordinary worker owns the connection and permit
+    let repo = Fixture::repo(&fixture.conn);
+    let value = parent(2);
+    let mut cancelled = Box::pin(repo.insert_async(&value));
+    assert!(futures::poll!(&mut cancelled).is_pending());
+    drop(cancelled); // cancelled while the first worker still holds the reservation
+    first.release();
+    bounded(writer).await.unwrap().unwrap();
+    OrdinaryFixture::assert_rows(&fixture.conn, &[1, 50]).await;
+    bounded(repo.insert_async(&parent(3))).await.unwrap();
+    drop(repo);
+    fixture.finish(&[1, 3, 50]).await;
+}
+
+#[tokio::test]
+async fn ordinary_insert_cancel_after_worker_entry_settles_before_successor() {
+    let fixture = OrdinaryFixture::new().await;
+    OrdinaryFixture::assert_rows(&fixture.conn, &[50]).await;
+    let mut dispatched = fixture.conn.transaction_hooks.gate(Phase::OrdinaryInsert);
+    let conn = fixture.conn.clone();
+    let writer = tokio::spawn(async move { Fixture::repo(&conn).insert_async(&parent(1)).await });
+    dispatched.wait().await; // actual worker entry after reservation and permit
+    writer.abort();
+    assert!(bounded(writer).await.unwrap_err().is_cancelled());
+    let repo = Fixture::repo(&fixture.conn);
+    let value = parent(2);
+    let mut successor = Box::pin(repo.insert_async(&value));
+    assert!(futures::poll!(&mut successor).is_pending());
+    // Consumer cancellation does not assert rollback. Release the worker once.
+    dispatched.release();
+    bounded(successor).await.unwrap();
+    drop(repo);
+    fixture.finish(&[1, 2, 50]).await;
 }
