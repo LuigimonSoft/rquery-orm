@@ -232,10 +232,17 @@ async fn dual_failure(primary: PrimaryFailure) {
 
     let error = bounded(task).await.unwrap().unwrap_err();
     assert!(!format!("{error:?}").contains("private rollback SQL/value fixture"));
+    let mut immediate_disposition = None;
     match error.downcast_ref::<SqliteTransactionError>() {
         Some(SqliteTransactionError::Cleanup { code: Some(ErrorCode::AuthorizationForStatementDenied), primary: source }) => {
             match primary {
-                PrimaryFailure::ImmediateForeignKey => assert!(matches!(source.downcast_ref::<SqliteInsertError>(), Some(SqliteInsertError::Execute))),
+                PrimaryFailure::ImmediateForeignKey => {
+                    immediate_disposition = Some(match (source.downcast_ref::<SqliteInsertError>(), source.to_string().as_str(), source.chain().count(), error.chain().count()) {
+                        (Some(SqliteInsertError::ConstraintViolation), "SQLite INSERT constraint violation", 1, 2) => "EXPECTED_CONSTRAINT",
+                        (Some(SqliteInsertError::Execute), "SQLite INSERT execution failed", 1, 2) => "HISTORICAL_EXECUTE",
+                        _ => "UNCLASSIFIED",
+                    });
+                }
                 PrimaryFailure::Custom => assert!(source.downcast_ref::<CallbackFailure>().is_some()),
                 PrimaryFailure::DeferredForeignKey => assert!(matches!(source.downcast_ref::<SqliteTransactionError>(), Some(SqliteTransactionError::Commit(Some(ErrorCode::ConstraintViolation))))),
             }
@@ -248,6 +255,10 @@ async fn dual_failure(primary: PrimaryFailure) {
     bounded(close).await.unwrap(); // close remains idempotent
     assert_unusable(bounded(repo.insert_async(&parent(4))).await.unwrap_err());
     fixture.reopen(&[50]).await;
+    if let Some(disposition) = immediate_disposition {
+        eprintln!("ERR-02 F06_CLEANUP_FK {disposition} STATE_WAITERS_DISCARD_REOPEN_VERIFIED");
+        assert_eq!(disposition, "EXPECTED_CONSTRAINT", "ERR-02 F06 expected scoped primary constraint category");
+    }
 }
 
 #[tokio::test]
