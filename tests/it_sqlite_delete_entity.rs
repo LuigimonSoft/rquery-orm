@@ -1,3 +1,6 @@
+#[path = "support/err_01a.rs"]
+mod err_01a;
+
 use rquery_orm::{connect_sqlite, Crud, DatabaseRef, Entity, GenericRepository, QueryExecutor, SqlParam};
 
 #[derive(Entity, Debug, PartialEq)]
@@ -304,9 +307,7 @@ async fn sqlite_delete_entity_delegates_prepare_fk_and_closed_errors() -> anyhow
         INSERT INTO EntityDeleteRecords VALUES (7, 'First', 3), (17, 'Second', 9), (71, 'Third', 12);
         CREATE TABLE Children (Id INTEGER PRIMARY KEY, ParentId INTEGER NOT NULL REFERENCES EntityDeleteRecords(Id));
         INSERT INTO Children VALUES (1, 7);").await?;
-    let error = repo.delete_by_entity_async(&target).await.unwrap_err();
-    assert!(matches!(error.downcast_ref::<SqliteDeleteError>(), Some(SqliteDeleteError::Execute)));
-    assert_eq!(error.to_string(), "SQLite DELETE execution failed");
+    let constraint = repo.delete_by_entity_async(&target).await.unwrap_err();
     assert_eq!(repo.Select().OrderBy("Id").to_list_async().await?, all_rows());
     conn.execute_batch("CREATE TEMP TABLE Verified (N INTEGER CHECK(N=1)); INSERT INTO Verified SELECT COUNT(*) FROM Children WHERE Id=1 AND ParentId=7; INSERT INTO Verified SELECT COUNT(*) FROM Children;").await?;
     repo.delete_by_entity_async(&Record { id: 17, label: "stale".into(), quantity: 0 }).await?;
@@ -315,6 +316,7 @@ async fn sqlite_delete_entity_delegates_prepare_fk_and_closed_errors() -> anyhow
     conn.close().await?;
     let error = repo.delete_by_entity_async(&target).await.unwrap_err();
     assert!(matches!(error.downcast_ref::<SqliteBatchError>(), Some(SqliteBatchError::Unusable)));
+    err_01a::assert_classified::<SqliteDeleteError>(&constraint, "SQLite DELETE constraint violation", &["EntityDeleteRecords", "DELETE FROM", "FOREIGN KEY constraint failed"]);
     Ok(())
 }
 
@@ -628,9 +630,7 @@ async fn sqlite_delete_entity_composite_fk_trigger_prepare_and_closed() -> anyho
         CREATE TRIGGER skip_delete BEFORE DELETE ON CompositeEntityDeleteRecords WHEN OLD.PartA=7 AND OLD.PartB='A' BEGIN SELECT RAISE(IGNORE); END;
         CREATE TEMP TABLE Verified(N INTEGER CHECK(N=1));").await?;
     let all = || vec![composite_row(7,"A","North"),composite_row(7,"B","South"),composite_row(17,"B","East")];
-    let error = repo.delete_by_entity_async(&target).await.unwrap_err();
-    assert!(matches!(error.downcast_ref::<SqliteDeleteError>(),Some(SqliteDeleteError::Execute)));
-    assert_eq!(error.to_string(),"SQLite DELETE execution failed");
+    let constraint = repo.delete_by_entity_async(&target).await.unwrap_err();
     assert_eq!(repo.Select().OrderBy("PartA, PartB").to_list_async().await?,all());
     conn.execute_batch("INSERT INTO Verified SELECT COUNT(*) FROM Children WHERE Id=1 AND A=7 AND B='B'; INSERT INTO Verified SELECT COUNT(*) FROM Children WHERE Id=2 AND A=17 AND B='B'; INSERT INTO Verified SELECT COUNT(*) FROM (SELECT COUNT(*) AS N FROM Children HAVING N=2);").await?;
     for _ in 0..2 {
@@ -644,6 +644,7 @@ async fn sqlite_delete_entity_composite_fk_trigger_prepare_and_closed() -> anyho
     conn.close().await?;
     let error = repo.delete_by_entity_async(&target).await.unwrap_err();
     assert!(matches!(error.downcast_ref::<SqliteBatchError>(),Some(SqliteBatchError::Unusable)));
+    err_01a::assert_classified::<SqliteDeleteError>(&constraint, "SQLite DELETE constraint violation", &["CompositeEntityDeleteRecords", "DELETE FROM", "FOREIGN KEY constraint failed"]);
     Ok(())
 }
 

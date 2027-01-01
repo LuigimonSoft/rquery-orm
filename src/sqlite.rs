@@ -107,6 +107,10 @@ pub enum SqliteUpdateError {
     Prepare,
     #[error("SQLite UPDATE execution failed")]
     Execute,
+    #[error("SQLite UPDATE database is busy")]
+    Busy,
+    #[error("SQLite UPDATE constraint violation")]
+    ConstraintViolation,
     #[error("SQLite UPDATE affected more than one row")]
     AffectedRows,
     #[error("SQLite blocking worker unavailable")]
@@ -130,6 +134,10 @@ pub enum SqliteDeleteError {
     Prepare,
     #[error("SQLite DELETE execution failed")]
     Execute,
+    #[error("SQLite DELETE database is busy")]
+    Busy,
+    #[error("SQLite DELETE constraint violation")]
+    ConstraintViolation,
     #[error("SQLite DELETE affected more than one row")]
     AffectedRows,
     #[error("SQLite blocking worker unavailable")]
@@ -331,10 +339,10 @@ impl SqliteConnection {
         tokio::task::spawn_blocking(move || -> Result<()> {
             let _permit = permit;
             let connection = guard.0.as_ref().ok_or(SqliteBatchError::Unusable)?;
-            let mut statement = connection.prepare(&sql).map_err(|_| SqliteUpdateError::Prepare)?;
+            let mut statement = connection.prepare(&sql).map_err(|error| explicit_update_error(error, SqliteUpdateError::Prepare))?;
             let values = params.into_iter().map(bind_value).collect::<Vec<_>>();
             let affected = statement.execute(params_from_iter(values.iter()))
-                .map_err(|_| SqliteUpdateError::Execute)?;
+                .map_err(|error| explicit_update_error(error, SqliteUpdateError::Execute))?;
             if affected > 1 {
                 return Err(SqliteUpdateError::AffectedRows.into());
             }
@@ -352,10 +360,10 @@ impl SqliteConnection {
         tokio::task::spawn_blocking(move || -> Result<()> {
             let _permit = permit;
             let connection = guard.0.as_ref().ok_or(SqliteBatchError::Unusable)?;
-            let mut statement = connection.prepare(&sql).map_err(|_| SqliteDeleteError::Prepare)?;
+            let mut statement = connection.prepare(&sql).map_err(|error| explicit_delete_error(error, SqliteDeleteError::Prepare))?;
             let values = params.into_iter().map(bind_value).collect::<Vec<_>>();
             let affected = statement.execute(params_from_iter(values.iter()))
-                .map_err(|_| SqliteDeleteError::Execute)?;
+                .map_err(|error| explicit_delete_error(error, SqliteDeleteError::Execute))?;
             if affected > 1 {
                 return Err(SqliteDeleteError::AffectedRows.into());
             }
@@ -399,6 +407,22 @@ fn explicit_insert_error(error: rusqlite::Error, fallback: SqliteInsertError) ->
     match error.sqlite_error_code() {
         Some(rusqlite::ErrorCode::DatabaseBusy) => SqliteInsertError::Busy,
         Some(rusqlite::ErrorCode::ConstraintViolation) => SqliteInsertError::ConstraintViolation,
+        _ => fallback,
+    }
+}
+
+fn explicit_update_error(error: rusqlite::Error, fallback: SqliteUpdateError) -> SqliteUpdateError {
+    match error.sqlite_error_code() {
+        Some(rusqlite::ErrorCode::DatabaseBusy) => SqliteUpdateError::Busy,
+        Some(rusqlite::ErrorCode::ConstraintViolation) => SqliteUpdateError::ConstraintViolation,
+        _ => fallback,
+    }
+}
+
+fn explicit_delete_error(error: rusqlite::Error, fallback: SqliteDeleteError) -> SqliteDeleteError {
+    match error.sqlite_error_code() {
+        Some(rusqlite::ErrorCode::DatabaseBusy) => SqliteDeleteError::Busy,
+        Some(rusqlite::ErrorCode::ConstraintViolation) => SqliteDeleteError::ConstraintViolation,
         _ => fallback,
     }
 }
@@ -454,6 +478,75 @@ mod explicit_insert_error_tests {
                     assert!(matches!(error, SqliteInsertError::Prepare));
                 } else {
                     assert!(matches!(error, SqliteInsertError::Execute));
+                }
+            }
+        }
+    }
+}
+
+
+#[cfg(test)]
+mod explicit_update_delete_error_tests {
+    use super::*;
+    use rusqlite::ffi;
+
+    #[test]
+    fn explicit_update_classification_preserves_stage_fallbacks() {
+        for preparing in [true, false] {
+            let fallback = || if preparing {
+                SqliteUpdateError::Prepare
+            } else {
+                SqliteUpdateError::Execute
+            };
+            for code in [ffi::SQLITE_BUSY, ffi::SQLITE_BUSY_SNAPSHOT] {
+                let error = rusqlite::Error::SqliteFailure(ffi::Error::new(code), None);
+                assert!(matches!(explicit_update_error(error, fallback()), SqliteUpdateError::Busy));
+            }
+            for code in [ffi::SQLITE_CONSTRAINT, ffi::SQLITE_CONSTRAINT_PRIMARYKEY] {
+                let error = rusqlite::Error::SqliteFailure(ffi::Error::new(code), None);
+                assert!(matches!(explicit_update_error(error, fallback()), SqliteUpdateError::ConstraintViolation));
+            }
+            for error in [
+                rusqlite::Error::SqliteFailure(ffi::Error::new(ffi::SQLITE_LOCKED), None),
+                rusqlite::Error::SqliteFailure(ffi::Error::new(ffi::SQLITE_IOERR), None),
+                rusqlite::Error::InvalidQuery,
+            ] {
+                let error = explicit_update_error(error, fallback());
+                if preparing {
+                    assert!(matches!(error, SqliteUpdateError::Prepare));
+                } else {
+                    assert!(matches!(error, SqliteUpdateError::Execute));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn explicit_delete_classification_preserves_stage_fallbacks() {
+        for preparing in [true, false] {
+            let fallback = || if preparing {
+                SqliteDeleteError::Prepare
+            } else {
+                SqliteDeleteError::Execute
+            };
+            for code in [ffi::SQLITE_BUSY, ffi::SQLITE_BUSY_SNAPSHOT] {
+                let error = rusqlite::Error::SqliteFailure(ffi::Error::new(code), None);
+                assert!(matches!(explicit_delete_error(error, fallback()), SqliteDeleteError::Busy));
+            }
+            for code in [ffi::SQLITE_CONSTRAINT, ffi::SQLITE_CONSTRAINT_PRIMARYKEY] {
+                let error = rusqlite::Error::SqliteFailure(ffi::Error::new(code), None);
+                assert!(matches!(explicit_delete_error(error, fallback()), SqliteDeleteError::ConstraintViolation));
+            }
+            for error in [
+                rusqlite::Error::SqliteFailure(ffi::Error::new(ffi::SQLITE_LOCKED), None),
+                rusqlite::Error::SqliteFailure(ffi::Error::new(ffi::SQLITE_IOERR), None),
+                rusqlite::Error::InvalidQuery,
+            ] {
+                let error = explicit_delete_error(error, fallback());
+                if preparing {
+                    assert!(matches!(error, SqliteDeleteError::Prepare));
+                } else {
+                    assert!(matches!(error, SqliteDeleteError::Execute));
                 }
             }
         }

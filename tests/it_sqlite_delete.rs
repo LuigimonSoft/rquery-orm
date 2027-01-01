@@ -1,3 +1,6 @@
+#[path = "support/err_01a.rs"]
+mod err_01a;
+
 use rquery_orm::{
     connect_sqlite, Crud, DatabaseRef, Entity, GenericRepository, QueryExecutor, SqlParam,
 };
@@ -163,9 +166,7 @@ async fn sqlite_delete_by_key_prepare_fk_and_closed_errors_are_redacted() -> any
         INSERT INTO DeleteRecords VALUES (7, 'First', 3), (17, 'Second', 9), (71, 'Third', 12);
         CREATE TABLE Children (Id INTEGER PRIMARY KEY, ParentId INTEGER NOT NULL REFERENCES DeleteRecords(Id));
         INSERT INTO Children VALUES (1, 7);").await?;
-    let error = repo.delete_by_key_async(SqlParam::I32(7)).await.unwrap_err();
-    assert!(matches!(error.downcast_ref::<SqliteDeleteError>(), Some(SqliteDeleteError::Execute)));
-    assert_eq!(error.to_string(), "SQLite DELETE execution failed");
+    let constraint = repo.delete_by_key_async(SqlParam::I32(7)).await.unwrap_err();
     assert_eq!(repo.Select().OrderBy("Id").to_list_async().await?, all_rows());
     repo.delete_by_key_async(SqlParam::I32(17)).await?;
     let mut expected = all_rows();
@@ -174,6 +175,7 @@ async fn sqlite_delete_by_key_prepare_fk_and_closed_errors_are_redacted() -> any
     conn.close().await?;
     let error = repo.delete_by_key_async(SqlParam::I32(71)).await.unwrap_err();
     assert!(matches!(error.downcast_ref::<SqliteBatchError>(), Some(SqliteBatchError::Unusable)));
+    err_01a::assert_classified::<SqliteDeleteError>(&constraint, "SQLite DELETE constraint violation", &["DeleteRecords", "DELETE FROM", "FOREIGN KEY constraint failed"]);
     Ok(())
 }
 
@@ -329,4 +331,94 @@ fn legacy_delete_by_key_builder_preserves_first_key_and_parameter_style() {
         assert_eq!(sql, format!("DELETE FROM DeleteRecords WHERE Id = {placeholder}"));
         assert_eq!(params, vec![SqlParam::I32(7)]);
     }
+}
+
+// Ordinary local contention, using the existing explicit-INSERT fixture discipline.
+#[tokio::test]
+async fn sqlite_delete_explicit_key_distinguishes_busy() -> anyhow::Result<()> {
+    use std::time::Duration;
+    use tokio::time::timeout;
+    let limit = Duration::from_secs(15);
+    struct Directory(std::path::PathBuf, bool);
+    impl Directory {
+        // A timed-out open or unconfirmed close may still own the database.
+        // Keep the isolated fixture files, but release the owned path normally.
+        fn retain_unsettled(&mut self) {
+            self.1 = false;
+        }
+    }
+    impl Drop for Directory {
+        fn drop(&mut self) {
+            if self.1 {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+    }
+    let path = std::env::temp_dir().join(format!(
+        "rquery-err01a-delete-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()
+    ));
+    std::fs::create_dir(&path)?;
+    let mut dir = Directory(path, true);
+    let path = dir.0.join("err01a-delete.sqlite");
+    let db = match timeout(limit, connect_sqlite(&path)).await {
+        Ok(result) => result?,
+        Err(error) => { dir.retain_unsettled(); return Err(error.into()); }
+    };
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    let conn = conn.clone();
+    let target = || TextRecord { code: "ordinary-busy-key".into(), label: "Target".into() };
+    let sibling = || TextRecord { code: "other".into(), label: "Sibling".into() };
+    let controls: anyhow::Result<_> = async {
+        timeout(limit, conn.execute_batch("CREATE TABLE DeleteTexts (Code TEXT PRIMARY KEY, Label TEXT NOT NULL); INSERT INTO DeleteTexts VALUES ('ordinary-busy-key', 'Target'), ('other', 'Sibling');")).await??;
+        timeout(limit, conn.execute_batch("PRAGMA busy_timeout=0;
+            CREATE TEMP TABLE TimeoutCheck (N INTEGER NOT NULL CHECK(N=0));
+            INSERT INTO TimeoutCheck SELECT timeout FROM pragma_busy_timeout;
+            CREATE TEMP TABLE TimeoutCount (N INTEGER NOT NULL CHECK(N=1));
+            INSERT INTO TimeoutCount SELECT count(*) FROM TimeoutCheck;")).await??;
+        let repo = GenericRepository::<TextRecord>::new(db);
+        anyhow::ensure!(timeout(limit, repo.Select().OrderBy("Code").to_list_async()).await?? == vec![target(), sibling()],
+            "ERR-01a initial rows mismatch");
+        // Independent ordinary repository-local lock, without mutation.
+        let mut locker = rusqlite::Connection::open(&path)?;
+        locker.busy_timeout(Duration::ZERO)?;
+        let lock = locker.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let observed = timeout(limit, repo.delete_by_key_async(SqlParam::Text("ordinary-busy-key".into()))).await;
+        lock.rollback()?;
+        drop(locker);
+        let busy = observed?.err().ok_or_else(|| anyhow::anyhow!("contended DELETE unexpectedly succeeded"))?;
+        anyhow::ensure!(timeout(limit, repo.Select().OrderBy("Code").to_list_async()).await?? == vec![target(), sibling()],
+            "ERR-01a contended operation changed rows");
+        // Explicit subsequent operation after independently released lock.
+        timeout(limit, repo.delete_by_key_async(SqlParam::Text("ordinary-busy-key".into()))).await??;
+        anyhow::ensure!(timeout(limit, repo.Select().OrderBy("Code").to_list_async()).await?? == vec![sibling()],
+            "ERR-01a explicit post-release operation mismatch");
+        Ok(busy)
+    }.await;
+    if let Err(error) = timeout(limit, conn.close()).await.map_err(anyhow::Error::from).and_then(|result| result) {
+        dir.retain_unsettled();
+        return Err(error);
+    }
+    let busy = controls?;
+    let reopened = match timeout(limit, connect_sqlite(&path)).await {
+        Ok(result) => result?,
+        Err(error) => { dir.retain_unsettled(); return Err(error.into()); }
+    };
+    let DatabaseRef::Sqlite(reopened_conn) = &reopened else { anyhow::bail!("expected SQLite"); };
+    let reopened_conn = reopened_conn.clone();
+    let reader = GenericRepository::<TextRecord>::new(reopened);
+    let persisted = timeout(limit, reader.Select().OrderBy("Code").to_list_async()).await;
+    drop(reader);
+    if let Err(error) = timeout(limit, reopened_conn.close()).await.map_err(anyhow::Error::from).and_then(|result| result) {
+        dir.retain_unsettled();
+        return Err(error);
+    }
+    assert_eq!(persisted??, vec![sibling()]);
+    std::fs::remove_dir_all(&dir.0)?;
+    assert!(!dir.0.exists());
+    eprintln!("ERR-01a DELETE controls: bounded contention, exact rows, explicit post-release operation, reopen and cleanup completed");
+    err_01a::assert_classified::<SqliteDeleteError>(&busy, "SQLite DELETE database is busy",
+        &["ordinary-busy-key", "DeleteTexts", "err01a-delete.sqlite", "DELETE FROM", "database is locked"]);
+    Ok(())
 }

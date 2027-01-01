@@ -1,3 +1,6 @@
+#[path = "support/err_01a.rs"]
+mod err_01a;
+
 use rquery_orm::{connect_sqlite, Crud, DatabaseRef, Entity, GenericRepository, QueryExecutor, SqlParam};
 
 #[derive(Entity, Debug, PartialEq)]
@@ -191,14 +194,14 @@ async fn sqlite_update_prepare_and_constraint_errors_are_redacted() -> anyhow::R
     assert!(matches!(error.downcast_ref::<SqliteUpdateError>(), Some(SqliteUpdateError::Prepare)));
     conn.execute_batch("CREATE TABLE UpdateRecords (Id INTEGER PRIMARY KEY, Name TEXT, Quantity INTEGER CHECK (Quantity > 0), Active INTEGER, Note TEXT);
         INSERT INTO UpdateRecords VALUES (7, 'First', 3, 1, 'original');").await?;
-    let error = repo.update_async(&value).await.unwrap_err();
-    assert!(matches!(error.downcast_ref::<SqliteUpdateError>(), Some(SqliteUpdateError::Execute)));
-    assert!(!format!("{error:?}").contains("Fixture note"));
+    let constraint = repo.update_async(&value).await.unwrap_err();
+    assert!(!format!("{constraint:?}").contains("Fixture note"));
     assert_eq!(repo.Select().to_list_async().await?, vec![first()]);
     repo.update_async(&first()).await?;
     conn.close().await?;
     let error = repo.update_async(&first()).await.unwrap_err();
     assert!(matches!(error.downcast_ref::<SqliteBatchError>(), Some(SqliteBatchError::Unusable)));
+    err_01a::assert_classified::<SqliteUpdateError>(&constraint, "SQLite UPDATE constraint violation", &["Fixture note", "UpdateRecords", "UPDATE OR ABORT", "CHECK constraint failed"]);
     Ok(())
 }
 
@@ -400,6 +403,7 @@ async fn sqlite_update_typed_values_and_quoted_identifiers_preserve_sibling() ->
 
 #[tokio::test]
 async fn sqlite_update_conflict_policies_and_constraints_preserve_rows() -> anyhow::Result<()> {
+    let mut constraints = Vec::new();
     for ddl in [
         "CREATE TABLE UpdateRecords (Id INTEGER PRIMARY KEY, Name TEXT UNIQUE ON CONFLICT REPLACE, Quantity INTEGER, Active INTEGER NOT NULL REFERENCES Allowed(Id), Note TEXT);",
         "CREATE TABLE UpdateRecords (Id INTEGER PRIMARY KEY, Name TEXT UNIQUE ON CONFLICT IGNORE, Quantity INTEGER, Active INTEGER NOT NULL REFERENCES Allowed(Id), Note TEXT);",
@@ -411,20 +415,21 @@ async fn sqlite_update_conflict_policies_and_constraints_preserve_rows() -> anyh
         conn.execute_batch("INSERT INTO UpdateRecords VALUES (7, 'First', 3, 1, 'original'), (17, 'Second', 9, 0, NULL);").await?;
         let reader = GenericRepository::<Record>::new(DatabaseRef::Sqlite(conn.clone()));
         let error = reader.update_async(&Record { name: "Second".into(), ..first() }).await.unwrap_err();
-        assert!(matches!(error.downcast_ref::<SqliteUpdateError>(), Some(SqliteUpdateError::Execute)));
-        assert_eq!(error.to_string(), "SQLite UPDATE execution failed");
+        constraints.push(error);
         assert_eq!(reader.Select().OrderBy("Id").to_list_async().await?, vec![first(), second()]);
         let repo = GenericRepository::<Manual<6>>::new(DatabaseRef::Sqlite(conn.clone()));
         let error = repo.update_async(&Manual).await.unwrap_err();
-        assert!(matches!(error.downcast_ref::<SqliteUpdateError>(), Some(SqliteUpdateError::Execute)));
+        constraints.push(error);
         assert_eq!(reader.Select().OrderBy("Id").to_list_async().await?, vec![first(), second()]);
         let repo = GenericRepository::<Manual<7>>::new(db);
         let error = repo.update_async(&Manual).await.unwrap_err();
-        assert!(matches!(error.downcast_ref::<SqliteUpdateError>(), Some(SqliteUpdateError::Execute)));
-        assert_eq!(error.to_string(), "SQLite UPDATE execution failed");
+        constraints.push(error);
         assert_eq!(reader.Select().OrderBy("Id").to_list_async().await?, vec![first(), second()]);
         reader.update_async(&Record { name: "Valid".into(), ..first() }).await?;
         assert_eq!(reader.Select().OrderBy("Id").to_list_async().await?, vec![Record { name: "Valid".into(), ..first() }, second()]);
+    }
+    for constraint in &constraints {
+        err_01a::assert_classified::<SqliteUpdateError>(constraint, "SQLite UPDATE constraint violation", &["UpdateRecords", "UPDATE OR ABORT", "UNIQUE constraint failed", "NOT NULL constraint failed", "FOREIGN KEY constraint failed"]);
     }
     Ok(())
 }
@@ -684,6 +689,7 @@ async fn sqlite_update_composite_nonunique_reports_count_after_matching_writes()
 
 #[tokio::test]
 async fn sqlite_update_composite_conflicts_and_trigger_ignore_preserve_rows() -> anyhow::Result<()> {
+    let mut constraints = Vec::new();
     for policy in ["REPLACE","IGNORE"] {
         let db = connect_sqlite(":memory:").await?;
         let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
@@ -694,11 +700,13 @@ async fn sqlite_update_composite_conflicts_and_trigger_ignore_preserve_rows() ->
         repo.update_async(&pair(7,"B","Skipped")).await?;
         assert_eq!(repo.Select().OrderBy("PartA, PartB").to_list_async().await?,vec![pair(7,"A","North"),pair(7,"B","South"),pair(17,"B","East")]);
         let error = repo.update_async(&pair(7,"B","North")).await.unwrap_err();
-        assert!(matches!(error.downcast_ref::<SqliteUpdateError>(),Some(SqliteUpdateError::Execute)));
-        assert_eq!(error.to_string(),"SQLite UPDATE execution failed");
+        constraints.push(error);
         assert_eq!(repo.Select().OrderBy("PartA, PartB").to_list_async().await?,vec![pair(7,"A","North"),pair(7,"B","South"),pair(17,"B","East")]);
         repo.update_async(&pair(7,"B","Recovered")).await?;
         assert_eq!(repo.Select().OrderBy("PartA, PartB").to_list_async().await?,vec![pair(7,"A","North"),pair(7,"B","Recovered"),pair(17,"B","East")]);
+    }
+    for constraint in &constraints {
+        err_01a::assert_classified::<SqliteUpdateError>(constraint, "SQLite UPDATE constraint violation", &["CompositeUpdateRecords", "UPDATE OR ABORT", "UNIQUE constraint failed"]);
     }
     Ok(())
 }
@@ -750,5 +758,94 @@ async fn sqlite_update_composite_preserves_adjacent_terminal_boundaries() -> any
     let error = repo.insert_returning_id_async(&changed).await.unwrap_err();
     assert!(matches!(error.downcast_ref::<rquery_orm::SqliteInsertError>(),Some(rquery_orm::SqliteInsertError::GeneratedKeyRequired)));
     assert_eq!(repo.Select().OrderBy("PartA, PartB").to_list_async().await?,expected());
+    Ok(())
+}
+
+// Ordinary local contention, using the existing explicit-INSERT fixture discipline.
+#[tokio::test]
+async fn sqlite_update_explicit_key_distinguishes_busy() -> anyhow::Result<()> {
+    use std::time::Duration;
+    use tokio::time::timeout;
+    let limit = Duration::from_secs(15);
+    struct Directory(std::path::PathBuf, bool);
+    impl Directory {
+        // A timed-out open or unconfirmed close may still own the database.
+        // Keep the isolated fixture files, but release the owned path normally.
+        fn retain_unsettled(&mut self) {
+            self.1 = false;
+        }
+    }
+    impl Drop for Directory {
+        fn drop(&mut self) {
+            if self.1 {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+    }
+    let path = std::env::temp_dir().join(format!(
+        "rquery-err01a-update-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()
+    ));
+    std::fs::create_dir(&path)?;
+    let mut dir = Directory(path, true);
+    let path = dir.0.join("err01a-update.sqlite");
+    let db = match timeout(limit, connect_sqlite(&path)).await {
+        Ok(result) => result?,
+        Err(error) => { dir.retain_unsettled(); return Err(error.into()); }
+    };
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    let conn = conn.clone();
+    let changed = || Record { name: "ordinary-busy-value".into(), quantity: 8, ..first() };
+    let controls: anyhow::Result<_> = async {
+        timeout(limit, conn.execute_batch("CREATE TABLE UpdateRecords (Id INTEGER PRIMARY KEY, Name TEXT NOT NULL, Quantity INTEGER NOT NULL, Active INTEGER NOT NULL, Note TEXT); INSERT INTO UpdateRecords VALUES (7, 'First', 3, 1, 'original'), (17, 'Second', 9, 0, NULL);")).await??;
+        timeout(limit, conn.execute_batch("PRAGMA busy_timeout=0;
+            CREATE TEMP TABLE TimeoutCheck (N INTEGER NOT NULL CHECK(N=0));
+            INSERT INTO TimeoutCheck SELECT timeout FROM pragma_busy_timeout;
+            CREATE TEMP TABLE TimeoutCount (N INTEGER NOT NULL CHECK(N=1));
+            INSERT INTO TimeoutCount SELECT count(*) FROM TimeoutCheck;")).await??;
+        let repo = GenericRepository::<Record>::new(db);
+        anyhow::ensure!(timeout(limit, repo.Select().OrderBy("Id").to_list_async()).await?? == vec![first(), second()],
+            "ERR-01a initial rows mismatch");
+        // Independent ordinary repository-local lock, without mutation.
+        let mut locker = rusqlite::Connection::open(&path)?;
+        locker.busy_timeout(Duration::ZERO)?;
+        let lock = locker.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let observed = timeout(limit, repo.update_async(&changed())).await;
+        lock.rollback()?;
+        drop(locker);
+        let busy = observed?.err().ok_or_else(|| anyhow::anyhow!("contended UPDATE unexpectedly succeeded"))?;
+        anyhow::ensure!(timeout(limit, repo.Select().OrderBy("Id").to_list_async()).await?? == vec![first(), second()],
+            "ERR-01a contended operation changed rows");
+        // Explicit subsequent operation after independently released lock.
+        timeout(limit, repo.update_async(&changed())).await??;
+        anyhow::ensure!(timeout(limit, repo.Select().OrderBy("Id").to_list_async()).await?? == vec![changed(), second()],
+            "ERR-01a explicit post-release operation mismatch");
+        Ok(busy)
+    }.await;
+    if let Err(error) = timeout(limit, conn.close()).await.map_err(anyhow::Error::from).and_then(|result| result) {
+        dir.retain_unsettled();
+        return Err(error);
+    }
+    let busy = controls?;
+    let reopened = match timeout(limit, connect_sqlite(&path)).await {
+        Ok(result) => result?,
+        Err(error) => { dir.retain_unsettled(); return Err(error.into()); }
+    };
+    let DatabaseRef::Sqlite(reopened_conn) = &reopened else { anyhow::bail!("expected SQLite"); };
+    let reopened_conn = reopened_conn.clone();
+    let reader = GenericRepository::<Record>::new(reopened);
+    let persisted = timeout(limit, reader.Select().OrderBy("Id").to_list_async()).await;
+    drop(reader);
+    if let Err(error) = timeout(limit, reopened_conn.close()).await.map_err(anyhow::Error::from).and_then(|result| result) {
+        dir.retain_unsettled();
+        return Err(error);
+    }
+    assert_eq!(persisted??, vec![changed(), second()]);
+    std::fs::remove_dir_all(&dir.0)?;
+    assert!(!dir.0.exists());
+    eprintln!("ERR-01a UPDATE controls: bounded contention, exact rows, explicit post-release operation, reopen and cleanup completed");
+    err_01a::assert_classified::<SqliteUpdateError>(&busy, "SQLite UPDATE database is busy",
+        &["ordinary-busy-value", "UpdateRecords", "err01a-update.sqlite", "UPDATE OR ABORT", "database is locked"]);
     Ok(())
 }
