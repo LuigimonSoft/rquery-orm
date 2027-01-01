@@ -81,11 +81,19 @@ async fn sqlite_repository_transaction_commit_persists_after_reopen() -> anyhow:
     Ok(())
 }
 
+fn scoped_constraint_disposition(error: &anyhow::Error) -> &'static str {
+    match (error.downcast_ref::<SqliteInsertError>(), error.to_string().as_str(), error.chain().count()) {
+        (Some(SqliteInsertError::ConstraintViolation), "SQLite INSERT constraint violation", 1) => "EXPECTED_CONSTRAINT",
+        (Some(SqliteInsertError::Execute), "SQLite INSERT execution failed", 1) => "HISTORICAL_EXECUTE",
+        _ => "UNCLASSIFIED",
+    }
+}
+
 #[tokio::test]
 async fn sqlite_repository_transaction_fk_error_rolls_back() -> anyhow::Result<()> {
     let dir = TempDirectory::new()?;
     let path = dir.0.join("rollback.sqlite");
-    {
+    let error = {
         let conn = open(&path).await?;
         setup(&conn).await?;
         let parents = GenericRepository::<Parent>::new(DatabaseRef::Sqlite(conn.clone()));
@@ -100,21 +108,23 @@ async fn sqlite_repository_transaction_fk_error_rolls_back() -> anyhow::Result<(
             tx.repository::<Child>().insert_async(&child(10, 999)).await?;
             Ok(())
         })).await.expect_err("the child must violate the physical foreign key");
-        assert!(matches!(error.downcast_ref::<SqliteInsertError>(), Some(SqliteInsertError::Execute)),
-            "expected SQLite execution error, got {error:?}");
 
         // Same connection must still accept valid writes. Use different IDs
         // so an erroneous persisted parent cannot mask the atomicity assertion.
         parents.insert_async(&parent(2)).await?;
         children.insert_async(&child(20, 2)).await?;
         conn.close().await?;
-    }
+        error
+    };
     let conn = open(&path).await?;
     let (parents, children) = rows(&conn).await?;
     conn.close().await?;
     assert_eq!(children, vec![child(20, 2)], "invalid child must not persist; valid control must persist");
     assert_eq!(parents, vec![parent(2), parent(50)],
         "the first transaction insert must be rolled back, not persisted");
+    let disposition = scoped_constraint_disposition(&error);
+    eprintln!("ERR-02 F01_ROLLBACK_FK {disposition} STATE_RECOVERY_REOPEN_VERIFIED");
+    assert_eq!(disposition, "EXPECTED_CONSTRAINT", "ERR-02 F01 expected scoped constraint category");
     Ok(())
 }
 
@@ -126,17 +136,21 @@ async fn sqlite_transaction_caught_errors_distinguish_abort_and_implicit_rollbac
     let conn = open(&path).await?;
     setup(&conn).await?;
     conn.execute_batch("CREATE TRIGGER abort_scope BEFORE INSERT ON TxParents WHEN NEW.Id = 99 BEGIN SELECT RAISE(ROLLBACK, 'private'); END;").await?;
-    conn.transaction(|tx| Box::pin(async move {
+    conn.execute_batch("CREATE UNIQUE INDEX TxParentsNameUnique ON TxParents(Name);").await?;
+    let (fk_error, primary_error, unique_error) = conn.transaction(|tx| Box::pin(async move {
         tx.repository::<Parent>().insert_async(&parent(1)).await?;
-        let error = tx.repository::<Child>().insert_async(&child(10, 999)).await.unwrap_err();
-        assert!(matches!(error.downcast_ref::<SqliteInsertError>(), Some(SqliteInsertError::Execute)));
+        let fk_error = tx.repository::<Child>().insert_async(&child(10, 999)).await.unwrap_err();
+        let primary_error = tx.repository::<Parent>().insert_async(&Parent { id: 1, name: "Duplicate primary key".into() }).await.unwrap_err();
+        let unique_error = tx.repository::<Parent>().insert_async(&Parent { id: 4, name: "Parent 1".into() }).await.unwrap_err();
         tx.repository::<Child>().insert_async(&child(10, 1)).await?;
-        Ok(())
+        Ok((fk_error, primary_error, unique_error))
     })).await?;
     let error = conn.transaction(|tx| Box::pin(async move {
         tx.repository::<Parent>().insert_async(&parent(2)).await?;
         let error = tx.repository::<Parent>().insert_async(&parent(99)).await.unwrap_err();
         assert!(matches!(error.downcast_ref::<SqliteInsertError>(), Some(SqliteInsertError::Execute)));
+        assert_eq!(error.to_string(), "SQLite INSERT execution failed");
+        assert_eq!(error.chain().count(), 1);
         let error = tx.repository::<Parent>().insert_async(&parent(3)).await.unwrap_err();
         assert!(matches!(error.downcast_ref::<SqliteTransactionError>(), Some(SqliteTransactionError::Inactive)));
         Ok(())
@@ -146,6 +160,16 @@ async fn sqlite_transaction_caught_errors_distinguish_abort_and_implicit_rollbac
     let conn = open(&path).await?;
     assert_eq!(rows(&conn).await?, (vec![parent(1)], vec![child(10, 1)]));
     conn.close().await?;
+    // Compare all three intended categories only after both transaction outcomes and reopen.
+    let mut accepted = 0;
+    for (case, error) in [("F02_CAUGHT_FK", fk_error), ("F03_DUPLICATE_PK", primary_error), ("F04_DUPLICATE_UNIQUE", unique_error)] {
+        let disposition = scoped_constraint_disposition(&error);
+        if disposition == "EXPECTED_CONSTRAINT" {
+            accepted += 1;
+        }
+        eprintln!("ERR-02 {case} {disposition} STATE_COMMIT_REOPEN_VERIFIED");
+    }
+    assert_eq!(accepted, 3, "ERR-02 F02-F04 expected scoped constraint categories");
     Ok(())
 }
 
@@ -208,13 +232,15 @@ async fn sqlite_transaction_shared_clone_waits_and_survives_rollback() -> anyhow
     assert!(futures::poll!(&mut read).is_pending(), "ordinary read entered reserved scope");
     release_tx.send(()).unwrap();
     let error = transaction.await?.unwrap_err();
-    assert!(matches!(error.downcast_ref::<SqliteInsertError>(), Some(SqliteInsertError::Execute)));
     write.await?;
     assert_eq!(read.await?, (vec![parent(2)], vec![]));
     conn.close().await?;
     let conn = open(&path).await?;
     assert_eq!(rows(&conn).await?, (vec![parent(2)], vec![]));
     conn.close().await?;
+    let disposition = scoped_constraint_disposition(&error);
+    eprintln!("ERR-02 F05_WAITER_FK {disposition} STATE_WAITERS_REOPEN_VERIFIED");
+    assert_eq!(disposition, "EXPECTED_CONSTRAINT", "ERR-02 F05 expected scoped constraint category");
     Ok(())
 }
 

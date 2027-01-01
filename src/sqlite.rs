@@ -403,8 +403,21 @@ impl SqliteConnection {
 }
 
 fn execute_insert(connection: &Connection, sql: String, params: Vec<SqlParam>) -> Result<()> {
-    // The transaction repository retains its existing error contract.
-    execute_insert_with_error_mapping(connection, sql, params, |_, fallback| fallback)
+    execute_insert_with_error_mapping(connection, sql, params, |error, fallback| {
+        match (fallback, error) {
+            (SqliteInsertError::Execute, rusqlite::Error::SqliteFailure(native, _))
+                if matches!(
+                    native.extended_code,
+                    rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY
+                        | rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY
+                        | rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE
+                ) =>
+            {
+                SqliteInsertError::ConstraintViolation
+            }
+            (fallback, _) => fallback,
+        }
+    })
 }
 
 fn explicit_insert_error(error: rusqlite::Error, fallback: SqliteInsertError) -> SqliteInsertError {
