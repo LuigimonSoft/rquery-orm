@@ -423,6 +423,9 @@ fn execute_insert_with_error_mapping(
 mod transaction;
 pub use transaction::{SqliteTransaction, SqliteTransactionError, SqliteTransactionRepository};
 
+mod migrations;
+pub use migrations::SqliteMigrationError;
+
 #[cfg(test)]
 mod explicit_insert_error_tests {
     use super::*;
