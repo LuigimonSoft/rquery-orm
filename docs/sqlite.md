@@ -2,7 +2,7 @@
 
 ## Status and installation
 
-This guide describes Unreleased development source at `f6fa7b6edecd4e07d45ade47b9a496ed6b9e1c2b`, not a published package. See [README](../README.md) and [changelog](../CHANGELOG.md).
+This guide describes Unreleased development source at `c65409b6408db087d392428cd067afc84a268da8`, not a published package. See [README](../README.md) and [changelog](../CHANGELOG.md).
 
 ```toml
 [dependencies]
@@ -350,7 +350,7 @@ PostgreSQL and SQL Server have no separate RQuery-owned engine error enum in thi
 
 Ordinary SQLite explicit-key INSERT distinguishes `SqliteInsertError::Busy` (native primary BUSY) and `SqliteInsertError::ConstraintViolation` (native primary CONSTRAINT, including extended constraint codes). These categories are redacted and do not retain the native error as source. LOCKED is not established as Busy by this contract. Ordinary SQLite explicit-key UPDATE and key/entity DELETE distinguish the same native primary categories in their respective typed error families, without retaining raw native diagnostics. Other prepare/execute failures retain their stage-specific error. LOCKED remains distinct from BUSY. These categories do not apply to returning-id or scoped INSERT, and no automatic retry is added. Transaction reentry, nesting, inactive scope and cleanup failures are separate from ordinary INSERT classification. Mapping failures are not missing rows; affected-row failures are not rollback guarantees.
 
-Redaction is not a universal guarantee for application logs or all database errors. AC-008 is not accepted by this guide.
+Redaction is not a universal guarantee for application logs or all database errors. The catalogue contains 77 distinct documentation IDs, including the four approved ordinary UPDATE/DELETE categories (2109–2112); the previous 73 IDs remain allocated. AC-008 remains partial: ordinary SQLite explicit-key write classification and invalid mapping are evidenced, but returning-id and scoped INSERT are not part of this classification, native server-error compatibility remains separate, and all-terminal redaction and private source preservation are not established.
 
 ## Schema and migrations
 
@@ -373,15 +373,15 @@ Application supplies physical schema and constraints. Trusted constant SQL batch
 
 ## Verification evidence
 
-Existing postmerge [CI #328](https://github.com/LuigimonSoft/rquery-orm/actions/runs/50886150982) at `f6fa7b6edecd4e07d45ade47b9a496ed6b9e1c2b`: 5/5 successful jobs, Sonar Quality Gate PASSED. No new execution for this draft.
+Postmerge [CI #386](https://github.com/LuigimonSoft/rquery-orm/actions/runs/53108599273) at `c65409b6408db087d392428cd067afc84a268da8`: 5/5 successful jobs, Sonar Quality Gate PASSED. This is the merged [PR #45](https://github.com/LuigimonSoft/rquery-orm/pull/45) baseline. No additional execution is claimed by this guide.
 
 | Job | Result | Log |
 |---|---|---|
-| SQLite Linux | SUCCESS | [157070205738](https://github.com/LuigimonSoft/rquery-orm/actions/runs/50886150982/job/157070205738) |
-| SQLite macOS | SUCCESS | [157070205505](https://github.com/LuigimonSoft/rquery-orm/actions/runs/50886150982/job/157070205505) |
-| SQLite Windows | SUCCESS | [157070205678](https://github.com/LuigimonSoft/rquery-orm/actions/runs/50886150982/job/157070205678) |
-| Servers | SUCCESS | [157070205070](https://github.com/LuigimonSoft/rquery-orm/actions/runs/50886150982/job/157070205070) |
-| Sonar | SUCCESS | [157071748600](https://github.com/LuigimonSoft/rquery-orm/actions/runs/50886150982/job/157071748600) |
+| SQLite Linux | SUCCESS | [164457248149](https://github.com/LuigimonSoft/rquery-orm/actions/runs/53108599273/job/164457248149) |
+| SQLite macOS | SUCCESS | [164457248398](https://github.com/LuigimonSoft/rquery-orm/actions/runs/53108599273/job/164457248398) |
+| SQLite Windows | SUCCESS | [164457248428](https://github.com/LuigimonSoft/rquery-orm/actions/runs/53108599273/job/164457248428) |
+| Servers | SUCCESS | [164457248460](https://github.com/LuigimonSoft/rquery-orm/actions/runs/53108599273/job/164457248460) |
+| Sonar | SUCCESS | [164458263578](https://github.com/LuigimonSoft/rquery-orm/actions/runs/53108599273/job/164458263578) |
 
 | Executed SQLite suite | Linux | macOS | Windows |
 |---|---:|---:|---:|
@@ -396,13 +396,15 @@ Existing postmerge [CI #328](https://github.com/LuigimonSoft/rquery-orm/actions/
 | it_sqlite_dictionary | 22 | 22 | 22 |
 | it_sqlite_insert | 34 | 34 | 34 |
 | it_sqlite_get_by_key | 12 | 12 | 12 |
-| it_sqlite_update | 20 | 20 | 20 |
-| it_sqlite_delete | 13 | 13 | 13 |
+| it_sqlite_update | 21 | 21 | 21 |
+| it_sqlite_delete | 14 | 14 | 14 |
 | it_sqlite_delete_entity | 20 | 20 | 20 |
 | it_sqlite_insert_returning_id | 20 | 20 | 20 |
 | unit_sqlite_create_table_prototype | 8 | 8 | 8 |
 
-Zero failures in listed executions. Private transaction selector filters one test per OS; not full library execution. Connection count difference not independently explained. Nine public transaction cases per OS are included in INSERT counts: commit/reopen, FK rollback, caught errors/implicit rollback, reentry/nesting, shared reservation, cancellation/unwind, commit failure/reuse, contention and busy timeout/reset. Do not double-count these 27 executions. Prototype counts do not establish public migration support.
+Zero failures in listed executions. Private transaction selector filters three tests per OS; not full library execution. The connection target includes the Unix-only `sqlite_file_prefix_is_literal` (`#[cfg(unix)]`), observed passing on Linux (log line 1150) and macOS (line 1050), not applicable on Windows. The other connection counts match the recorded platform results. Nine public transaction cases per OS are included in INSERT counts: commit/reopen, FK rollback, caught errors/implicit rollback, reentry/nesting, shared reservation, cancellation/unwind, commit failure/reuse, contention and busy timeout/reset. Do not double-count these 27 executions. Prototype counts do not establish public migration support.
+
+ERR-01a evidence: all 21 UPDATE, 14 key DELETE and 20 entity DELETE target tests passed on each OS (165 target executions, including 24 executions of the eight directed ordinary error cases; do not add them again). The mapping target passed 5/5 on each OS, including `sqlite_rejects_invalid_values_and_redacts_payload` (Linux log line 1249, macOS 1145, Windows 1123). Ordinary INSERT retains the prior `sqlite_insert_explicit_key_distinguishes_busy_and_constraint` case. The general job passed 13 library tests, including both supplemental typed UPDATE/DELETE classification tests (lines 1242–1243; 28 internal checks, not 28 independent test results). No returning-id, scoped INSERT or server-native error-category expansion is implied. The reliability, security and maintainability ratings were 1, new-code coverage 96.0%, duplication 0.0%, and security hotspots reviewed 100.0%; all six quality conditions passed.
 
 Real server services: `it_pg` 10/10 and `it_mssql` 11/11. Workflow service configurations specify PostgreSQL 16 and SQL Server 2022; exact runtime versions were not independently checked in this run. Workflow explicitly runs ignored integration tests. Existing regression sources include ordinary queries/writes, simple and composite key behavior, backend rejection and validation. Suite success is not equivalent common acceptance.
 
@@ -418,8 +420,12 @@ Real server services: `it_pg` 10/10 and `it_mssql` 11/11. Workflow service confi
 
 Historical RED/GREEN milestones in [contract history](../tests/sqlite_contract/README.md) and [transaction contract](../tests/sqlite_contract/transactions.md) are not current failures or substitutes for current evidence. Missing equivalent tests do not prove failure. New assembled examples remain uncompiled.
 
+### Release-readiness limitations
+
+[PR #43](https://github.com/LuigimonSoft/rquery-orm/pull/43) established the published-package compatibility baseline and version proposal; it did not approve release. Still pending: assembled documentation examples and doctests, an isolated package-consumer test with only declared dependencies, macro compatibility against the published ORM and the candidate pair, supported minimum Rust and bundled SQLite policy, a current approved dependency audit on the release graph, and an owner-approved coordinated version and distribution decision. Green CI is not an audit, a package-consumer acceptance result or a release authorization. Keep the current MIT terms. No version, dependency, lockfile, tag or publication change is proposed here.
+
 ## References and acceptance
 
-Exact [baseline tree](https://github.com/LuigimonSoft/rquery-orm/tree/f6fa7b6edecd4e07d45ade47b9a496ed6b9e1c2b). Compare [manifest](../Cargo.toml), [exports](../src/lib.rs), [connections](../src/db.rs), [repository](../src/repository.rs), [generic repository](../src/infrastructure/generic_repository.rs), [SQLite](../src/sqlite.rs), [transactions](../src/sqlite/transaction.rs), [mapping](../src/sqlite_mapping.rs), [query](../src/query.rs), [derive](../rquery-orm-macros/src/lib.rs), [tests](../tests/), [PostgreSQL](../tests/it_pg.rs), [SQL Server](../tests/it_mssql.rs), and [workflow](../.github/workflows/ci.yml).
+Exact [baseline tree](https://github.com/LuigimonSoft/rquery-orm/tree/c65409b6408db087d392428cd067afc84a268da8). Compare [manifest](../Cargo.toml), [exports](../src/lib.rs), [connections](../src/db.rs), [repository](../src/repository.rs), [generic repository](../src/infrastructure/generic_repository.rs), [SQLite](../src/sqlite.rs), [transactions](../src/sqlite/transaction.rs), [mapping](../src/sqlite_mapping.rs), [query](../src/query.rs), [derive](../rquery-orm-macros/src/lib.rs), [tests](../tests/), [PostgreSQL](../tests/it_pg.rs), [SQL Server](../tests/it_mssql.rs), and [workflow](../.github/workflows/ci.yml).
 
 This guide contributes to RF-012 and AC-009 inventory. It does not close either requirement, AC-008 or [issue #6](https://github.com/LuigimonSoft/rquery-orm/issues/6), authorize release or expand the ORM contract.
