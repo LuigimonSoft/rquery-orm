@@ -274,8 +274,12 @@ impl SqliteConnection {
         self.reject_reentry()?;
         let guard = self.inner.clone().lock_owned().await;
         let permit = BLOCKING_JOBS.acquire().await.map_err(|_| SqliteInsertError::WorkerUnavailable)?;
+        #[cfg(test)]
+        let hooks = self.transaction_hooks.clone();
         tokio::task::spawn_blocking(move || -> Result<()> {
             let _permit = permit;
+            #[cfg(test)]
+            hooks.pause(transaction::test_support::Phase::OrdinaryInsert);
             let connection = guard.0.as_ref().ok_or(SqliteBatchError::Unusable)?;
             execute_insert_with_error_mapping(connection, sql, params, explicit_insert_error)
         }).await.map_err(|_| SqliteInsertError::Worker)?
