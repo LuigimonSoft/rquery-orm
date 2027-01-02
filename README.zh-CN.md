@@ -464,7 +464,98 @@ fn main() {
 }
 ```
 
-对于每个存在的字符串，错误顺序为必填/条件存在性/空字符串、最大长度、最小长度、正则、`not_blank`、`one_of`、`starts_with`、`ends_with`、`contains`，最后是启用的 custom。数值界限先于 custom。独立检查可能返回多个消息；可选值缺失时仅遵循存在性规则。人工输入的姓名优先使用 `not_blank`，有限状态使用成员检查，字面模式使用简单谓词。在应用边界验证并保留数据库约束。不要在公开日志中记录含应用自定义数据的原始消息。这些增量尚未实现通用条件谓词、async 验证器、Decimal 精度/小数位数和结构化错误对象。
+#### 同一结构体的字段比较
+
+使用 `greater_than_field`、`greater_than_or_equal_field`、`less_than_field`、`less_than_or_equal_field` 对直接 `i32` 或 `i64` 字段及其直接 `Option` 形式进行有序比较。`equal_to_field` 和 `not_equal_to_field` 还支持直接 `String` 和 `bool` 及其直接 `Option` 形式。两个字段必须具有相同的受支持内部类型；支持直接/直接、直接/可选、可选/直接、可选/可选操作数。不进行类型转换。每条规则仅在两个值都存在时比较；任一值为 `None` 时跳过该比较，原有存在性规则（包括 `required`、`required_when` 和 `allow_null`）仍分别执行。存在的空字符串参与比较；字符串精确比较，不裁剪空白、不改变大小写、不进行 Unicode 规范化，也不修改原值。
+
+每个比较引用同一结构体中另一个普通非关系字段，使用其确切 Rust 字段名而非映射列名。支持向前、向后引用和普通 Unicode 标识符。拒绝 raw 标识符、限定路径、空白、自引用或未知引用、不同名称的别名以及限定类型；宏识别受支持的类型语法拼写，无法证明语义名称解析或拒绝所有被遮蔽的类型名。每个运算符及对应可选无后缀字符串字面量 `error_<operator>_field`（例如 `error_equal_to_field`）最多出现一次；消息要求启用规则。不同规则彼此独立，即使矛盾或相互引用，也不递归遍历依赖。默认消息使用映射左列名、比较短语和确切右侧 Rust 字段名，绝不包含字段值。显式消息替换默认消息。
+
+##### 字段的有序比较
+
+```rust
+use rquery_orm::{Entity, Validatable};
+
+#[derive(Entity)]
+#[table(name = "Limits")]
+struct Limits {
+    #[key(is_identity = true)]
+    id: i32,
+    minimum: i32,
+    #[column(allow_null = true)]
+    maximum: Option<i32>,
+    #[column(greater_than_field = "minimum", less_than_or_equal_field = "maximum")]
+    value: i32,
+    strict_max: i32,
+    #[column(allow_null = true, greater_than_or_equal_field = "minimum",
+             less_than_field = "strict_max")]
+    optional: Option<i32>,
+}
+
+fn main() {
+    let mut limits = Limits { id: 1, minimum: 1, maximum: None,
+        value: 2, strict_max: 5, optional: None };
+    assert!(limits.validate().is_ok());
+
+    limits.value = 1;
+    limits.maximum = Some(0);
+    limits.optional = Some(5);
+    assert_eq!(limits.validate().unwrap_err(), vec![
+        "value must be greater than field minimum".to_string(),
+        "value must be less than or equal to field maximum".to_string(),
+        "optional must be less than field strict_max".to_string(),
+    ]);
+
+    limits.value = 2;
+    limits.maximum = Some(5);
+    limits.optional = Some(0);
+    assert_eq!(limits.validate().unwrap_err(), vec![
+        "optional must be greater than or equal to field minimum".to_string(),
+    ]);
+}
+```
+
+##### 字段相等与不等
+
+```rust
+use rquery_orm::{Entity, Validatable};
+
+#[derive(Entity)]
+#[table(name = "Requests")]
+struct Request {
+    #[key(is_identity = true)]
+    id: i32,
+    #[column(name = "Code", required, equal_to_field = "confirmation",
+             error_equal_to_field = "Codes differ", not_equal_to_field = "reserved")]
+    code: String,
+    #[column(allow_null = true)]
+    confirmation: Option<String>,
+    reserved: String,
+    #[column(equal_to_field = "expected")]
+    accepted: bool,
+    expected: bool,
+}
+
+fn main() {
+    let mut request = Request { id: 1, code: "A".into(),
+        confirmation: None, reserved: "B".into(), accepted: true, expected: true };
+    assert!(request.validate().is_ok());
+
+    request.code = "".into();
+    request.confirmation = Some("X".into());
+    request.reserved = "".into();
+    request.accepted = false;
+    assert_eq!(request.validate().unwrap_err(), vec![
+        "Code is required".to_string(),
+        "Codes differ".to_string(),
+        "Code must not be equal to field reserved".to_string(),
+        "accepted must be equal to field expected".to_string(),
+    ]);
+}
+```
+
+这些规则为显式启用规则，仅对内存中的实体执行。日期比较、Decimal 精度/小数位数、其他数值类型及任意谓词不属于本次增量。这些规则不是数据库约束。
+
+对于每个存在的字符串，错误顺序为必填/条件存在性/空字符串、最大长度、最小长度、正则、`not_blank`、`one_of`、`starts_with`、`ends_with`、`contains`，随后是已启用的字段比较（固定顺序 GT/GTE/LT/LTE/EQ/NE），最后是 custom。数值界限也先于字段比较和 custom。独立检查可能返回多个消息；可选值缺失时仅遵循存在性规则。人工输入的姓名优先使用 `not_blank`，有限状态使用成员检查，字面模式使用简单谓词。在应用边界验证并保留数据库约束。不要在公开日志中记录含应用自定义数据的原始消息。这些增量尚未实现通用条件谓词、async 验证器、Decimal 精度/小数位数和结构化错误对象。
 
 #### 仓储验证与 SQLite 错误
 

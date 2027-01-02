@@ -464,7 +464,98 @@ fn main() {
 }
 ```
 
-Para cada cadena presente, el orden de errores es presencia obligatoria/condicional/vacío, longitud máxima, longitud mínima, regex, `not_blank`, `one_of`, `starts_with`, `ends_with`, `contains` y después custom si está habilitado. Las cotas numéricas preceden a custom. Las comprobaciones independientes pueden producir varios mensajes; los valores opcionales ausentes siguen solo las reglas de presencia. Prefiere `not_blank` para nombres escritos por personas, pertenencia para estados finitos y predicados simples para patrones literales. Valida en el límite de la aplicación y conserva las restricciones de la base. No registres mensajes originales con datos definidos por la aplicación en registros públicos. Los predicados condicionales generales, validadores async, precisión/escala Decimal y objetos de error estructurados no están implementados por estos incrementos.
+#### Comparaciones entre campos de la misma estructura
+
+Usa `greater_than_field`, `greater_than_or_equal_field`, `less_than_field`, `less_than_or_equal_field` para comparaciones ordenadas de campos directos `i32` o `i64` y sus formas directas `Option`. `equal_to_field` y `not_equal_to_field` admiten también `String` y `bool` directos y sus formas directas `Option`. Ambos campos deben tener el mismo tipo interno admitido; se permiten operandos directo/directo, directo/opcional, opcional/directo y opcional/opcional. No hay conversiones. Cada regla compara solo cuando ambos valores están presentes. Si alguno es `None`, omite esa comparación; las reglas de presencia existentes (incluidos `required`, `required_when` y `allow_null`) siguen aplicándose de forma independiente. Las cadenas vacías presentes participan; las cadenas se comparan exactamente, sin recortar espacios, cambiar mayúsculas, normalizar Unicode ni mutar.
+
+Cada comparación referencia otro campo ordinario no relacional de la misma estructura, por su nombre exacto de campo Rust, no el nombre de columna mapeado. Se admiten referencias hacia adelante y atrás e identificadores Unicode ordinarios. Se rechazan identificadores raw, rutas calificadas, espacios, autorreferencias o referencias desconocidas, alias con nombre distinto y tipos calificados; la macro reconoce las grafías sintácticas admitidas y no puede demostrar la resolución semántica del nombre ni rechazar todo nombre de tipo ocultado. Cada operador y su literal opcional correspondiente `error_<operator>_field` sin sufijo (por ejemplo `error_equal_to_field`) puede aparecer una vez; el mensaje requiere su regla. Las reglas distintas son independientes aunque sean contradictorias o recíprocas, sin recursión de dependencias. Los mensajes predeterminados usan el nombre de columna izquierda mapeado, la frase de comparación y el nombre exacto del campo Rust derecho, nunca valores de campos. El mensaje explícito sustituye al predeterminado.
+
+##### Comparaciones ordenadas entre campos
+
+```rust
+use rquery_orm::{Entity, Validatable};
+
+#[derive(Entity)]
+#[table(name = "Limits")]
+struct Limits {
+    #[key(is_identity = true)]
+    id: i32,
+    minimum: i32,
+    #[column(allow_null = true)]
+    maximum: Option<i32>,
+    #[column(greater_than_field = "minimum", less_than_or_equal_field = "maximum")]
+    value: i32,
+    strict_max: i32,
+    #[column(allow_null = true, greater_than_or_equal_field = "minimum",
+             less_than_field = "strict_max")]
+    optional: Option<i32>,
+}
+
+fn main() {
+    let mut limits = Limits { id: 1, minimum: 1, maximum: None,
+        value: 2, strict_max: 5, optional: None };
+    assert!(limits.validate().is_ok());
+
+    limits.value = 1;
+    limits.maximum = Some(0);
+    limits.optional = Some(5);
+    assert_eq!(limits.validate().unwrap_err(), vec![
+        "value must be greater than field minimum".to_string(),
+        "value must be less than or equal to field maximum".to_string(),
+        "optional must be less than field strict_max".to_string(),
+    ]);
+
+    limits.value = 2;
+    limits.maximum = Some(5);
+    limits.optional = Some(0);
+    assert_eq!(limits.validate().unwrap_err(), vec![
+        "optional must be greater than or equal to field minimum".to_string(),
+    ]);
+}
+```
+
+##### Igualdad y desigualdad entre campos
+
+```rust
+use rquery_orm::{Entity, Validatable};
+
+#[derive(Entity)]
+#[table(name = "Requests")]
+struct Request {
+    #[key(is_identity = true)]
+    id: i32,
+    #[column(name = "Code", required, equal_to_field = "confirmation",
+             error_equal_to_field = "Codes differ", not_equal_to_field = "reserved")]
+    code: String,
+    #[column(allow_null = true)]
+    confirmation: Option<String>,
+    reserved: String,
+    #[column(equal_to_field = "expected")]
+    accepted: bool,
+    expected: bool,
+}
+
+fn main() {
+    let mut request = Request { id: 1, code: "A".into(),
+        confirmation: None, reserved: "B".into(), accepted: true, expected: true };
+    assert!(request.validate().is_ok());
+
+    request.code = "".into();
+    request.confirmation = Some("X".into());
+    request.reserved = "".into();
+    request.accepted = false;
+    assert_eq!(request.validate().unwrap_err(), vec![
+        "Code is required".to_string(),
+        "Codes differ".to_string(),
+        "Code must not be equal to field reserved".to_string(),
+        "accepted must be equal to field expected".to_string(),
+    ]);
+}
+```
+
+Estas reglas son optativas y solo operan sobre la entidad en memoria. Las comparaciones de fechas, precisión/escala Decimal, otros tipos numéricos y predicados arbitrarios quedan fuera de este incremento. No son restricciones de base de datos.
+
+Para cada cadena presente, el orden de errores es presencia obligatoria/condicional/vacío, longitud máxima, longitud mínima, regex, `not_blank`, `one_of`, `starts_with`, `ends_with`, `contains`, luego las comparaciones de campos en el orden fijo GT/GTE/LT/LTE/EQ/NE si están habilitadas, y finalmente custom. Las cotas numéricas también preceden a las comparaciones y a custom. Las comprobaciones independientes pueden producir varios mensajes; los valores opcionales ausentes siguen solo las reglas de presencia. Prefiere `not_blank` para nombres escritos por personas, pertenencia para estados finitos y predicados simples para patrones literales. Valida en el límite de la aplicación y conserva las restricciones de la base. No registres mensajes originales con datos definidos por la aplicación en registros públicos. Los predicados condicionales generales, validadores async, precisión/escala Decimal y objetos de error estructurados no están implementados por estos incrementos.
 
 #### Validación del repositorio y errores SQLite
 
