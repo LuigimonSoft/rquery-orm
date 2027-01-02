@@ -136,6 +136,53 @@ let rows = repo.Select()
     .Top(10).to_list_async().await?;
 ```
 
+### Ordenación tipada (consultas de una sola entidad)
+
+Estos ejemplos presuponen que la tabla Employees mapeada contiene las columnas indicadas y que se dispone de una conexión apropiada para el motor elegido. El primero utiliza un campo individual sin macro y añade el identificador único del empleado como criterio explícito de desempate. El mapeo SQLite sigue siendo optativo.
+
+```rust
+use chrono::NaiveDateTime;
+use rquery_orm::{DatabaseRef, Entity, GenericRepository, QueryExecutor};
+use rquery_orm::query::OrderColumns;
+
+#[derive(Entity, Debug)]
+#[table(name = "Employees", sqlite)]
+struct Employee {
+    #[key(name = "EmployeeId")]
+    employee_id: i32,
+    #[column(name = "CountryId")]
+    country_id: String,
+    #[column(name = "HireDate")]
+    hire_date: NaiveDateTime,
+}
+
+async fn latest_employees(db: DatabaseRef) -> anyhow::Result<Vec<Employee>> {
+    let repo = GenericRepository::<Employee>::new(db);
+    repo.Select()
+        .OrderByDesc(Employee::columns().hire_date)?
+        .ThenByAsc(Employee::columns().employee_id)?
+        .Top(10)
+        .to_list_async().await
+}
+```
+
+En el segundo ejemplo, el grupo es ascendente en el orden indicado por el llamador: primero el país y después el identificador del empleado. Reutiliza el tipo Employee anterior.
+
+```rust
+use rquery_orm::{order_columns, DatabaseRef, GenericRepository, QueryExecutor};
+
+async fn employees_by_country(db: DatabaseRef) -> anyhow::Result<Vec<Employee>> {
+    let repo = GenericRepository::<Employee>::new(db);
+    repo.Select()
+        .OrderByAsc(order_columns!(Employee, country_id, employee_id))?
+        .to_list_async().await
+}
+```
+
+En `Query<T>`, `OrderByAsc` y `OrderByDesc` sustituyen el orden anterior; `ThenByAsc` y `ThenByDesc` añaden criterios a un orden primario tipado ya establecido. Un grupo tiene una sola dirección, conserva el orden de los campos y no puede estar vacío. Los campos deben pertenecer a la misma entidad base canónica; se rechazan columnas mapeadas desconocidas, ignoradas, ambiguas, no admitidas o duplicadas. Los métodos consumen el constructor de consultas y devuelven un `Result`; propaga errores con `?`. El `OrderBy(&str)` existente y las constantes de columnas de tipo cadena generadas siguen disponibles, sin cambios ni deprecación. El orden textual sustituye al tipado; este contrato tipado inicial no cubre fuentes con joins o alias, `DualQuery`, expresiones arbitrarias, orden de NULL ni equivalencia de intercalaciones.
+
+La [CI #435 posterior a la fusión](https://github.com/LuigimonSoft/rquery-orm/actions/runs/53265836886), sobre el código de desarrollo, verificó nueve secuencias exactas de identificadores devueltos por ejecución mediante un fixture local de cinco filas con identificador, grupo y rango enteros no nulos: SQLite en Linux, macOS y Windows, y PostgreSQL y SQL Server en CI Linux (45 aserciones en cinco ejecuciones). Cubren orden individual y agrupado ascendente y descendente, direcciones mixtas con desempate explícito, Top(2) filtrado, Top(4), Top(0) y sustitución por orden textual. El fixture no acredita el comportamiento de ordenación de fechas, intercalación de cadenas ni NULL. Los ejemplos del README no se han compilado independientemente como consumidor autónomo.
+
 ### Join
 
 ```rust

@@ -136,6 +136,53 @@ let rows = repo.Select()
     .Top(10).to_list_async().await?;
 ```
 
+### 类型化排序（单实体查询）
+
+这些示例假设映射后的 Employees 表包含所示列，并已获得所选数据库引擎的适当连接。第一个示例无需宏即可使用单个字段，并将唯一的员工 ID 作为明确的相同值排序依据。SQLite 映射仍需显式启用。
+
+```rust
+use chrono::NaiveDateTime;
+use rquery_orm::{DatabaseRef, Entity, GenericRepository, QueryExecutor};
+use rquery_orm::query::OrderColumns;
+
+#[derive(Entity, Debug)]
+#[table(name = "Employees", sqlite)]
+struct Employee {
+    #[key(name = "EmployeeId")]
+    employee_id: i32,
+    #[column(name = "CountryId")]
+    country_id: String,
+    #[column(name = "HireDate")]
+    hire_date: NaiveDateTime,
+}
+
+async fn latest_employees(db: DatabaseRef) -> anyhow::Result<Vec<Employee>> {
+    let repo = GenericRepository::<Employee>::new(db);
+    repo.Select()
+        .OrderByDesc(Employee::columns().hire_date)?
+        .ThenByAsc(Employee::columns().employee_id)?
+        .Top(10)
+        .to_list_async().await
+}
+```
+
+第二个示例按照调用者指定的顺序对字段组升序排序：先按国家，再按员工 ID。复用上面的 Employee 类型。
+
+```rust
+use rquery_orm::{order_columns, DatabaseRef, GenericRepository, QueryExecutor};
+
+async fn employees_by_country(db: DatabaseRef) -> anyhow::Result<Vec<Employee>> {
+    let repo = GenericRepository::<Employee>::new(db);
+    repo.Select()
+        .OrderByAsc(order_columns!(Employee, country_id, employee_id))?
+        .to_list_async().await
+}
+```
+
+在 `Query<T>` 中，`OrderByAsc` 和 `OrderByDesc` 替换之前的排序；`ThenByAsc` 和 `ThenByDesc` 在已有的类型化主排序之后追加排序条件。每组只有一个排序方向，保留字段顺序，且不能为空。字段必须属于同一个规范基础实体；未知、忽略、有歧义、不受支持或重复的映射列会被拒绝。这些方法消耗查询构建器并返回 `Result`；可用 `?` 传播错误。现有的 `OrderBy(&str)` 和生成的字符串列常量仍然可用，未更改，也未弃用。文本排序会替换类型化排序；此初始类型化契约不涵盖连接或别名数据源、`DualQuery`、任意表达式、NULL 排序或排序规则等价性。
+
+开发源码的[合并后 CI #435](https://github.com/LuigimonSoft/rquery-orm/actions/runs/53265836886) 使用五行本地测试数据，其中 ID、分组和排名均为非 NULL 整数，每次运行验证九个精确的返回 ID 序列：Linux、macOS 和 Windows 上的 SQLite，以及 Linux CI 中的 PostgreSQL 和 SQL Server（五次运行共 45 个断言）。覆盖单字段和分组升序、降序，带明确相同值排序依据的混合方向、过滤后的 Top(2)、Top(4)、Top(0) 以及文本排序替换。该数据集不能证明日期、字符串排序规则或 NULL 排序的行为。README 示例尚未作为独立的消费端应用进行编译验证。
+
 ### Join
 
 ```rust
