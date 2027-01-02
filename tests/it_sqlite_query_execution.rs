@@ -265,3 +265,53 @@ async fn sqlite_typed_text_equality_requires_canonical_storage() -> anyhow::Resu
     }
     Ok(())
 }
+
+#[derive(Entity, Debug)]
+#[table(name = "Linq04OrderRows", sqlite)]
+struct Linq04OrderRow {
+    #[key(name = "Id")]
+    id: i32,
+    #[column(name = "Bucket")]
+    bucket: i32,
+    #[column(name = "Rank")]
+    rank: i32,
+}
+
+#[tokio::test]
+async fn sqlite_linq04b_typed_order_returns_expected_rows() -> anyhow::Result<()> {
+    use rquery_orm::{order_columns, query::OrderColumns};
+    let db = connect_sqlite(":memory:").await?;
+    let DatabaseRef::Sqlite(conn) = &db else { anyhow::bail!("expected SQLite"); };
+    conn.execute_batch("CREATE TABLE Linq04OrderRows (Id INT NOT NULL PRIMARY KEY, Bucket INT NOT NULL, Rank INT NOT NULL);\nINSERT INTO Linq04OrderRows (Id, Bucket, Rank) VALUES (40,2,7),(10,1,9),(30,1,9),(20,2,3),(50,1,4);\n").await?;
+    let repo = GenericRepository::<Linq04OrderRow>::new(db);
+    // Exact returned sequence: no client-side sort or post-seed writes.
+    let rows = repo.Select().OrderByAsc(Linq04OrderRow::columns().id)?.to_list_async().await?;
+    assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), vec![10, 20, 30, 40, 50], "single_asc");
+    let rows = repo.Select().OrderByDesc(Linq04OrderRow::columns().id)?.to_list_async().await?;
+    assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), vec![50, 40, 30, 20, 10], "single_desc");
+    let rows = repo.Select().OrderByAsc(order_columns!(Linq04OrderRow, bucket, id))?.to_list_async().await?;
+    assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), vec![10, 30, 50, 20, 40], "group_asc");
+    let rows = repo.Select().OrderByDesc(order_columns!(Linq04OrderRow, bucket, id))?.to_list_async().await?;
+    assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), vec![40, 20, 50, 30, 10], "group_desc");
+    let rows = repo.Select().OrderByAsc(Linq04OrderRow::columns().bucket)?
+        .ThenByDesc(Linq04OrderRow::columns().rank)?
+        .ThenByAsc(Linq04OrderRow::columns().id)?.to_list_async().await?;
+    assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), vec![10, 30, 50, 40, 20], "mixed");
+    let rows = repo.Select().Where(condition!(Linq04OrderRow::bucket == 1)).OrderByAsc(Linq04OrderRow::columns().bucket)?
+        .ThenByDesc(Linq04OrderRow::columns().rank)?
+        .ThenByAsc(Linq04OrderRow::columns().id)?
+        .Top(2).to_list_async().await?;
+    assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), vec![10, 30], "filtered_top2");
+    let rows = repo.Select().OrderByAsc(Linq04OrderRow::columns().bucket)?
+        .ThenByDesc(Linq04OrderRow::columns().rank)?
+        .ThenByAsc(Linq04OrderRow::columns().id)?
+        .Top(4).to_list_async().await?;
+    assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), vec![10, 30, 50, 40], "mixed_top4");
+    let rows = repo.Select().OrderByAsc(Linq04OrderRow::columns().id)?
+        .Top(0).to_list_async().await?;
+    assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), Vec::<i32>::new(), "top_zero");
+    let rows = repo.Select().OrderByDesc(Linq04OrderRow::columns().id)?
+        .OrderBy("Linq04OrderRows.Bucket ASC, Linq04OrderRows.Rank DESC, Linq04OrderRows.Id ASC").to_list_async().await?;
+    assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), vec![10, 30, 50, 40, 20], "raw_replaces_typed");
+    Ok(())
+}
