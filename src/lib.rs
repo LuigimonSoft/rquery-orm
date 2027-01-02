@@ -16,7 +16,7 @@ pub use mapping::{
     ColumnMeta, DictionaryKey, DictionaryKeyKind, Entity, FromRowNamed, FromRowWithPrefix, KeyAsGuid, KeyAsInt, KeyAsString,
     KeyMeta, Persistable, RelationMeta, TableMeta, Validatable,
 };
-pub use query::{DictionaryError, DualQuery, DualQueryError, Expr, JoinType, PlaceholderStyle, Query, QueryBuildError, SqlDialect, SqlParam, ToParam};
+pub use query::{AggregateError, DictionaryError, DualQuery, DualQueryError, Expr, JoinType, PlaceholderStyle, Query, QueryBuildError, SqlDialect, SqlParam, ToParam};
 pub use sqlite_mapping::{FromSqliteRow, FromSqliteValue, SqliteMappingError, SqliteRow};
 pub use sqlite::{SqliteBatchError, SqliteConnection, SqliteConnectionError, SqliteDeleteError, SqliteInsertError, SqliteQueryError, SqliteUpdateError, SqliteTransaction, SqliteTransactionError, SqliteTransactionRepository};
 pub use repository::{Crud, QueryExecutor, Repository};

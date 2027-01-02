@@ -136,6 +136,53 @@ let rows = repo.Select()
     .Top(10).to_list_async().await?;
 ```
 
+### Tri typé (requêtes sur une seule entité)
+
+Ces exemples supposent que la table Employees mappée contient les colonnes indiquées et qu’une connexion adaptée au moteur choisi est disponible. Le premier utilise un champ individuel sans macro et ajoute l’identifiant unique de l’employé comme critère explicite de départage. Le mapping SQLite reste optionnel.
+
+```rust
+use chrono::NaiveDateTime;
+use rquery_orm::{DatabaseRef, Entity, GenericRepository, QueryExecutor};
+use rquery_orm::query::OrderColumns;
+
+#[derive(Entity, Debug)]
+#[table(name = "Employees", sqlite)]
+struct Employee {
+    #[key(name = "EmployeeId")]
+    employee_id: i32,
+    #[column(name = "CountryId")]
+    country_id: String,
+    #[column(name = "HireDate")]
+    hire_date: NaiveDateTime,
+}
+
+async fn latest_employees(db: DatabaseRef) -> anyhow::Result<Vec<Employee>> {
+    let repo = GenericRepository::<Employee>::new(db);
+    repo.Select()
+        .OrderByDesc(Employee::columns().hire_date)?
+        .ThenByAsc(Employee::columns().employee_id)?
+        .Top(10)
+        .to_list_async().await
+}
+```
+
+Dans le second exemple, le groupe est ascendant dans l’ordre fourni par l’appelant : le pays d’abord, puis l’identifiant de l’employé. Réutilisez le type Employee ci-dessus.
+
+```rust
+use rquery_orm::{order_columns, DatabaseRef, GenericRepository, QueryExecutor};
+
+async fn employees_by_country(db: DatabaseRef) -> anyhow::Result<Vec<Employee>> {
+    let repo = GenericRepository::<Employee>::new(db);
+    repo.Select()
+        .OrderByAsc(order_columns!(Employee, country_id, employee_id))?
+        .to_list_async().await
+}
+```
+
+Dans `Query<T>`, `OrderByAsc` et `OrderByDesc` remplacent le tri précédent ; `ThenByAsc` et `ThenByDesc` ajoutent des critères à un tri primaire typé existant. Un groupe a une seule direction, conserve l’ordre des champs et ne peut pas être vide. Les champs doivent appartenir à la même entité de base canonique ; les colonnes mappées inconnues, ignorées, ambiguës, non prises en charge ou en double sont rejetées. Ces méthodes consomment le constructeur de requête et renvoient un `Result` ; propagez les erreurs avec `?`. Le `OrderBy(&str)` existant et les constantes de colonnes de type chaîne générées restent disponibles, inchangés et non dépréciés. Le tri textuel remplace le tri typé ; ce contrat initial ne couvre ni les sources jointes ou aliasées, ni `DualQuery`, les expressions arbitraires, l’ordre des NULL ou l’équivalence des collations.
+
+La [CI #435 après fusion](https://github.com/LuigimonSoft/rquery-orm/actions/runs/53265836886), sur le code de développement, a vérifié neuf séquences exactes d’identifiants retournés par exécution avec un jeu de données local de cinq lignes dont les identifiants, groupes et rangs sont des entiers non nuls : SQLite sur Linux, macOS et Windows, ainsi que PostgreSQL et SQL Server dans la CI Linux (45 assertions sur cinq exécutions). Elles couvrent le tri individuel et groupé ascendant et descendant, les directions mixtes avec départage explicite, Top(2) filtré, Top(4), Top(0) et le remplacement par un tri textuel. Ce jeu de données ne démontre pas le comportement du tri des dates, des collations de chaînes ou des NULL. Les exemples du README n’ont pas été compilés indépendamment dans une application consommatrice autonome.
+
 ### Join
 
 ```rust

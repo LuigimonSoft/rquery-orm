@@ -69,9 +69,11 @@ jobs:
           docker exec mssql /opt/mssql-tools18/bin/sqlcmd -S localhost -C -U sa -P "YourStrong!Passw0rd" -d tempdb -b -i /tmp/mssql_lookup_setup.sql
           PGPASSWORD=YourStrong!Passw0rd psql -h localhost -U postgres -d tempdb -v ON_ERROR_STOP=1 -f tests/pg_lookup_setup.sql
       - name: Run tests
-        run: cargo llvm-cov --no-report --remap-path-prefix --locked --lib --test unit_entity --test unit_query --test unit_validation --test linq04a_legacy --test linq04a_behavior --test linq01a_legacy --test linq01a_behavior
+        run: cargo llvm-cov --no-report --remap-path-prefix --locked --lib --test unit_entity --test unit_query --test unit_validation --test linq04a_legacy --test linq04a_behavior --test linq03a_legacy --test linq01a_legacy --test linq01a_behavior
       - name: Run ignored tests
         run: cargo llvm-cov --no-report --remap-path-prefix --locked --test it_mssql --test it_pg -- --ignored
+      - name: Run native scalar shape contracts
+        run: cargo llvm-cov --no-report --remap-path-prefix --locked --lib -- query::aggregate::tests::native_scalar --ignored
       - name: Export regression coverage without rebuilding
         run: cargo llvm-cov report --remap-path-prefix --lcov --output-path regression.lcov
       - name: Upload regression coverage
@@ -429,9 +431,9 @@ jobs:
         shell: bash
         run: |
           if [[ "$RUNNER_OS" == "Linux" ]]; then
-            cargo llvm-cov --no-report --remap-path-prefix --locked --test it_sqlite_query_execution
+            cargo llvm-cov --no-report --remap-path-prefix --locked --test it_sqlite_query_execution --test linq03a_behavior
           else
-            cargo test --locked --test it_sqlite_query_execution
+            cargo test --locked --test it_sqlite_query_execution --test linq03a_behavior
           fi
       - name: Run SQLite dual query contracts
         shell: bash

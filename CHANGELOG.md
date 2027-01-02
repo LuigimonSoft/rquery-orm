@@ -18,6 +18,7 @@ Development source only; no published release is implied.
 - Opt-in `required_when` on direct strings and optional strings using another direct Boolean field of the same struct, with optional `error_required_when`. Unconditional required takes precedence; true triggers reject absent/empty values, false preserves legacy checks.
 - Opt-in named synchronous `custom` callbacks for direct String, i32, i64, bool and their direct Option forms, with optional `error_custom`. Present values are borrowed and checked once after existing field checks; None never invokes the callback. Compatible safe function-pointer typing does not prove purity.
 - Opt-in six same-struct field comparisons (`greater_than_field`, `greater_than_or_equal_field`, `less_than_field`, `less_than_or_equal_field`, `equal_to_field`, `not_equal_to_field`). Ordered direct i32/i64 and equality/inequality also direct String/bool, with corresponding direct Option forms; compare only both present and same inner type. Existing presence checks remain independent; fixed comparison order follows built-in validation and precedes custom. Optional literal error overrides, no casts or new database behavior.
+- Initial typed directional ordering on single-entity `Query<T>`: `OrderByAsc`, `OrderByDesc`, `ThenByAsc`, `ThenByDesc`, typed `OrderColumns` accessors and `order_columns!` groups. Existing raw ordering and string constants remain unchanged and are not deprecated; typed join/alias/dual-query, NULL-ordering and collation equivalence are outside this scope.
 - Checked SQLite SELECT dialect and numbered bound parameters.
 - Async SQLite file and isolated memory connections, typed errors, foreign keys enabled initially, bounded lock contention, explicit close and shared-handle invalidation.
 - Opt-in SQLite named and prefixed entity mapping, including optional joined entities; per-type metadata. Matching local macro 1.1.0 is required; publish the macro before the ORM release.
@@ -46,6 +47,8 @@ Development source only; no published release is implied.
 
 - Canonical English README and equivalent Spanish, French and Simplified Chinese README translations, organized by backend with shared instructions last.
 - Consolidated [SQLite guide](docs/sqlite.md), including historical evidence and later scoped-write/cancellation coverage. Four synchronized validation guides with source-backed examples, including the initial conditional, synchronous custom and cross-property validators; standalone consumer compilation remains unverified.
+
+- Synchronized English, Spanish, French and Simplified Chinese typed-ordering examples. Post-merge CI #435 verified 45 exact returned-ID sequence assertions across five local engine/OS runs on a five-row non-NULL integer fixture; not independent standalone consumer compilation or proof of date, string-collation or NULL ordering.
 
 ### Limitations
 

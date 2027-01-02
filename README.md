@@ -134,6 +134,53 @@ let rows = repo.Select()
     .Top(10).to_list_async().await?;
 ```
 
+### Typed ordering (single-entity queries)
+
+These examples assume the mapped Employees table contains the indicated columns and an appropriate connection for the chosen backend. The first uses an individual field without a macro and adds the unique employee ID as an explicit tie-breaker. SQLite mapping remains opt-in.
+
+```rust
+use chrono::NaiveDateTime;
+use rquery_orm::{DatabaseRef, Entity, GenericRepository, QueryExecutor};
+use rquery_orm::query::OrderColumns;
+
+#[derive(Entity, Debug)]
+#[table(name = "Employees", sqlite)]
+struct Employee {
+    #[key(name = "EmployeeId")]
+    employee_id: i32,
+    #[column(name = "CountryId")]
+    country_id: String,
+    #[column(name = "HireDate")]
+    hire_date: NaiveDateTime,
+}
+
+async fn latest_employees(db: DatabaseRef) -> anyhow::Result<Vec<Employee>> {
+    let repo = GenericRepository::<Employee>::new(db);
+    repo.Select()
+        .OrderByDesc(Employee::columns().hire_date)?
+        .ThenByAsc(Employee::columns().employee_id)?
+        .Top(10)
+        .to_list_async().await
+}
+```
+
+In the second example, the group is ascending in the caller’s order: country first, then employee ID. Reuse the Employee type above.
+
+```rust
+use rquery_orm::{order_columns, DatabaseRef, GenericRepository, QueryExecutor};
+
+async fn employees_by_country(db: DatabaseRef) -> anyhow::Result<Vec<Employee>> {
+    let repo = GenericRepository::<Employee>::new(db);
+    repo.Select()
+        .OrderByAsc(order_columns!(Employee, country_id, employee_id))?
+        .to_list_async().await
+}
+```
+
+On `Query<T>`, `OrderByAsc` and `OrderByDesc` replace the preceding order; `ThenByAsc` and `ThenByDesc` append to an existing typed primary order. A group has one direction, preserves field order, and must be nonempty. Fields must belong to the same canonical base entity; unknown, ignored, ambiguous, unsupported or duplicate mapped columns are rejected. The setters consume the builder and return a `Result`; propagate errors with `?`. The existing raw `OrderBy(&str)` and generated string column constants remain available, unchanged and not deprecated. Raw ordering replaces typed ordering; this initial typed contract does not cover joined or aliased sources, `DualQuery`, arbitrary expressions, NULL ordering or collation equivalence.
+
+[Post-merge CI #435](https://github.com/LuigimonSoft/rquery-orm/actions/runs/53265836886) on the development source verified nine exact returned-ID sequences per run using a five-row local fixture with non-NULL integer ID, bucket and rank: SQLite on Linux, macOS and Windows, and PostgreSQL and SQL Server in Linux CI (45 assertions across five runs). They cover single/group ascending and descending order, mixed directions with an explicit tie-breaker, filtered Top(2), Top(4), Top(0), and raw replacement. The fixture does not establish date, string collation or NULL ordering behavior. The README examples have not been independently compiled as a standalone consumer.
+
 ### Join
 
 ```rust

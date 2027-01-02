@@ -615,6 +615,17 @@ async fn mssql_linq04b_typed_order_returns_expected_rows() -> anyhow::Result<()>
     Ok(())
 }
 
+#[path = "support/linq03a_native.rs"]
+mod linq03a_native;
+
+#[tokio::test]
+#[ignore]
+async fn mssql_linq03a_count_any_native() -> anyhow::Result<()> {
+    anyhow::ensure!(std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true"), "requires isolated GitHub Actions service");
+    let db = connect_mssql("localhost", 1433, "tempdb", "sa", "YourStrong!Passw0rd").await?;
+    linq03a_native::verify(db, rquery_orm::SqlDialect::Mssql).await
+}
+
 #[derive(Entity, Debug)]
 #[table(name = "ProjectionProbe")]
 struct ProjectionProbeServer {
