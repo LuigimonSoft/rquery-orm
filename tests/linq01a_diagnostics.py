@@ -18,6 +18,7 @@ e = None
 deadline = None
 settled = False
 package_version = None
+compiler_commit = None
 source_pins = {}
 
 def need(ok, why):
@@ -50,9 +51,9 @@ def strict(b):
     return json.loads(b, object_pairs_hook=pairs,
                       parse_constant=lambda x: (_ for _ in ()).throw(ValueError(x)))
 
-fixture_pins = {'tests/linq01a_ui/c01_direct.rs': (902, 'cb3f711a1e5f12c3a2f1a4c11c08045ff6193307527cd2d7e481a38e96408e6f'), 'tests/linq01a_ui/c02_alias.rs': (883, 'fcbdff8a7db5617aed184d93837bdf4cff1c8e0906f26f21ff876eb12a82ff21'), 'tests/linq01a_ui/c03_cross_module.rs': (937, 'f1308f80dc17cbd465f596994cb6d2a0a32026760b41957a1c922fcb27a9da99'), 'tests/linq01a_ui/c04_missing_entity.rs': (629, '374dd33cf80d68bbbf6cdc88efbec9d9d60d5ca9265469291ed3f5ac5a6f6a35'), 'tests/linq01a_ui/c05_unknown_source.rs': (663, '87e561d78cfdc1df24570cd36cade6aeb85f9e2cc7eb5961f12145e2b0093daf'), 'tests/linq01a_ui/c06_wrong_entity.rs': (841, 'd8497db45aacb05d8d697966a396d1f8e903dc76046b20dcb7a4420e1a768ac6'), 'tests/linq01a_ui/c07_private_source.rs': (857, 'a119dba86eb0d9dea12acf93ee35e79afb87710404297a7b012f1bded5cb9a4e'), 'tests/linq01a_ui/c08_relation_field.rs': (865, '5549cb4894d25fee7ea55ff4ec84516736362c33d92fde65e42e6a7d66468531'), 'tests/linq01a_ui/c09_empty_struct.rs': (650, 'f22a97303b64f6a0d5c113cf25e4f5ef5f267ba6a609ec90b807291212cf6737'), 'tests/linq01a_ui/c10_tuple_struct.rs': (653, 'd3ab19d7cbbe5d45912da905a2ab08ccc9500c54766d150fcb25eca950fb7a05'), 'tests/linq01a_ui/c11_enum.rs': (657, '0a17b8473e307f2c71497d32d56c26ee4c868fbb1382184e8e2da1b98d6bd577'), 'tests/linq01a_ui/c12_generic_struct.rs': (660, 'ce4d64d05700f1fd04c64e31dcba9681e2ecbaa88621f9775af026cb0fc8dd24'), 'tests/linq01a_ui/c13_duplicate_source.rs': (702, 'a4a541fe515c697af4c5a91426afa8f36c2632f273aa4a380b974c17fa3b93a4'), 'tests/linq01a_ui/c14_duplicate_attribute.rs': (714, '86c19c799d5f8afa636711bde317fd010467ea23182421d35eb5a264e4a9ab9d'), 'tests/linq01a_ui/c15_wrong_type.rs': (659, '4192e88141c32feb6fe3eda4a7f029c83306fa617a8053fd32db5f381c4f80a0'), 'tests/linq01a_ui/c16_option_mismatch.rs': (668, 'c91e09c7b7fdc815c68480e9f99dc0a1bb65f7ad8f3d39776f6bf2a1d300f9b5'), 'tests/linq01a_ui/c17a_decimal.rs': (836, '992049bcbd5e2d762e646262d244c8c3ea7bdbc009f293301eb02ff7df4f2082'), 'tests/linq01a_ui/c17b_date.rs': (825, '56bf240fba1a7de6d672adab1554dcc20744fc09184e638076505c8b1fe1281c'), 'tests/linq01a_ui/c17c_nested_option.rs': (684, '21dec5e77852e3d62fbd36f171ddf15ddccd609a58bb8ccc60a5fb8055139c29'), 'tests/linq01a_ui/c18_union.rs': (658, '39e639aac75249b9580ac342501b29b68b3862183c9d50a465ca1692a812fb39'), 'tests/linq01a_ui/c19_sql_alias_not_source.rs': (700, '30489c1408b3f42634d3af7d6f071c0860c88dcc5b571094916f2f1f2b07b3c4'), 'tests/linq01a_ui/c20_no_deref_coercion.rs': (940, '612499fc1e13cbc1079d03040743cec65ffdd2f3d0cd3234789bdd4c3f0dc20d')}
+fixture_pins = {'tests/linq01a_ui/c01_direct.rs': (902, 'cb3f711a1e5f12c3a2f1a4c11c08045ff6193307527cd2d7e481a38e96408e6f'), 'tests/linq01a_ui/c02_alias.rs': (883, 'fcbdff8a7db5617aed184d93837bdf4cff1c8e0906f26f21ff876eb12a82ff21'), 'tests/linq01a_ui/c03_cross_module.rs': (937, 'f1308f80dc17cbd465f596994cb6d2a0a32026760b41957a1c922fcb27a9da99'), 'tests/linq01a_ui/c04_missing_entity.rs': (629, '374dd33cf80d68bbbf6cdc88efbec9d9d60d5ca9265469291ed3f5ac5a6f6a35'), 'tests/linq01a_ui/c05_unknown_source.rs': (663, '87e561d78cfdc1df24570cd36cade6aeb85f9e2cc7eb5961f12145e2b0093daf'), 'tests/linq01a_ui/c06_wrong_entity.rs': (841, 'd8497db45aacb05d8d697966a396d1f8e903dc76046b20dcb7a4420e1a768ac6'), 'tests/linq01a_ui/c07_private_source.rs': (857, 'a119dba86eb0d9dea12acf93ee35e79afb87710404297a7b012f1bded5cb9a4e'), 'tests/linq01a_ui/c08_relation_field.rs': (865, '5549cb4894d25fee7ea55ff4ec84516736362c33d92fde65e42e6a7d66468531'), 'tests/linq01a_ui/c09_empty_struct.rs': (650, 'f22a97303b64f6a0d5c113cf25e4f5ef5f267ba6a609ec90b807291212cf6737'), 'tests/linq01a_ui/c10_tuple_struct.rs': (653, 'd3ab19d7cbbe5d45912da905a2ab08ccc9500c54766d150fcb25eca950fb7a05'), 'tests/linq01a_ui/c11_enum.rs': (657, '0a17b8473e307f2c71497d32d56c26ee4c868fbb1382184e8e2da1b98d6bd577'), 'tests/linq01a_ui/c12_generic_struct.rs': (660, 'ce4d64d05700f1fd04c64e31dcba9681e2ecbaa88621f9775af026cb0fc8dd24'), 'tests/linq01a_ui/c13_duplicate_source.rs': (702, 'a4a541fe515c697af4c5a91426afa8f36c2632f273aa4a380b974c17fa3b93a4'), 'tests/linq01a_ui/c14_duplicate_attribute.rs': (714, '86c19c799d5f8afa636711bde317fd010467ea23182421d35eb5a264e4a9ab9d'), 'tests/linq01a_ui/c15_wrong_type.rs': (659, '4192e88141c32feb6fe3eda4a7f029c83306fa617a8053fd32db5f381c4f80a0'), 'tests/linq01a_ui/c16_option_mismatch.rs': (668, 'c91e09c7b7fdc815c68480e9f99dc0a1bb65f7ad8f3d39776f6bf2a1d300f9b5'), 'tests/linq01a_ui/c17a_decimal.rs': (1057, 'bcca10ea8c99172de50eccf3f937f30d2bd7de185155906e60359bef2ae2ba36'), 'tests/linq01a_ui/c17b_date.rs': (825, '56bf240fba1a7de6d672adab1554dcc20744fc09184e638076505c8b1fe1281c'), 'tests/linq01a_ui/c17c_nested_option.rs': (684, '21dec5e77852e3d62fbd36f171ddf15ddccd609a58bb8ccc60a5fb8055139c29'), 'tests/linq01a_ui/c18_union.rs': (658, '39e639aac75249b9580ac342501b29b68b3862183c9d50a465ca1692a812fb39'), 'tests/linq01a_ui/c19_sql_alias_not_source.rs': (700, '30489c1408b3f42634d3af7d6f071c0860c88dcc5b571094916f2f1f2b07b3c4'), 'tests/linq01a_ui/c20_no_deref_coercion.rs': (940, '612499fc1e13cbc1079d03040743cec65ffdd2f3d0cd3234789bdd4c3f0dc20d')}
 
-diagnostics = {'c01_direct': {'success': True}, 'c02_alias': {'success': True}, 'c03_cross_module': {'success': True}, 'c04_missing_entity': {'success': False, 'lines': [15], 'max_errors': 1, 'message_pattern': 'projection\\ requires\\ exactly\\ one\\ entity\\ attribute'}, 'c05_unknown_source': {'success': False, 'lines': [14, 16], 'max_errors': 2, 'codes': ['E0609']}, 'c06_wrong_entity': {'success': False, 'lines': [20], 'max_errors': 1, 'codes': ['E0271']}, 'c07_private_source': {'success': False, 'lines': [20, 22], 'max_errors': 2, 'codes': ['E0616']}, 'c08_relation_field': {'success': False, 'lines': [17, 19], 'max_errors': 1, 'codes': ['E0609']}, 'c09_empty_struct': {'success': False, 'lines': [16], 'max_errors': 1, 'message_pattern': 'projection\\ requires\\ a\\ nonempty\\ named\\ struct'}, 'c10_tuple_struct': {'success': False, 'lines': [16], 'max_errors': 1, 'message_pattern': 'projection\\ requires\\ a\\ nonempty\\ named\\ struct'}, 'c11_enum': {'success': False, 'lines': [16], 'max_errors': 1, 'message_pattern': 'projection\\ requires\\ a\\ nonempty\\ named\\ struct'}, 'c12_generic_struct': {'success': False, 'lines': [16], 'max_errors': 1, 'message_pattern': 'projection\\ does\\ not\\ support\\ generic\\ DTOs'}, 'c13_duplicate_source': {'success': False, 'lines': [16], 'max_errors': 1, 'message_pattern': 'duplicate\\ projection\\ source\\ field'}, 'c14_duplicate_attribute': {'success': False, 'lines': [16], 'max_errors': 1, 'message_pattern': 'duplicate\\ projection\\ source\\ attribute'}, 'c15_wrong_type': {'success': False, 'lines': [14, 16], 'max_errors': 1, 'codes': ['E0308']}, 'c16_option_mismatch': {'success': False, 'lines': [14, 16], 'max_errors': 1, 'codes': ['E0308']}, 'c17a_decimal': {'success': False, 'lines': [17, 19], 'max_errors': 2, 'codes': ['E0277', 'E0308']}, 'c17b_date': {'success': False, 'lines': [17, 19], 'max_errors': 2, 'codes': ['E0277', 'E0308']}, 'c17c_nested_option': {'success': False, 'lines': [14, 16], 'max_errors': 2, 'codes': ['E0277', 'E0308']}, 'c18_union': {'success': False, 'lines': [16], 'max_errors': 1, 'message_pattern': 'projection\\ requires\\ a\\ nonempty\\ named\\ struct'}, 'c19_sql_alias_not_source': {'success': False, 'lines': [14, 16], 'max_errors': 2, 'codes': ['E0609']}, 'c20_no_deref_coercion': {'success': False, 'lines': [22, 24], 'max_errors': 1, 'codes': ['E0308']}}
+diagnostics = {'c01_direct': {'success': True}, 'c02_alias': {'success': True}, 'c03_cross_module': {'success': True}, 'c04_missing_entity': {'success': False, 'lines': [15], 'max_errors': 1, 'message_pattern': 'projection\\ requires\\ exactly\\ one\\ entity\\ attribute'}, 'c05_unknown_source': {'success': False, 'lines': [14, 16], 'max_errors': 2, 'codes': ['E0609']}, 'c06_wrong_entity': {'success': False, 'lines': [20], 'max_errors': 1, 'codes': ['E0271']}, 'c07_private_source': {'success': False, 'lines': [20, 22], 'max_errors': 2, 'codes': ['E0616']}, 'c08_relation_field': {'success': False, 'lines': [17, 19], 'max_errors': 1, 'codes': ['E0609']}, 'c09_empty_struct': {'success': False, 'lines': [16], 'max_errors': 1, 'message_pattern': 'projection\\ requires\\ a\\ nonempty\\ named\\ struct'}, 'c10_tuple_struct': {'success': False, 'lines': [16], 'max_errors': 1, 'message_pattern': 'projection\\ requires\\ a\\ nonempty\\ named\\ struct'}, 'c11_enum': {'success': False, 'lines': [16], 'max_errors': 1, 'message_pattern': 'projection\\ requires\\ a\\ nonempty\\ named\\ struct'}, 'c12_generic_struct': {'success': False, 'lines': [16], 'max_errors': 1, 'message_pattern': 'projection\\ does\\ not\\ support\\ generic\\ DTOs'}, 'c13_duplicate_source': {'success': False, 'lines': [16], 'max_errors': 1, 'message_pattern': 'duplicate\\ projection\\ source\\ field'}, 'c14_duplicate_attribute': {'success': False, 'lines': [16], 'max_errors': 1, 'message_pattern': 'duplicate\\ projection\\ source\\ attribute'}, 'c15_wrong_type': {'success': False, 'lines': [14, 16], 'max_errors': 1, 'codes': ['E0308']}, 'c16_option_mismatch': {'success': False, 'lines': [14, 16], 'max_errors': 1, 'codes': ['E0308']}, 'c17a_decimal': {'success': False, 'lines': [27], 'max_errors': 1, 'codes': ['E0277']}, 'c17b_date': {'success': False, 'lines': [17, 19], 'max_errors': 2, 'codes': ['E0277', 'E0308']}, 'c17c_nested_option': {'success': False, 'lines': [14, 16], 'max_errors': 2, 'codes': ['E0277', 'E0308']}, 'c18_union': {'success': False, 'lines': [16], 'max_errors': 1, 'message_pattern': 'projection\\ requires\\ a\\ nonempty\\ named\\ struct'}, 'c19_sql_alias_not_source': {'success': False, 'lines': [14, 16], 'max_errors': 2, 'codes': ['E0609']}, 'c20_no_deref_coercion': {'success': False, 'lines': [22, 24], 'max_errors': 1, 'codes': ['E0308']}}
 
 def check_sources():
     for path, identity in source_pins.items():
@@ -170,9 +171,80 @@ def c15_expansion_matches(span, msg, filename, lines):
     # JSON canonical comparison also distinguishes booleans from integers.
     return json.dumps(span, sort_keys=True) == json.dumps(expected, sort_keys=True)
 
+# Only the reviewed per-case mismatch witnesses; C15 retains its historical exact gate.
+PTR_CASES = {
+    "linq01a_ui_c16_option_mismatch": (14, 579, "String", "Option<String>", "std::string::String", "Option<std::string::String>"),
+    "linq01a_ui_c17c_nested_option": (14, 579, "Option<Option<String>>", "Option<String>", "Option<Option<std::string::String>>", "Option<std::string::String>"),
+    "linq01a_ui_c20_no_deref_coercion": (22, 853, "i32", "Box<i32>", "i32", "Box<i32>"),
+}
+
+def exact_json(a, b):
+    return json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
+
+def portable_pointer_matches(name, msg, filename, lines):
+    line, start, expected, found, note_expected, note_found = PTR_CASES[name]
+    if (filename != "examples/" + name + ".rs" or msg.get("message") != "mismatched types"
+            or len(lines) < line or lines[line-1] != "#[derive(Projection)]"
+            or sum(len(x)+1 for x in lines[:line-1])+9 != start
+            or not isinstance(compiler_commit, str)
+            or re.fullmatch("[0-9a-f]{40}", compiler_commit) is None
+            or len(msg["spans"]) != 1):
+        return False
+    span = msg["spans"][0]
+    def span_at(file, line, a, z, start, end, text, primary=False, label=None, expansion=None):
+        return dict(file_name=file, line_start=line, line_end=line,
+                    column_start=a, column_end=z, byte_start=start, byte_end=end,
+                    is_primary=primary, label=label, expansion=expansion,
+                    suggested_replacement=None, suggestion_applicability=None,
+                    text=[] if text is None else [dict(text=text, highlight_start=a, highlight_end=z)])
+    core = "/rustc/" + compiler_commit + "/library/core/src/ptr/mod.rs"
+    cl, cb = span.get("line_start"), span.get("byte_start")
+    if type(cl) is not int or type(cb) is not int or cl < 2 or cb < 37:
+        return False
+    known = {
+        "4fe83d837d4fb63f0c49e9bf5c74ea07cb8ced25": (2760, 121919),
+        "20ddd01716a87c0fcf06ae4752d85a4abc15bcdf": (2765, 121284),
+    }
+    if compiler_commit in known and (cl, cb) != known[compiler_commit]:
+        return False
+    call = span_at(filename, line, 10, 20, start, start+10, lines[line-1])
+    derive = dict(macro_decl_name="#[derive(Projection)]", span=call,
+                  def_site_span=span_at("rquery-orm-macros/src/lib.rs", 1877,
+                                        1, 57, 90372, 90428,
+                                        "pub fn projection_derive(input:TokenStream)->TokenStream {"))
+    witness = span_at(core, cl, 5, 22, cb, cb+17, None, primary=True,
+                      label="expected `*const " + expected + "`, found `*const " + found + "`",
+                      expansion=dict(macro_decl_name="::core::ptr::addr_of!",
+                          span=dict(call, expansion=derive),
+                          def_site_span=span_at(core, cl-1, 1, 18, cb-37, cb-20, None)))
+    note = dict(children=[], code=None, level="note",
+                message="expected raw pointer `*const " + note_expected + "`\n   found raw pointer `*const " + note_found + "`",
+                rendered=None, spans=[])
+    return exact_json(span, witness) and exact_json(msg["children"], [note])
+
+SCALAR_HELP = {'linq01a_ui_c17a_decimal': [{'children': [], 'code': None, 'level': 'help', 'message': 'the following other types implement trait `rquery_orm::query::ProjectionScalar`:\n  Option<bool>\n  Option<i32>\n  Option<i64>\n  Option<std::string::String>\n  bool\n  i32\n  i64\n  std::string::String', 'rendered': None, 'spans': []}], 'linq01a_ui_c17c_nested_option': [{'children': [], 'code': None, 'level': 'help', 'message': 'the following other types implement trait `rquery_orm::query::ProjectionScalar`', 'rendered': None, 'spans': [{'byte_end': 3977, 'byte_start': 3940, 'column_end': 46, 'column_start': 9, 'expansion': {'def_site_span': {'byte_end': 3509, 'byte_start': 3479, 'column_end': 31, 'column_start': 1, 'expansion': None, 'file_name': 'src/query/projection.rs', 'is_primary': False, 'label': None, 'line_end': 80, 'line_start': 80, 'suggested_replacement': None, 'suggestion_applicability': None, 'text': [{'highlight_end': 31, 'highlight_start': 1, 'text': 'macro_rules! projection_scalar {'}]}, 'macro_decl_name': 'projection_scalar!', 'span': {'byte_end': 5479, 'byte_start': 5445, 'column_end': 35, 'column_start': 1, 'expansion': None, 'file_name': 'src/query/projection.rs', 'is_primary': False, 'label': None, 'line_end': 117, 'line_start': 117, 'suggested_replacement': None, 'suggestion_applicability': None, 'text': [{'highlight_end': 35, 'highlight_start': 1, 'text': 'projection_scalar!(bool,bool,|v|v);'}]}}, 'file_name': 'src/query/projection.rs', 'is_primary': True, 'label': '`Option<bool>`', 'line_end': 89, 'line_start': 89, 'suggested_replacement': None, 'suggestion_applicability': None, 'text': [{'highlight_end': 46, 'highlight_start': 9, 'text': '        impl ProjectionScalar for Option<$ty> {'}]}, {'byte_end': 3977, 'byte_start': 3940, 'column_end': 46, 'column_start': 9, 'expansion': {'def_site_span': {'byte_end': 3509, 'byte_start': 3479, 'column_end': 31, 'column_start': 1, 'expansion': None, 'file_name': 'src/query/projection.rs', 'is_primary': False, 'label': None, 'line_end': 80, 'line_start': 80, 'suggested_replacement': None, 'suggestion_applicability': None, 'text': [{'highlight_end': 31, 'highlight_start': 1, 'text': 'macro_rules! projection_scalar {'}]}, 'macro_decl_name': 'projection_scalar!', 'span': {'byte_end': 5409, 'byte_start': 5377, 'column_end': 33, 'column_start': 1, 'expansion': None, 'file_name': 'src/query/projection.rs', 'is_primary': False, 'label': None, 'line_end': 115, 'line_start': 115, 'suggested_replacement': None, 'suggestion_applicability': None, 'text': [{'highlight_end': 33, 'highlight_start': 1, 'text': 'projection_scalar!(i32,i32,|v|v);'}]}}, 'file_name': 'src/query/projection.rs', 'is_primary': True, 'label': '`Option<i32>`', 'line_end': 89, 'line_start': 89, 'suggested_replacement': None, 'suggestion_applicability': None, 'text': [{'highlight_end': 46, 'highlight_start': 9, 'text': '        impl ProjectionScalar for Option<$ty> {'}]}, {'byte_end': 3977, 'byte_start': 3940, 'column_end': 46, 'column_start': 9, 'expansion': {'def_site_span': {'byte_end': 3509, 'byte_start': 3479, 'column_end': 31, 'column_start': 1, 'expansion': None, 'file_name': 'src/query/projection.rs', 'is_primary': False, 'label': None, 'line_end': 80, 'line_start': 80, 'suggested_replacement': None, 'suggestion_applicability': None, 'text': [{'highlight_end': 31, 'highlight_start': 1, 'text': 'macro_rules! projection_scalar {'}]}, 'macro_decl_name': 'projection_scalar!', 'span': {'byte_end': 5443, 'byte_start': 5411, 'column_end': 33, 'column_start': 1, 'expansion': None, 'file_name': 'src/query/projection.rs', 'is_primary': False, 'label': None, 'line_end': 116, 'line_start': 116, 'suggested_replacement': None, 'suggestion_applicability': None, 'text': [{'highlight_end': 33, 'highlight_start': 1, 'text': 'projection_scalar!(i64,i64,|v|v);'}]}}, 'file_name': 'src/query/projection.rs', 'is_primary': True, 'label': '`Option<i64>`', 'line_end': 89, 'line_start': 89, 'suggested_replacement': None, 'suggestion_applicability': None, 'text': [{'highlight_end': 46, 'highlight_start': 9, 'text': '        impl ProjectionScalar for Option<$ty> {'}]}, {'byte_end': 3977, 'byte_start': 3940, 'column_end': 46, 'column_start': 9, 'expansion': {'def_site_span': {'byte_end': 3509, 'byte_start': 3479, 'column_end': 31, 'column_start': 1, 'expansion': None, 'file_name': 'src/query/projection.rs', 'is_primary': False, 'label': None, 'line_end': 80, 'line_start': 80, 'suggested_replacement': None, 'suggestion_applicability': None, 'text': [{'highlight_end': 31, 'highlight_start': 1, 'text': 'macro_rules! projection_scalar {'}]}, 'macro_decl_name': 'projection_scalar!', 'span': {'byte_end': 5533, 'byte_start': 5481, 'column_end': 53, 'column_start': 1, 'expansion': None, 'file_name': 'src/query/projection.rs', 'is_primary': False, 'label': None, 'line_end': 118, 'line_start': 118, 'suggested_replacement': None, 'suggestion_applicability': None, 'text': [{'highlight_end': 53, 'highlight_start': 1, 'text': 'projection_scalar!(String,&str,|v:&str|v.to_owned());'}]}}, 'file_name': 'src/query/projection.rs', 'is_primary': True, 'label': '`Option<std::string::String>`', 'line_end': 89, 'line_start': 89, 'suggested_replacement': None, 'suggestion_applicability': None, 'text': [{'highlight_end': 46, 'highlight_start': 9, 'text': '        impl ProjectionScalar for Option<$ty> {'}]}]}]}
+
+def scalar_matches(name, msg, filename, lines):
+    decimal = name == "linq01a_ui_c17a_decimal"
+    line, a, z, typ = (27, 23, 44, "rust_decimal::Decimal") if decimal else (
+        16, 25, 47, "Option<Option<std::string::String>>")
+    if (filename != "examples/" + name + ".rs" or len(lines) < line or
+            msg.get("message") != "the trait bound `" + typ + ": rquery_orm::query::ProjectionScalar` is not satisfied"
+            or len(msg["spans"]) != 1):
+        return False
+    text = lines[line-1]
+    start = sum(len(x)+1 for x in lines[:line-1]) + a - 1
+    span = dict(file_name=filename, line_start=line, line_end=line,
+                column_start=a, column_end=z, byte_start=start, byte_end=start+z-a,
+                is_primary=True, label="the trait `rquery_orm::query::ProjectionScalar` is not implemented for `" + typ + "`",
+                expansion=None, suggested_replacement=None, suggestion_applicability=None,
+                text=[dict(text=text, highlight_start=a, highlight_end=z)])
+    return exact_json(msg["spans"], [span]) and exact_json(msg["children"], SCALAR_HELP[name])
+
 def d_oracle(rc, out, name, scratch, label, expected):
     records = events_for(rc, out, expected["success"])
     actual = []
+    strict_codes = []
     summaries = []
     artifacts = []
     lines = scratch.read_text(encoding="ascii").splitlines()
@@ -209,6 +281,17 @@ def d_oracle(rc, out, name, scratch, label, expected):
             need(code is None and type(msg.get("message")) is str
                  and re.fullmatch(expected["message_pattern"], msg["message"]) is not None,
                  "unexpected macro syntax diagnostic")
+        if name in PTR_CASES or name == "linq01a_ui_c17a_decimal":
+            kind = code.get("code") if isinstance(code, dict) else None
+            if kind == "E0308" and name in PTR_CASES:
+                need(portable_pointer_matches(name, msg, filename, lines), "pointer mismatch attribution")
+            elif kind == "E0277" and name in ("linq01a_ui_c17a_decimal", "linq01a_ui_c17c_nested_option"):
+                need(scalar_matches(name, msg, filename, lines), "ProjectionScalar attribution")
+            else:
+                raise ValueError("unexpected strict diagnostic")
+            strict_codes.append(kind)
+            actual.append(i)
+            continue
         spans = msg["spans"]
         need(all(type(s) is dict and type(s.get("is_primary")) is bool for s in spans), "span schema")
         primary = [s for s in spans if s["is_primary"]]
@@ -232,6 +315,10 @@ def d_oracle(rc, out, name, scratch, label, expected):
                  and span.get("text")==[{"text":text,"highlight_start":a,"highlight_end":z}],
                  "primary fixture span bytes")
         actual.append(i)
+    if name in PTR_CASES or name == "linq01a_ui_c17a_decimal":
+        wanted = (["E0277"] if name == "linq01a_ui_c17a_decimal" else
+                  ["E0277", "E0308"] if name == "linq01a_ui_c17c_nested_option" else ["E0308"])
+        need(sorted(strict_codes) == wanted, "strict diagnostic roster")
     if expected["success"]:
         need(len(artifacts)==1 and not actual and not summaries,"compile-positive artifact/count")
     else:
@@ -280,7 +367,7 @@ def run_case(case, expected):
     print(case.upper() + " PASS (" + ("compile-positive" if expected["success"] else "attributed compile-negative") + ")", flush=True)
 
 def main():
-    global e, deadline, package_version, source_pins
+    global e, deadline, package_version, source_pins, compiler_commit
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--evidence-dir", type=P)
     args = parser.parse_args()
@@ -310,6 +397,13 @@ def main():
         (e / "cargo-version.stdout").write_bytes(p.stdout)
         (e / "cargo-version.stderr").write_bytes(p.stderr)
         need(p.returncode == 0 and p.stdout and not p.stderr, "Cargo version")
+        p = subprocess.run(["rustc", "-vV"], cwd=root, capture_output=True, timeout=20)
+        (e / "rustc-version.stdout").write_bytes(p.stdout)
+        (e / "rustc-version.stderr").write_bytes(p.stderr)
+        need(p.returncode == 0 and not p.stderr, "rustc version")
+        commits = re.findall(rb"(?m)^commit-hash: ([0-9a-f]{40})$", p.stdout)
+        need(len(commits) == 1, "rustc commit identity")
+        compiler_commit = commits[0].decode("ascii")
         deadline = time.monotonic() + 600
         for case, expected in diagnostics.items():
             states[case] = "STOP_OR_INCOMPLETE"
