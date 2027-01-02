@@ -351,7 +351,118 @@ fn main() {
 }
 ```
 
-For each present string, error order is required/empty, maximum length, minimum length, regex, `not_blank`, `one_of`, `starts_with`, `ends_with`, `contains`. Independent checks can return several messages. For absent optional values, only presence applies. Prefer `not_blank` over `required` alone for human-entered names; use membership for finite statuses; use the simple predicates rather than regex for literal patterns. Validate at the application boundary before persisting, and keep database constraints in place. Do not log original messages containing application-defined data in public logs. Decimal precision/scale, conditional and custom callback validators are not supported by these rules; they are future work, not examples of working APIs.
+#### Conditional presence
+
+Use `required_when = "is_company"` on direct `String` or `Option<String>` fields; the trigger must be a different ordinary direct `bool` field of the same struct, named by its Rust field name (not its mapped column name). Ordinary Unicode identifiers are accepted; aliases, qualified target types, relations, raw or qualified trigger names and `Option<bool>` triggers are not supported. When true, the rule rejects an empty string or `None`; when false, all legacy rules still apply, including `allow_null = false` by default. Unconditional `required` wins over this rule; conditional presence wins over the legacy null/empty error. It does not reject whitespace by itself; use `not_blank` for that. The default message is the mapped column name followed by ` is required`; optional `error_required_when` is a suffix-free string literal only with this rule. Each item may occur once per field.
+
+```rust
+use rquery_orm::{Entity, Validatable};
+
+#[derive(Entity)]
+#[table(name = "Customers")]
+struct Customer {
+    #[key(is_identity = true)]
+    id: i32,
+    is_company: bool,
+    #[column(allow_null = true, required_when = "is_company",
+             error_required_when = "Tax number required")]
+    tax_number: Option<String>,
+}
+
+fn main() {
+    let mut customer = Customer { id: 1, is_company: false, tax_number: None };
+    assert!(customer.validate().is_ok());
+    customer.is_company = true;
+    assert_eq!(customer.validate().unwrap_err(), vec!["Tax number required".to_string()]);
+    customer.tax_number = Some("".into());
+    assert_eq!(customer.validate().unwrap_err(), vec!["Tax number required".to_string()]);
+    customer.tax_number = Some("TAX-123".into());
+    assert!(customer.validate().is_ok());
+}
+```
+
+#### Named synchronous custom validators
+
+Use `custom = "function_name"` on ordinary direct `String`, `i32`, `i64`, `bool` or their direct `Option` forms. A safe compatible synchronous function pointer is required: `fn(&str) -> bool` for strings (including optional strings), or `fn(&i32) -> bool`, `fn(&i64) -> bool`, `fn(&bool) -> bool` for the respective types. Each present value invokes its callback once, after every existing check for that field, even if empty or another check has failed. Absent optional values never invoke it, even if required or conditionally required. `true` adds no error; `false` adds one mapped-column message ending in ` fails custom validation` or the optional suffix-free literal `error_custom`. Each item may occur once, and the message requires the rule.
+
+Choose an ordinary named path (local, module, `crate::`, `self::`, `super::`, including Unicode identifiers), not call syntax, a closure expression, raw identifier, whitespace, qualified trait or explicit generic/turbofish syntax. Safe compatible typing rejects async and unsafe function signatures and incompatible argument/return types, but cannot prove purity or exclude every inferred compatible generic function or named pointer constant. Callbacks must be deterministic, bounded, non-panicking and free of I/O; the macro does not catch panics or enforce purity. Relations, aliases and qualified field types are not supported. Reuse simple application rules, not database constraints or checks requiring external state.
+
+```rust
+use rquery_orm::{Entity, Validatable};
+
+mod validators {
+    pub fn internal_code(value: &str) -> bool {
+        value.starts_with("CODE-") && value.len() == 8
+    }
+}
+
+#[derive(Entity)]
+#[table(name = "Customers")]
+struct Customer {
+    #[key(is_identity = true)]
+    id: i32,
+    is_company: bool,
+    #[column(allow_null = true, required_when = "is_company",
+             custom = "crate::validators::internal_code",
+             error_custom = "Invalid internal code")]
+    code: Option<String>,
+}
+
+fn main() {
+    let mut customer = Customer { id: 1, is_company: false, code: None };
+    assert!(customer.validate().is_ok());
+    customer.is_company = true;
+    assert_eq!(customer.validate().unwrap_err(), vec!["code is required".to_string()]);
+    customer.code = Some("".into());
+    assert_eq!(customer.validate().unwrap_err(), vec![
+        "code is required".to_string(),
+        "Invalid internal code".to_string(),
+    ]);
+    customer.code = Some("CODE-123".into());
+    assert!(customer.validate().is_ok());
+}
+```
+
+#### Numeric and Boolean callbacks
+
+The same rule supports signed integers and booleans, including their direct optional forms. Prefer built-in bounds for ordinary comparisons; reserve callbacks for reusable application-specific checks.
+
+```rust
+use rquery_orm::{Entity, Validatable};
+
+fn even(value: &i32) -> bool { *value % 2 == 0 }
+fn multiple_of_ten(value: &i64) -> bool { *value % 10 == 0 }
+fn confirmed(value: &bool) -> bool { *value }
+
+#[derive(Entity)]
+#[table(name = "Limits")]
+struct Limits {
+    #[key(is_identity = true)]
+    id: i32,
+    #[column(greater_than = 0, custom = "even")]
+    quantity: i32,
+    #[column(allow_null = true, custom = "multiple_of_ten")]
+    quota: Option<i64>,
+    #[column(custom = "confirmed", error_custom = "Confirmation required")]
+    accepted: bool,
+}
+
+fn main() {
+    let mut limits = Limits { id: 1, quantity: 2, quota: None, accepted: true };
+    assert!(limits.validate().is_ok());
+    limits.quantity = -1;
+    limits.quota = Some(11);
+    limits.accepted = false;
+    assert_eq!(limits.validate().unwrap_err(), vec![
+        "quantity must be greater than 0".to_string(),
+        "quantity fails custom validation".to_string(),
+        "quota fails custom validation".to_string(),
+        "Confirmation required".to_string(),
+    ]);
+}
+```
+
+For each present string, error order is required/conditional presence/empty, maximum length, minimum length, regex, `not_blank`, `one_of`, `starts_with`, `ends_with`, `contains`, then custom when enabled. Numeric bounds precede custom. Independent checks can return several messages; absent optional values only follow presence rules. Prefer `not_blank` for human-entered names, membership for finite statuses and simple predicates for literal patterns. Validate at the application boundary and retain database constraints. Do not log original messages containing application-defined data in public logs. General conditional predicates, async validators, Decimal precision/scale and structured error objects are not implemented by these increments.
 
 #### Repository validation and SQLite errors
 
