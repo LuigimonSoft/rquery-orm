@@ -353,7 +353,118 @@ fn main() {
 }
 ```
 
-对每个存在的字符串，错误顺序为存在性/空字符串、最大长度、最小长度、正则、`not_blank`、`one_of`、`starts_with`、`ends_with`、`contains`。独立检查可能返回多个消息。可选值缺失时仅执行存在性检查。对于人工输入的姓名，建议使用 `not_blank`，而非仅使用 `required`；有限状态使用成员检查；字面模式优先使用简单谓词而非正则。在应用边界进行验证后再持久化，并保留数据库约束。不要在公开日志中记录含应用自定义数据的原始消息。这些规则不支持 Decimal 精度/小数位数、条件验证器或自定义回调验证器；它们属于后续工作，并非可用 API。
+#### 条件存在性
+
+在直接 `String` 或 `Option<String>` 字段上使用 `required_when = "is_company"`；触发字段必须是同一结构体中的另一个普通直接 `bool` 字段，使用 Rust 字段名而非映射列名。支持普通 Unicode 标识符；不支持别名、限定目标类型、关系字段、raw 或限定触发名称以及 `Option<bool>` 触发字段。触发值为真时拒绝空字符串或 `None`；为假时仍执行所有原有规则，包括默认的 `allow_null = false`。无条件 `required` 优先；条件存在性优先于原有 null/空字符串错误。该规则本身不拒绝空白字符；请使用 `not_blank`。默认消息为映射后的列名加 ` is required`；可选的 `error_required_when` 是无后缀字符串字面量，仅能与规则一起使用。每个字段中每项最多出现一次。
+
+```rust
+use rquery_orm::{Entity, Validatable};
+
+#[derive(Entity)]
+#[table(name = "Customers")]
+struct Customer {
+    #[key(is_identity = true)]
+    id: i32,
+    is_company: bool,
+    #[column(allow_null = true, required_when = "is_company",
+             error_required_when = "Tax number required")]
+    tax_number: Option<String>,
+}
+
+fn main() {
+    let mut customer = Customer { id: 1, is_company: false, tax_number: None };
+    assert!(customer.validate().is_ok());
+    customer.is_company = true;
+    assert_eq!(customer.validate().unwrap_err(), vec!["Tax number required".to_string()]);
+    customer.tax_number = Some("".into());
+    assert_eq!(customer.validate().unwrap_err(), vec!["Tax number required".to_string()]);
+    customer.tax_number = Some("TAX-123".into());
+    assert!(customer.validate().is_ok());
+}
+```
+
+#### 命名的同步自定义验证器
+
+在普通直接 `String`、`i32`、`i64`、`bool` 字段或其直接 `Option` 形式上使用 `custom = "function_name"`。要求兼容的安全同步函数指针：字符串（包括可选字符串）使用 `fn(&str) -> bool`，对应类型使用 `fn(&i32) -> bool`、`fn(&i64) -> bool`、`fn(&bool) -> bool`。每个存在的值在该字段所有原有检查之后调用回调一次，即使值为空或另一项检查失败。可选值缺失时绝不调用回调，即使该值必填或有条件必填。`true` 不增加错误；`false` 增加一条由映射列名加 ` fails custom validation` 构成的消息，或可选的无后缀字面量 `error_custom`。每一项最多出现一次；消息要求启用规则。
+
+选择普通命名路径（局部、模块、`crate::`、`self::`、`super::`，包括 Unicode 标识符），不支持调用表达式、闭包表达式、raw 标识符、空白字符、限定 trait 或显式泛型/turbofish 语法。兼容的安全类型检查拒绝 async 和 unsafe 函数签名以及不兼容的参数或返回类型，但不能证明纯度，也不能排除所有经推断而兼容的泛型函数或命名函数指针常量。回调必须确定、有界、不触发 panic 且无 I/O；宏不捕获 panic，也不强制纯度。不支持关系、别名和限定字段类型。应复用简单应用规则，而不是数据库约束或依赖外部状态的检查。
+
+```rust
+use rquery_orm::{Entity, Validatable};
+
+mod validators {
+    pub fn internal_code(value: &str) -> bool {
+        value.starts_with("CODE-") && value.len() == 8
+    }
+}
+
+#[derive(Entity)]
+#[table(name = "Customers")]
+struct Customer {
+    #[key(is_identity = true)]
+    id: i32,
+    is_company: bool,
+    #[column(allow_null = true, required_when = "is_company",
+             custom = "crate::validators::internal_code",
+             error_custom = "Invalid internal code")]
+    code: Option<String>,
+}
+
+fn main() {
+    let mut customer = Customer { id: 1, is_company: false, code: None };
+    assert!(customer.validate().is_ok());
+    customer.is_company = true;
+    assert_eq!(customer.validate().unwrap_err(), vec!["code is required".to_string()]);
+    customer.code = Some("".into());
+    assert_eq!(customer.validate().unwrap_err(), vec![
+        "code is required".to_string(),
+        "Invalid internal code".to_string(),
+    ]);
+    customer.code = Some("CODE-123".into());
+    assert!(customer.validate().is_ok());
+}
+```
+
+#### 数值和布尔回调
+
+同一规则支持有符号整数和布尔值，包括其直接可选形式。普通比较优先使用内置界限规则；回调用于可复用的应用专用检查。
+
+```rust
+use rquery_orm::{Entity, Validatable};
+
+fn even(value: &i32) -> bool { *value % 2 == 0 }
+fn multiple_of_ten(value: &i64) -> bool { *value % 10 == 0 }
+fn confirmed(value: &bool) -> bool { *value }
+
+#[derive(Entity)]
+#[table(name = "Limits")]
+struct Limits {
+    #[key(is_identity = true)]
+    id: i32,
+    #[column(greater_than = 0, custom = "even")]
+    quantity: i32,
+    #[column(allow_null = true, custom = "multiple_of_ten")]
+    quota: Option<i64>,
+    #[column(custom = "confirmed", error_custom = "Confirmation required")]
+    accepted: bool,
+}
+
+fn main() {
+    let mut limits = Limits { id: 1, quantity: 2, quota: None, accepted: true };
+    assert!(limits.validate().is_ok());
+    limits.quantity = -1;
+    limits.quota = Some(11);
+    limits.accepted = false;
+    assert_eq!(limits.validate().unwrap_err(), vec![
+        "quantity must be greater than 0".to_string(),
+        "quantity fails custom validation".to_string(),
+        "quota fails custom validation".to_string(),
+        "Confirmation required".to_string(),
+    ]);
+}
+```
+
+对于每个存在的字符串，错误顺序为必填/条件存在性/空字符串、最大长度、最小长度、正则、`not_blank`、`one_of`、`starts_with`、`ends_with`、`contains`，最后是启用的 custom。数值界限先于 custom。独立检查可能返回多个消息；可选值缺失时仅遵循存在性规则。人工输入的姓名优先使用 `not_blank`，有限状态使用成员检查，字面模式使用简单谓词。在应用边界验证并保留数据库约束。不要在公开日志中记录含应用自定义数据的原始消息。这些增量尚未实现通用条件谓词、async 验证器、Decimal 精度/小数位数和结构化错误对象。
 
 #### 仓储验证与 SQLite 错误
 

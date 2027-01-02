@@ -353,7 +353,118 @@ fn main() {
 }
 ```
 
-Pour chaque chaîne présente, les erreurs suivent cet ordre : présence/chaîne vide, longueur maximale, longueur minimale, regex, `not_blank`, `one_of`, `starts_with`, `ends_with`, `contains`. Des contrôles indépendants peuvent produire plusieurs messages. Pour les valeurs optionnelles absentes, seule la présence est vérifiée. Préférez `not_blank` à `required` seul pour les noms saisis ; utilisez l’appartenance pour les statuts finis et des prédicats simples plutôt qu’une regex pour les motifs littéraux. Validez à la frontière de l’application avant la persistance et conservez les contraintes de la base. Ne journalisez pas les messages originaux contenant des données définies par l’application dans des journaux publics. La précision/échelle Decimal et les validateurs conditionnels ou personnalisés par callback ne sont pas pris en charge par ces règles : ils relèvent de travaux futurs, pas d’API opérationnelles.
+#### Présence conditionnelle
+
+Utilisez `required_when = "is_company"` sur les champs directs `String` ou `Option<String>` ; le déclencheur doit être un autre champ ordinaire direct `bool` de la même structure, désigné par son nom de champ Rust (pas son nom de colonne mappé). Les identifiants Unicode ordinaires sont acceptés ; les alias, types cibles qualifiés, relations, noms de déclencheur raw ou qualifiés et déclencheurs `Option<bool>` ne sont pas pris en charge. Si vrai, la règle rejette une chaîne vide ou `None` ; si faux, toutes les règles historiques s’appliquent encore, y compris `allow_null = false` par défaut. `required` inconditionnel est prioritaire ; la présence conditionnelle prime sur l’erreur historique null/vide. Elle ne rejette pas seule les espaces ; utilisez `not_blank`. Le message par défaut est le nom de colonne mappé suivi de ` is required` ; `error_required_when` est un littéral de chaîne facultatif sans suffixe, uniquement avec cette règle. Chaque élément peut apparaître une fois par champ.
+
+```rust
+use rquery_orm::{Entity, Validatable};
+
+#[derive(Entity)]
+#[table(name = "Customers")]
+struct Customer {
+    #[key(is_identity = true)]
+    id: i32,
+    is_company: bool,
+    #[column(allow_null = true, required_when = "is_company",
+             error_required_when = "Tax number required")]
+    tax_number: Option<String>,
+}
+
+fn main() {
+    let mut customer = Customer { id: 1, is_company: false, tax_number: None };
+    assert!(customer.validate().is_ok());
+    customer.is_company = true;
+    assert_eq!(customer.validate().unwrap_err(), vec!["Tax number required".to_string()]);
+    customer.tax_number = Some("".into());
+    assert_eq!(customer.validate().unwrap_err(), vec!["Tax number required".to_string()]);
+    customer.tax_number = Some("TAX-123".into());
+    assert!(customer.validate().is_ok());
+}
+```
+
+#### Validateurs personnalisés synchrones nommés
+
+Utilisez `custom = "function_name"` sur les champs ordinaires directs `String`, `i32`, `i64`, `bool` ou leurs formes directes `Option`. Un pointeur de fonction synchrone sûre compatible est requis : `fn(&str) -> bool` pour les chaînes (y compris optionnelles), ou `fn(&i32) -> bool`, `fn(&i64) -> bool`, `fn(&bool) -> bool` pour les types respectifs. Chaque valeur présente invoque son callback une fois, après tous les contrôles existants du champ, même si elle est vide ou si un autre contrôle a échoué. Les valeurs optionnelles absentes ne l’invoquent jamais, même si elles sont obligatoires ou conditionnellement obligatoires. `true` n’ajoute aucune erreur ; `false` ajoute un message avec le nom de colonne mappé suivi de ` fails custom validation`, ou le littéral facultatif sans suffixe `error_custom`. Chaque élément peut apparaître une fois ; le message exige la règle.
+
+Choisissez un chemin nommé ordinaire (local, module, `crate::`, `self::`, `super::`, identifiants Unicode compris), non une expression d’appel ou de fermeture, un identifiant raw, des espaces, un trait qualifié ou une syntaxe générique/turbofish explicite. Le typage sûr compatible rejette les signatures async et unsafe et les types d’argument/retour incompatibles, mais ne prouve pas la pureté ni n’exclut toute fonction générique compatible inférée ou constante de pointeur nommée. Les callbacks doivent être déterministes, bornés, sans panique ni E/S ; la macro n’intercepte pas les paniques et n’impose pas la pureté. Relations, alias et types de champ qualifiés ne sont pas pris en charge. Réutilisez des règles applicatives simples, non des contraintes de base de données ni des contrôles dépendant d’un état externe.
+
+```rust
+use rquery_orm::{Entity, Validatable};
+
+mod validators {
+    pub fn internal_code(value: &str) -> bool {
+        value.starts_with("CODE-") && value.len() == 8
+    }
+}
+
+#[derive(Entity)]
+#[table(name = "Customers")]
+struct Customer {
+    #[key(is_identity = true)]
+    id: i32,
+    is_company: bool,
+    #[column(allow_null = true, required_when = "is_company",
+             custom = "crate::validators::internal_code",
+             error_custom = "Invalid internal code")]
+    code: Option<String>,
+}
+
+fn main() {
+    let mut customer = Customer { id: 1, is_company: false, code: None };
+    assert!(customer.validate().is_ok());
+    customer.is_company = true;
+    assert_eq!(customer.validate().unwrap_err(), vec!["code is required".to_string()]);
+    customer.code = Some("".into());
+    assert_eq!(customer.validate().unwrap_err(), vec![
+        "code is required".to_string(),
+        "Invalid internal code".to_string(),
+    ]);
+    customer.code = Some("CODE-123".into());
+    assert!(customer.validate().is_ok());
+}
+```
+
+#### Callbacks numériques et booléens
+
+La même règle prend en charge les entiers signés et les booléens, y compris leurs formes optionnelles directes. Préférez les bornes intégrées pour les comparaisons ordinaires ; réservez les callbacks aux contrôles applicatifs réutilisables.
+
+```rust
+use rquery_orm::{Entity, Validatable};
+
+fn even(value: &i32) -> bool { *value % 2 == 0 }
+fn multiple_of_ten(value: &i64) -> bool { *value % 10 == 0 }
+fn confirmed(value: &bool) -> bool { *value }
+
+#[derive(Entity)]
+#[table(name = "Limits")]
+struct Limits {
+    #[key(is_identity = true)]
+    id: i32,
+    #[column(greater_than = 0, custom = "even")]
+    quantity: i32,
+    #[column(allow_null = true, custom = "multiple_of_ten")]
+    quota: Option<i64>,
+    #[column(custom = "confirmed", error_custom = "Confirmation required")]
+    accepted: bool,
+}
+
+fn main() {
+    let mut limits = Limits { id: 1, quantity: 2, quota: None, accepted: true };
+    assert!(limits.validate().is_ok());
+    limits.quantity = -1;
+    limits.quota = Some(11);
+    limits.accepted = false;
+    assert_eq!(limits.validate().unwrap_err(), vec![
+        "quantity must be greater than 0".to_string(),
+        "quantity fails custom validation".to_string(),
+        "quota fails custom validation".to_string(),
+        "Confirmation required".to_string(),
+    ]);
+}
+```
+
+Pour chaque chaîne présente, les erreurs suivent cet ordre : présence obligatoire/conditionnelle/chaîne vide, longueur maximale, longueur minimale, regex, `not_blank`, `one_of`, `starts_with`, `ends_with`, `contains`, puis custom si activé. Les bornes numériques précèdent custom. Des contrôles indépendants peuvent produire plusieurs messages ; les valeurs optionnelles absentes suivent uniquement les règles de présence. Préférez `not_blank` pour les noms saisis, l’appartenance pour les statuts finis et les prédicats simples pour les motifs littéraux. Validez à la frontière de l’application et conservez les contraintes de la base. Ne journalisez pas les messages originaux contenant des données définies par l’application dans des journaux publics. Les prédicats conditionnels généraux, validateurs async, précision/échelle Decimal et objets d’erreur structurés ne sont pas implémentés par ces incréments.
 
 #### Validation du dépôt et erreurs SQLite
 
