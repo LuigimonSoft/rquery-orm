@@ -10,6 +10,9 @@ use crate::mapping::{Entity, FromRowWithPrefix};
 use anyhow::Result;
 use futures::TryStreamExt;
 
+mod aggregate;
+pub use aggregate::AggregateError;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlaceholderStyle {
     AtP,

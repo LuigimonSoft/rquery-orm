@@ -33,3 +33,6 @@ INSERT INTO CompositeUpdateLegacy VALUES (7,1,'North'),(7,2,'South'),(17,2,'East
 
 CREATE TABLE Linq04OrderRows (Id INT NOT NULL PRIMARY KEY, Bucket INT NOT NULL, Rank INT NOT NULL);
 INSERT INTO Linq04OrderRows (Id, Bucket, Rank) VALUES (40,2,7),(10,1,9),(30,1,9),(20,2,3),(50,1,4);
+
+CREATE TABLE CountProbe (Id INT PRIMARY KEY, Bucket INT NOT NULL, Label TEXT, Flag BOOLEAN NOT NULL);
+INSERT INTO CountProbe VALUES (40,2,NULL,true),(10,1,'A',true),(30,1,NULL,false),(20,2,'B',false),(50,1,'C',true);
