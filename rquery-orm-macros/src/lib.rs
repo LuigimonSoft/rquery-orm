@@ -412,6 +412,152 @@ fn string_rules(
     Ok(std::array::from_fn(|i| values[i].take().map(|needle| (needle, values[i + 3].take()))))
 }
 
+// VAL-001-07a: resolve the trigger by Rust field name before emitting validation.
+// Keep recognition separate from the legacy column parser and existing rules.
+struct ConditionalField {
+    ident: syn::Ident,
+    is_relation: bool,
+    is_bool: bool,
+}
+
+type ConditionalItem = (bool, proc_macro2::Span, Option<syn::LitStr>);
+
+fn conditional_item(item: NestedMeta) -> Option<ConditionalItem> {
+    let NestedMeta::Meta(meta) = item else { return None };
+    let path = match &meta {
+        Meta::Path(path) => path,
+        Meta::List(list) => &list.path,
+        Meta::NameValue(nv) => &nv.path,
+    };
+    let ident = path.get_ident()?;
+    let message = match ident.to_string().as_str() {
+        "required_when" => false,
+        "error_required_when" => true,
+        _ => return None,
+    };
+    let span = ident.span();
+    let literal = match meta {
+        Meta::NameValue(nv) => match nv.lit {
+            Lit::Str(s) if s.suffix().is_empty() => Some(s),
+            _ => None,
+        },
+        _ => None,
+    };
+    Some((message, span, literal))
+}
+
+fn malformed_conditional_item(tokens: proc_macro2::TokenStream) -> Option<ConditionalItem> {
+    use proc_macro2::TokenTree;
+    if let Ok(item) = syn::parse2::<NestedMeta>(tokens.clone()) {
+        // Do not enable a valid rule from an otherwise malformed attribute.
+        return conditional_item(item).filter(|(_, _, literal)| literal.is_none());
+    }
+    let mut tokens = tokens.into_iter();
+    let Some(TokenTree::Ident(ident)) = tokens.next() else { return None };
+    let message = match ident.to_string().as_str() {
+        "required_when" => false,
+        "error_required_when" => true,
+        _ => return None,
+    };
+    if matches!(tokens.next(), Some(TokenTree::Punct(p)) if p.as_char() == ':') {
+        return None;
+    }
+    Some((message, ident.span(), None))
+}
+
+fn conditional_rule(
+    attrs: &[syn::Attribute],
+    ty: &syn::Type,
+    is_relation: bool,
+    own: &syn::Ident,
+    fields: &[ConditionalField],
+) -> syn::Result<Option<(syn::Ident, Option<String>)>> {
+    use proc_macro2::{Delimiter, TokenStream, TokenTree};
+    let mut items = Vec::new();
+    for attr in attrs.iter().filter(|a| a.path.is_ident("column")) {
+        match attr.parse_meta() {
+            Ok(Meta::List(list)) => items.extend(list.nested.into_iter().filter_map(conditional_item)),
+            Ok(_) => {}
+            Err(_) => {
+                let mut outer = attr.tokens.clone().into_iter();
+                let group = match (outer.next(), outer.next()) {
+                    (Some(TokenTree::Group(g)), None) if g.delimiter() == Delimiter::Parenthesis => g,
+                    _ => continue,
+                };
+                let mut item = TokenStream::new();
+                let mut ambiguous = false;
+                for token in group.stream() {
+                    if matches!(&token, TokenTree::Punct(p) if matches!(p.as_char(), '<' | '>' | '|')) {
+                        ambiguous = true;
+                        break;
+                    }
+                    if matches!(&token, TokenTree::Punct(p) if p.as_char() == ',') {
+                        items.extend(malformed_conditional_item(std::mem::take(&mut item)));
+                    } else {
+                        item.extend(std::iter::once(token));
+                    }
+                }
+                if !ambiguous {
+                    items.extend(malformed_conditional_item(item));
+                }
+            }
+        }
+    }
+
+    // Shape errors first, then duplicates, orphan message, field/type and reference.
+    for message in [false, true] {
+        if let Some((_, span, _)) = items.iter().find(|(m, _, lit)| *m == message && lit.is_none()) {
+            let text = if message { "error_required_when requires a string literal" }
+                       else { "required_when requires a string literal" };
+            return Err(syn::Error::new(*span, text));
+        }
+    }
+    let mut rule = None;
+    let mut message = None;
+    for (is_message, span, literal) in items {
+        let slot = if is_message { &mut message } else { &mut rule };
+        if slot.is_some() {
+            let text = if is_message { "duplicate error_required_when" } else { "duplicate required_when" };
+            return Err(syn::Error::new(span, text));
+        }
+        *slot = Some((span, literal.expect("shape checked")));
+    }
+    let Some((span, literal)) = rule else {
+        if let Some((span, _)) = message {
+            return Err(syn::Error::new(span, "error_required_when requires required_when"));
+        }
+        return Ok(None);
+    };
+    if is_relation {
+        return Err(syn::Error::new(span, "required_when is not supported on relation fields"));
+    }
+    if !one_of_string_type(ty) {
+        return Err(syn::Error::new(span, "required_when requires String or Option<String>"));
+    }
+
+    let name = literal.value();
+    let mut chars = name.chars();
+    let simple = chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && name != "_" && syn::parse_str::<syn::Ident>(&name).is_ok();
+    if !simple {
+        return Err(syn::Error::new(span, "required_when requires an unqualified Rust field name"));
+    }
+    if own.to_string() == name {
+        return Err(syn::Error::new(span, "required_when cannot reference its own field"));
+    }
+    let Some(trigger) = fields.iter().find(|candidate| candidate.ident == name.as_str()) else {
+        return Err(syn::Error::new(span, "required_when references an unknown field"));
+    };
+    if trigger.is_relation {
+        return Err(syn::Error::new(span, "required_when cannot reference a relation field"));
+    }
+    if !trigger.is_bool {
+        return Err(syn::Error::new(span, "required_when trigger requires bool"));
+    }
+    Ok(Some((trigger.ident.clone(), message.map(|(_, value)| value.value()))))
+}
+
 // VAL-001-03a: independent numeric parser; legacy/blank parser stays unchanged.
 const BOUND_NAMES: [&str; 4] = [
     "greater_than", "greater_than_or_equal", "less_than", "less_than_or_equal",
@@ -706,6 +852,13 @@ pub fn entity(input: TokenStream) -> TokenStream {
 
     if let Data::Struct(ds) = input.data {
         if let Fields::Named(fields_named) = ds.fields {
+            let conditional_fields: Vec<_> = fields_named.named.iter()
+                .filter_map(|field| field.ident.clone().map(|ident| ConditionalField {
+                    ident,
+                    is_relation: field.attrs.iter().any(|attr| attr.path.is_ident("relation")),
+                    is_bool: matches!(&field.ty, syn::Type::Path(p)
+                        if p.qself.is_none() && p.path.is_ident("bool")),
+                })).collect();
             for field in fields_named.named {
                 let ident = field.ident.unwrap();
                 let ty = field.ty.clone();
@@ -807,6 +960,14 @@ pub fn entity(input: TokenStream) -> TokenStream {
                 };
                 let strings = match string_rules(&field.attrs, &ty, is_relation) {
                     Ok(rules) => rules,
+                    Err(error) => {
+                        if let Some(errors) = &mut blank_errors { errors.combine(error); }
+                        else { blank_errors = Some(error); }
+                        continue;
+                    }
+                };
+                let conditional = match conditional_rule(&field.attrs, &ty, is_relation, &ident, &conditional_fields) {
+                    Ok(rule) => rule,
                     Err(error) => {
                         if let Some(errors) = &mut blank_errors { errors.combine(error); }
                         else { blank_errors = Some(error); }
@@ -1113,6 +1274,13 @@ pub fn entity(input: TokenStream) -> TokenStream {
                     let n = field_literal.clone();
                     quote! { errors.push(format!("{} is required", #n)); }
                 };
+                // Only insert a branch for an opted-in field; legacy generated tokens stay unchanged.
+                let conditional_presence = if let Some((trigger, custom)) = conditional {
+                    let message = custom.unwrap_or_else(|| format!("{} is required", field_literal));
+                    quote! { else if self.#trigger { errors.push(#message.to_string()); } }
+                } else {
+                    quote! {}
+                };
                 let allow_null_push = if let Some(msg) = err_allow_null.clone() {
                     quote! { errors.push(#msg.to_string()); }
                 } else {
@@ -1199,7 +1367,7 @@ pub fn entity(input: TokenStream) -> TokenStream {
                             if value.is_empty() {
                                 if #required {
                                     #required_push
-                                } else if !#allow_empty {
+                                } #conditional_presence else if !#allow_empty {
                                     #allow_empty_push
                                 }
                             }
@@ -1218,7 +1386,7 @@ pub fn entity(input: TokenStream) -> TokenStream {
                             None => {
                                 if #required {
                                     #required_push
-                                } else if !#allow_null {
+                                } #conditional_presence else if !#allow_null {
                                     #allow_null_push
                                 }
                             }
@@ -1231,7 +1399,7 @@ pub fn entity(input: TokenStream) -> TokenStream {
                         if value.is_empty() {
                             if #required {
                                 #required_push
-                            } else if !#allow_empty {
+                            } #conditional_presence else if !#allow_empty {
                                 #allow_empty_push
                             }
                         }

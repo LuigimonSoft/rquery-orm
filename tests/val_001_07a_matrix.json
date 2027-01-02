@@ -1,0 +1,255 @@
+{
+  "schema": "val-001-07a-matrix-1",
+  "base": "76c5625f73da3c2c02c2f481a630d03b4e7a42e5",
+  "status": "NOT_RUN",
+  "behavior": {
+    "path": "tests/val_001_07a_behavior.rs",
+    "cases": [
+      {
+        "selector": "b01_true_string_empty",
+        "predicted_baseline": "RED",
+        "predicted_green": "PASS"
+      },
+      {
+        "selector": "b02_false_string_empty",
+        "predicted_baseline": "PASS",
+        "predicted_green": "PASS"
+      },
+      {
+        "selector": "b03_true_option_none",
+        "predicted_baseline": "RED",
+        "predicted_green": "PASS"
+      },
+      {
+        "selector": "b04_true_option_empty",
+        "predicted_baseline": "RED",
+        "predicted_green": "PASS"
+      },
+      {
+        "selector": "b05_false_option_none_allowed",
+        "predicted_baseline": "PASS",
+        "predicted_green": "PASS"
+      },
+      {
+        "selector": "b06_false_option_none_forbidden",
+        "predicted_baseline": "PASS",
+        "predicted_green": "PASS"
+      },
+      {
+        "selector": "b07_true_whitespace_blank_only",
+        "predicted_baseline": "PASS",
+        "predicted_green": "PASS"
+      },
+      {
+        "selector": "b08_false_empty_forbidden",
+        "predicted_baseline": "PASS",
+        "predicted_green": "PASS"
+      },
+      {
+        "selector": "b09_true_valid_optional",
+        "predicted_baseline": "PASS",
+        "predicted_green": "PASS"
+      },
+      {
+        "selector": "b10_unconditional_required_wins",
+        "predicted_baseline": "PASS",
+        "predicted_green": "PASS"
+      },
+      {
+        "selector": "b11_forward_rust_field_reference",
+        "predicted_baseline": "RED",
+        "predicted_green": "PASS"
+      },
+      {
+        "selector": "b12_independent_order",
+        "predicted_baseline": "RED",
+        "predicted_green": "PASS"
+      },
+      {
+        "selector": "b13_true_none_overrides_null",
+        "predicted_baseline": "RED",
+        "predicted_green": "PASS"
+      },
+      {
+        "selector": "b14_true_empty_unconditional_wins",
+        "predicted_baseline": "PASS",
+        "predicted_green": "PASS"
+      },
+      {
+        "selector": "b15_false_present_runs_later_rules",
+        "predicted_baseline": "PASS",
+        "predicted_green": "PASS"
+      }
+    ]
+  },
+  "diagnostics": {
+    "groups": [
+      "D01",
+      "D02",
+      "D03",
+      "D04",
+      "D05",
+      "D06",
+      "D07",
+      "D08",
+      "D09",
+      "D10"
+    ],
+    "fixtures": [
+      {
+        "path": "tests/val_001_07a_ui/d01a_bare_rule.rs",
+        "group": "D01",
+        "expected_message": "required_when requires a string literal",
+        "predicted_baseline": "COMPILES_IF_LEGACY_MAPPING_ACCEPTS",
+        "predicted_green": "COMPILE_FAIL_EXACT_DIAGNOSTIC"
+      },
+      {
+        "path": "tests/val_001_07a_ui/d01b_non_string_rule.rs",
+        "group": "D01",
+        "expected_message": "required_when requires a string literal",
+        "predicted_baseline": "COMPILES_IF_LEGACY_MAPPING_ACCEPTS",
+        "predicted_green": "COMPILE_FAIL_EXACT_DIAGNOSTIC"
+      },
+      {
+        "path": "tests/val_001_07a_ui/d02a_duplicate_rule.rs",
+        "group": "D02",
+        "expected_message": "duplicate required_when",
+        "predicted_baseline": "COMPILES_IF_LEGACY_MAPPING_ACCEPTS",
+        "predicted_green": "COMPILE_FAIL_EXACT_DIAGNOSTIC"
+      },
+      {
+        "path": "tests/val_001_07a_ui/d03a_orphan_message.rs",
+        "group": "D03",
+        "expected_message": "error_required_when requires required_when",
+        "predicted_baseline": "COMPILES_IF_LEGACY_MAPPING_ACCEPTS",
+        "predicted_green": "COMPILE_FAIL_EXACT_DIAGNOSTIC"
+      },
+      {
+        "path": "tests/val_001_07a_ui/d03b_duplicate_message.rs",
+        "group": "D03",
+        "expected_message": "duplicate error_required_when",
+        "predicted_baseline": "COMPILES_IF_LEGACY_MAPPING_ACCEPTS",
+        "predicted_green": "COMPILE_FAIL_EXACT_DIAGNOSTIC"
+      },
+      {
+        "path": "tests/val_001_07a_ui/d04a_missing_trigger.rs",
+        "group": "D04",
+        "expected_message": "required_when references an unknown field",
+        "predicted_baseline": "COMPILES_IF_LEGACY_MAPPING_ACCEPTS",
+        "predicted_green": "COMPILE_FAIL_EXACT_DIAGNOSTIC"
+      },
+      {
+        "path": "tests/val_001_07a_ui/d04b_self_reference.rs",
+        "group": "D04",
+        "expected_message": "required_when cannot reference its own field",
+        "predicted_baseline": "COMPILES_IF_LEGACY_MAPPING_ACCEPTS",
+        "predicted_green": "COMPILE_FAIL_EXACT_DIAGNOSTIC"
+      },
+      {
+        "path": "tests/val_001_07a_ui/d05a_relation_target.rs",
+        "group": "D05",
+        "expected_message": "required_when is not supported on relation fields",
+        "predicted_baseline": "COMPILES_IF_LEGACY_MAPPING_ACCEPTS",
+        "predicted_green": "COMPILE_FAIL_EXACT_DIAGNOSTIC"
+      },
+      {
+        "path": "tests/val_001_07a_ui/d05b_relation_trigger.rs",
+        "group": "D05",
+        "expected_message": "required_when cannot reference a relation field",
+        "predicted_baseline": "COMPILES_IF_LEGACY_MAPPING_ACCEPTS",
+        "predicted_green": "COMPILE_FAIL_EXACT_DIAGNOSTIC"
+      },
+      {
+        "path": "tests/val_001_07a_ui/d06a_non_string_target.rs",
+        "group": "D06",
+        "expected_message": "required_when requires String or Option<String>",
+        "predicted_baseline": "COMPILES_IF_LEGACY_MAPPING_ACCEPTS",
+        "predicted_green": "COMPILE_FAIL_EXACT_DIAGNOSTIC"
+      },
+      {
+        "path": "tests/val_001_07a_ui/d06b_non_string_option_target.rs",
+        "group": "D06",
+        "expected_message": "required_when requires String or Option<String>",
+        "predicted_baseline": "COMPILES_IF_LEGACY_MAPPING_ACCEPTS",
+        "predicted_green": "COMPILE_FAIL_EXACT_DIAGNOSTIC"
+      },
+      {
+        "path": "tests/val_001_07a_ui/d07a_non_bool_trigger.rs",
+        "group": "D07",
+        "expected_message": "required_when trigger requires bool",
+        "predicted_baseline": "COMPILES_IF_LEGACY_MAPPING_ACCEPTS",
+        "predicted_green": "COMPILE_FAIL_EXACT_DIAGNOSTIC"
+      },
+      {
+        "path": "tests/val_001_07a_ui/d07b_option_bool_trigger.rs",
+        "group": "D07",
+        "expected_message": "required_when trigger requires bool",
+        "predicted_baseline": "COMPILES_IF_LEGACY_MAPPING_ACCEPTS",
+        "predicted_green": "COMPILE_FAIL_EXACT_DIAGNOSTIC"
+      },
+      {
+        "path": "tests/val_001_07a_ui/d08a_qualified_target.rs",
+        "group": "D08",
+        "expected_message": "required_when requires String or Option<String>",
+        "predicted_baseline": "COMPILES_IF_LEGACY_MAPPING_ACCEPTS",
+        "predicted_green": "COMPILE_FAIL_EXACT_DIAGNOSTIC"
+      },
+      {
+        "path": "tests/val_001_07a_ui/d08b_alias_target.rs",
+        "group": "D08",
+        "expected_message": "required_when requires String or Option<String>",
+        "predicted_baseline": "COMPILES_IF_LEGACY_MAPPING_ACCEPTS",
+        "predicted_green": "COMPILE_FAIL_EXACT_DIAGNOSTIC"
+      },
+      {
+        "path": "tests/val_001_07a_ui/d09a_qualified_trigger.rs",
+        "group": "D09",
+        "expected_message": "required_when trigger requires bool",
+        "predicted_baseline": "COMPILES_IF_LEGACY_MAPPING_ACCEPTS",
+        "predicted_green": "COMPILE_FAIL_EXACT_DIAGNOSTIC"
+      },
+      {
+        "path": "tests/val_001_07a_ui/d09b_alias_trigger.rs",
+        "group": "D09",
+        "expected_message": "required_when trigger requires bool",
+        "predicted_baseline": "COMPILES_IF_LEGACY_MAPPING_ACCEPTS",
+        "predicted_green": "COMPILE_FAIL_EXACT_DIAGNOSTIC"
+      },
+      {
+        "path": "tests/val_001_07a_ui/d10a_bad_message_shape.rs",
+        "group": "D10",
+        "expected_message": "error_required_when requires a string literal",
+        "predicted_baseline": "COMPILES_IF_LEGACY_MAPPING_ACCEPTS",
+        "predicted_green": "COMPILE_FAIL_EXACT_DIAGNOSTIC"
+      },
+      {
+        "path": "tests/val_001_07a_ui/d10b_bad_reference_syntax.rs",
+        "group": "D10",
+        "expected_message": "required_when requires an unqualified Rust field name",
+        "predicted_baseline": "COMPILES_IF_LEGACY_MAPPING_ACCEPTS",
+        "predicted_green": "COMPILE_FAIL_EXACT_DIAGNOSTIC"
+      },
+      {
+        "path": "tests/val_001_07a_ui/d01c_suffixed_rule.rs",
+        "group": "D01",
+        "expected_message": "required_when requires a string literal",
+        "predicted_baseline": "COMPILES_IF_LEGACY_MAPPING_ACCEPTS",
+        "predicted_green": "COMPILE_FAIL_EXACT_DIAGNOSTIC"
+      },
+      {
+        "path": "tests/val_001_07a_ui/d10c_suffixed_message.rs",
+        "group": "D10",
+        "expected_message": "error_required_when requires a string literal",
+        "predicted_baseline": "COMPILES_IF_LEGACY_MAPPING_ACCEPTS",
+        "predicted_green": "COMPILE_FAIL_EXACT_DIAGNOSTIC"
+      },
+      {
+        "path": "tests/val_001_07a_ui/d10d_raw_reference.rs",
+        "group": "D10",
+        "expected_message": "required_when requires an unqualified Rust field name",
+        "predicted_baseline": "COMPILES_IF_LEGACY_MAPPING_ACCEPTS",
+        "predicted_green": "COMPILE_FAIL_EXACT_DIAGNOSTIC"
+      }
+    ]
+  }
+}
