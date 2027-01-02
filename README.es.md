@@ -9,6 +9,8 @@
 - [SQL Server](#sql-server)
 - [Uso compartido](#shared-usage)
 - [Reglas de validación y ejemplos](#validation-rules)
+- [Proyección DTO tipada](#typed-projection)
+- [Count y Any](#count-any)
 - [Cómo contribuir](#contributing)
 
 ORM ligero para Rust con constructor de consultas de estilo SQL, derivación de entidades, mapeo de filas y repositorios asíncronos. Esta guía describe el código de desarrollo Unreleased, no un paquete publicado. La semántica varía por motor.
@@ -182,6 +184,95 @@ async fn employees_by_country(db: DatabaseRef) -> anyhow::Result<Vec<Employee>> 
 En `Query<T>`, `OrderByAsc` y `OrderByDesc` sustituyen el orden anterior; `ThenByAsc` y `ThenByDesc` añaden criterios a un orden primario tipado ya establecido. Un grupo tiene una sola dirección, conserva el orden de los campos y no puede estar vacío. Los campos deben pertenecer a la misma entidad base canónica; se rechazan columnas mapeadas desconocidas, ignoradas, ambiguas, no admitidas o duplicadas. Los métodos consumen el constructor de consultas y devuelven un `Result`; propaga errores con `?`. El `OrderBy(&str)` existente y las constantes de columnas de tipo cadena generadas siguen disponibles, sin cambios ni deprecación. El orden textual sustituye al tipado; este contrato tipado inicial no cubre fuentes con joins o alias, `DualQuery`, expresiones arbitrarias, orden de NULL ni equivalencia de intercalaciones.
 
 La [CI #435 posterior a la fusión](https://github.com/LuigimonSoft/rquery-orm/actions/runs/53265836886), sobre el código de desarrollo, verificó nueve secuencias exactas de identificadores devueltos por ejecución mediante un fixture local de cinco filas con identificador, grupo y rango enteros no nulos: SQLite en Linux, macOS y Windows, y PostgreSQL y SQL Server en CI Linux (45 aserciones en cinco ejecuciones). Cubren orden individual y agrupado ascendente y descendente, direcciones mixtas con desempate explícito, Top(2) filtrado, Top(4), Top(0) y sustitución por orden textual. El fixture no acredita el comportamiento de ordenación de fechas, intercalación de cadenas ni NULL. Los ejemplos del README no se han compilado independientemente como consumidor autónomo.
+
+<a name="typed-projection"></a>
+
+### Proyección DTO tipada (consultas de una sola entidad)
+
+Utiliza `#[derive(Projection)]` para seleccionar únicamente los campos solicitados en un DTO con valores propios. El siguiente ejemplo independiente presupone una tabla Employees con las columnas mapeadas y tipos indicados (incluido Nickname anulable) y una conexión existente apropiada. El mapeo SQLite es optativo en la entidad base. El filtro SQL y el orden tipado se configuran antes de la transición consumidora `Select::<EmployeeSummary>()?`.
+
+```rust
+use rquery_orm::{condition, DatabaseRef, Entity, GenericRepository, Projection, QueryExecutor};
+use rquery_orm::query::OrderColumns;
+
+#[derive(Entity, Debug)]
+#[table(name = "Employees", sqlite)]
+struct DirectoryEmployee {
+    #[key(name = "EmployeeId")]
+    id: i32,
+    #[column(name = "FirstName")]
+    first_name: String,
+    #[column(name = "CountryId")]
+    country_id: String,
+    #[column(name = "Nickname", allow_null)]
+    nickname: Option<String>,
+}
+
+#[derive(Projection, Debug)]
+#[projection(entity = DirectoryEmployee)]
+struct EmployeeSummary {
+    id: i32,
+    #[projection(source = first_name)]
+    display_name: String,
+    nickname: Option<String>,
+}
+
+async fn employee_summaries(db: DatabaseRef) -> anyhow::Result<Vec<EmployeeSummary>> {
+    let repo = GenericRepository::<DirectoryEmployee>::new(db);
+    Ok(repo.Select()
+        .Where(condition!(DirectoryEmployee::country_id == "Mex"))
+        .OrderByAsc(DirectoryEmployee::columns().id)?
+        .Top(10)
+        .Select::<EmployeeSummary>()?
+        .to_list_async().await?)
+}
+```
+
+El nombre del campo DTO puede diferir del de la entidad: `#[projection(source = first_name)]` identifica el campo Rust, no la columna de la base de datos. Los campos seleccionados deben ser distintos, directamente accesibles, de la misma entidad base y del mismo tipo semántico (i32, i64, bool o String directos y sus formas Option). Se admiten alias de esos mismos tipos; no coerciones, expresiones arbitrarias, campos calculados, relaciones ni tipos no admitidos como fechas o Decimal. Se conserva el orden de declaración del DTO mediante alias de resultado internos. Los campos no seleccionados no se materializan.
+
+Reutiliza los tipos e imports anteriores. Una consulta proyectada ofrece generación SQL comprobada y terminales de lista y fila única. Este último devuelve como máximo una fila (por tanto, Top(5) se limita a uno); el orden explícito por ID único hace determinista el ejemplo. `try_to_sql()` devuelve SQL y parámetros para inspección, sin ejecutar la consulta.
+
+```rust
+async fn first_summary(db: DatabaseRef) -> anyhow::Result<Option<EmployeeSummary>> {
+    let repo = GenericRepository::<DirectoryEmployee>::new(db);
+    let projected = repo.Select()
+        .Where(condition!(DirectoryEmployee::country_id == "Mex"))
+        .OrderByAsc(DirectoryEmployee::columns().id)?
+        .Top(5)
+        .Select::<EmployeeSummary>()?;
+    let (_sql, _params) = projected.try_to_sql()?;
+    Ok(projected.to_single_async().await?)
+}
+```
+
+El contrato inicial se limita a una tabla base canónica; no admite joins, orden crudo, orígenes con alias, DualQuery, agrupaciones ni expresiones de proyección arbitrarias. `ProjectionError` (en `rquery_orm::query`) distingue planes inválidos y resultados malformados, como alias ausentes o duplicados, NULL obligatorio, tipo nativo incompatible o fallo de lectura. Un valor opcional seleccionado conserva None. Las lecturas DTO de SQL Server utilizan la API de conversión nativa; las pruebas actuales no acreditan equivalencia de metadatos para valores NULL de tipos diferentes. Se rechaza Top negativo; Top(0) devuelve una lista vacía o None después de validar el plan, el backend configurado y la habilitación SQLite, sin E/S (no valida una conexión en vivo). Los terminales de entidades existentes no cambian.
+
+<a name="count-any"></a>
+
+### Count y Any (consultas de una sola entidad)
+
+Utiliza `CountAsync()` para contar las filas que coinciden (i64), incluidas las que contienen NULL en columnas no seleccionadas, y `AnyAsync()` para comprobar existencia (bool). Reutiliza DirectoryEmployee y los imports del repositorio anteriores. Cada terminal consume un Query nuevo y devuelve un `AggregateError` tipado si falla; no se materializa una entidad ni un DTO.
+
+```rust
+async fn employee_cardinality(db: DatabaseRef) -> anyhow::Result<(i64, i64, bool)> {
+    let repo = GenericRepository::<DirectoryEmployee>::new(db);
+    let count: i64 = repo.Select()
+        .Where(condition!(DirectoryEmployee::country_id == "Mex"))
+        .CountAsync().await?;
+    let capped: i64 = repo.Select()
+        .Where(condition!(DirectoryEmployee::country_id == "Mex"))
+        .Top(10)
+        .CountAsync().await?;
+    let any: bool = repo.Select()
+        .Where(condition!(DirectoryEmployee::country_id == "Mex"))
+        .AnyAsync().await?;
+    Ok((count, capped, any))
+}
+```
+
+Count utiliza COUNT_BIG(*) nativo en SQL Server y COUNT(*) en PostgreSQL/SQLite. Un Top positivo limita Count, pero no modifica Any (EXISTS nativo). Top(0) devuelve 0 o false después de validar el plan, el backend configurado y la habilitación del mapeo SQLite, sin comprobar una conexión en vivo. Se rechaza Top negativo. Se conservan los parámetros de filtro existentes; el orden tipado válido no afecta la cardinalidad. Se rechazan el orden crudo, joins y nombres de tabla no canónicos. El resultado debe ser exactamente una fila/columna escalar nativa no nula, con tipo nativo correcto y conteo no negativo. Los terminales pertenecen a Query<T>, no a ProjectedQuery ni DualQuery; agrupación, distinct, suma, promedio y semántica de agregación más amplia quedan fuera del contrato inicial.
+
+[CI #446 integrado de DTO/Count/Any en PR](https://github.com/LuigimonSoft/rquery-orm/actions/runs/53341793483) pasó los cinco jobs, incluido Sonar: el job general Linux específico verificó 1 caso legado DTO, 14 pruebas de comportamiento y 22 casos aislados de compilación, los fixtures locales existentes PostgreSQL/SQL Server y contratos escalares nativos, y jobs de regresión SQLite en Linux, macOS y Windows (incluido Count/Any). Son pruebas acotadas del repositorio, no compilación autónoma de estos ejemplos README ni evidencia de paridad DTO específica multiplataforma, de todos los motores o de rendimiento.
 
 ### Join
 

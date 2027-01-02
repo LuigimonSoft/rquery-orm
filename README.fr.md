@@ -9,6 +9,8 @@
 - [SQL Server](#sql-server)
 - [Utilisation commune](#shared-usage)
 - [Règles de validation et exemples](#validation-rules)
+- [Projection DTO typée](#typed-projection)
+- [Count et Any](#count-any)
 - [Comment contribuer](#contributing)
 
 ORM léger pour Rust avec constructeur de requêtes de style SQL, dérivation d’entités, mapping de lignes et dépôts asynchrones. Ce guide décrit le code de développement Unreleased, non un paquet publié. La sémantique varie selon le moteur.
@@ -182,6 +184,95 @@ async fn employees_by_country(db: DatabaseRef) -> anyhow::Result<Vec<Employee>> 
 Dans `Query<T>`, `OrderByAsc` et `OrderByDesc` remplacent le tri précédent ; `ThenByAsc` et `ThenByDesc` ajoutent des critères à un tri primaire typé existant. Un groupe a une seule direction, conserve l’ordre des champs et ne peut pas être vide. Les champs doivent appartenir à la même entité de base canonique ; les colonnes mappées inconnues, ignorées, ambiguës, non prises en charge ou en double sont rejetées. Ces méthodes consomment le constructeur de requête et renvoient un `Result` ; propagez les erreurs avec `?`. Le `OrderBy(&str)` existant et les constantes de colonnes de type chaîne générées restent disponibles, inchangés et non dépréciés. Le tri textuel remplace le tri typé ; ce contrat initial ne couvre ni les sources jointes ou aliasées, ni `DualQuery`, les expressions arbitraires, l’ordre des NULL ou l’équivalence des collations.
 
 La [CI #435 après fusion](https://github.com/LuigimonSoft/rquery-orm/actions/runs/53265836886), sur le code de développement, a vérifié neuf séquences exactes d’identifiants retournés par exécution avec un jeu de données local de cinq lignes dont les identifiants, groupes et rangs sont des entiers non nuls : SQLite sur Linux, macOS et Windows, ainsi que PostgreSQL et SQL Server dans la CI Linux (45 assertions sur cinq exécutions). Elles couvrent le tri individuel et groupé ascendant et descendant, les directions mixtes avec départage explicite, Top(2) filtré, Top(4), Top(0) et le remplacement par un tri textuel. Ce jeu de données ne démontre pas le comportement du tri des dates, des collations de chaînes ou des NULL. Les exemples du README n’ont pas été compilés indépendamment dans une application consommatrice autonome.
+
+<a name="typed-projection"></a>
+
+### Projection DTO typée (requêtes sur une seule entité)
+
+Utilisez `#[derive(Projection)]` pour sélectionner uniquement les champs demandés dans un DTO possédant ses valeurs. Cet exemple indépendant suppose une table Employees avec les colonnes mappées et types indiqués (dont Nickname nullable) et une connexion existante adaptée. Le mappage SQLite reste optatif sur l’entité de base. Le filtre SQL et le tri typé sont configurés avant la transition consommatrice `Select::<EmployeeSummary>()?`.
+
+```rust
+use rquery_orm::{condition, DatabaseRef, Entity, GenericRepository, Projection, QueryExecutor};
+use rquery_orm::query::OrderColumns;
+
+#[derive(Entity, Debug)]
+#[table(name = "Employees", sqlite)]
+struct DirectoryEmployee {
+    #[key(name = "EmployeeId")]
+    id: i32,
+    #[column(name = "FirstName")]
+    first_name: String,
+    #[column(name = "CountryId")]
+    country_id: String,
+    #[column(name = "Nickname", allow_null)]
+    nickname: Option<String>,
+}
+
+#[derive(Projection, Debug)]
+#[projection(entity = DirectoryEmployee)]
+struct EmployeeSummary {
+    id: i32,
+    #[projection(source = first_name)]
+    display_name: String,
+    nickname: Option<String>,
+}
+
+async fn employee_summaries(db: DatabaseRef) -> anyhow::Result<Vec<EmployeeSummary>> {
+    let repo = GenericRepository::<DirectoryEmployee>::new(db);
+    Ok(repo.Select()
+        .Where(condition!(DirectoryEmployee::country_id == "Mex"))
+        .OrderByAsc(DirectoryEmployee::columns().id)?
+        .Top(10)
+        .Select::<EmployeeSummary>()?
+        .to_list_async().await?)
+}
+```
+
+Le nom du champ DTO peut différer de celui de l’entité : `#[projection(source = first_name)]` désigne le champ Rust, non la colonne de la base. Les champs sélectionnés doivent être distincts, directement accessibles, issus de la même entité de base et de même type sémantique (i32, i64, bool ou String directs et leurs formes Option). Les alias de ces mêmes types sont admis ; coercitions, expressions arbitraires, champs calculés, relations et types non pris en charge tels que dates ou Decimal ne le sont pas. L’ordre de déclaration du DTO est conservé via des alias de résultat internes. Les champs non sélectionnés ne sont pas matérialisés.
+
+Réutilisez les types et imports ci-dessus. Une requête projetée propose la génération SQL vérifiée ainsi que les terminaux liste et ligne unique. Ce dernier renvoie au plus une ligne (Top(5) est donc limité à un) ; le tri explicite par identifiant unique rend l’exemple déterministe. `try_to_sql()` retourne SQL et paramètres pour inspection sans exécuter la requête.
+
+```rust
+async fn first_summary(db: DatabaseRef) -> anyhow::Result<Option<EmployeeSummary>> {
+    let repo = GenericRepository::<DirectoryEmployee>::new(db);
+    let projected = repo.Select()
+        .Where(condition!(DirectoryEmployee::country_id == "Mex"))
+        .OrderByAsc(DirectoryEmployee::columns().id)?
+        .Top(5)
+        .Select::<EmployeeSummary>()?;
+    let (_sql, _params) = projected.try_to_sql()?;
+    Ok(projected.to_single_async().await?)
+}
+```
+
+Le contrat initial est limité à une table de base canonique ; jointures, tri brut, sources avec alias, DualQuery, regroupements et expressions de projection arbitraires ne sont pas pris en charge. `ProjectionError` (dans `rquery_orm::query`) distingue les plans invalides et les résultats mal formés, notamment alias manquants ou dupliqués, NULL obligatoire, type natif incompatible ou échec de lecture. Une valeur optionnelle sélectionnée conserve None. Les lectures DTO sur SQL Server utilisent l’API de conversion native ; les tests actuels n’établissent pas l’équivalence des métadonnées pour des valeurs NULL de types différents. Top négatif est rejeté ; Top(0) renvoie une liste vide ou None après validation du plan, du moteur configuré et de l’activation SQLite, sans E/S (pas de vérification de connexion active). Les terminaux d’entité existants restent inchangés.
+
+<a name="count-any"></a>
+
+### Count et Any (requêtes sur une seule entité)
+
+Utilisez `CountAsync()` pour le nombre de lignes correspondantes (i64), y compris celles dont des colonnes non sélectionnées sont NULL, et `AnyAsync()` pour l’existence (bool). Réutilisez DirectoryEmployee et les imports du dépôt ci-dessus. Chaque terminal consomme un nouveau Query et retourne une erreur typée `AggregateError` en cas d’échec ; aucune entité ni aucun DTO n’est matérialisé.
+
+```rust
+async fn employee_cardinality(db: DatabaseRef) -> anyhow::Result<(i64, i64, bool)> {
+    let repo = GenericRepository::<DirectoryEmployee>::new(db);
+    let count: i64 = repo.Select()
+        .Where(condition!(DirectoryEmployee::country_id == "Mex"))
+        .CountAsync().await?;
+    let capped: i64 = repo.Select()
+        .Where(condition!(DirectoryEmployee::country_id == "Mex"))
+        .Top(10)
+        .CountAsync().await?;
+    let any: bool = repo.Select()
+        .Where(condition!(DirectoryEmployee::country_id == "Mex"))
+        .AnyAsync().await?;
+    Ok((count, capped, any))
+}
+```
+
+Count utilise COUNT_BIG(*) natif sur SQL Server et COUNT(*) sur PostgreSQL/SQLite. Un Top positif plafonne Count, mais ne modifie pas Any (EXISTS natif). Top(0) renvoie 0 ou false après validation du plan, du moteur configuré et de l’activation du mappage SQLite, sans vérifier une connexion active. Top négatif est rejeté. Les paramètres de filtrage existants sont conservés ; le tri typé valide est sans effet sur la cardinalité. Le tri brut, les jointures et les noms de table non canoniques sont rejetés. Le résultat doit contenir exactement une ligne/colonne scalaire native non nulle, de type natif correct, et un compte non négatif. Ces terminaux appartiennent à Query<T>, non à ProjectedQuery ou DualQuery ; regroupement, distinct, somme, moyenne et sémantique d’agrégation plus large restent hors contrat initial.
+
+[CI #446 de la PR intégrée DTO/Count/Any](https://github.com/LuigimonSoft/rquery-orm/actions/runs/53341793483) a réussi les cinq jobs dont Sonar : le job général Linux dédié a vérifié 1 cas historique DTO, 14 tests de comportement et 22 cas isolés de compilation, les fixtures locales PostgreSQL/SQL Server et contrats scalaires natifs existants, ainsi que les jobs de régression SQLite sous Linux, macOS et Windows (dont Count/Any). Ces tests sont limités au dépôt ; ils ne démontrent ni la compilation autonome de ces exemples README, ni la parité DTO multiplateforme, entre moteurs ou de performance.
 
 ### Join
 

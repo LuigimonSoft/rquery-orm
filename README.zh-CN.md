@@ -9,6 +9,8 @@
 - [SQL Server](#sql-server)
 - [通用用法](#shared-usage)
 - [验证规则与示例](#validation-rules)
+- [类型化 DTO 投影](#typed-projection)
+- [Count 和 Any](#count-any)
 - [如何贡献](#contributing)
 
 轻量级 Rust ORM，提供 SQL 风格查询构建器、实体派生、行映射和异步仓储。本指南描述 Unreleased 开发源码，而非已发布的软件包。各数据库后端的语义有所不同。
@@ -182,6 +184,95 @@ async fn employees_by_country(db: DatabaseRef) -> anyhow::Result<Vec<Employee>> 
 在 `Query<T>` 中，`OrderByAsc` 和 `OrderByDesc` 替换之前的排序；`ThenByAsc` 和 `ThenByDesc` 在已有的类型化主排序之后追加排序条件。每组只有一个排序方向，保留字段顺序，且不能为空。字段必须属于同一个规范基础实体；未知、忽略、有歧义、不受支持或重复的映射列会被拒绝。这些方法消耗查询构建器并返回 `Result`；可用 `?` 传播错误。现有的 `OrderBy(&str)` 和生成的字符串列常量仍然可用，未更改，也未弃用。文本排序会替换类型化排序；此初始类型化契约不涵盖连接或别名数据源、`DualQuery`、任意表达式、NULL 排序或排序规则等价性。
 
 开发源码的[合并后 CI #435](https://github.com/LuigimonSoft/rquery-orm/actions/runs/53265836886) 使用五行本地测试数据，其中 ID、分组和排名均为非 NULL 整数，每次运行验证九个精确的返回 ID 序列：Linux、macOS 和 Windows 上的 SQLite，以及 Linux CI 中的 PostgreSQL 和 SQL Server（五次运行共 45 个断言）。覆盖单字段和分组升序、降序，带明确相同值排序依据的混合方向、过滤后的 Top(2)、Top(4)、Top(0) 以及文本排序替换。该数据集不能证明日期、字符串排序规则或 NULL 排序的行为。README 示例尚未作为独立的消费端应用进行编译验证。
+
+<a name="typed-projection"></a>
+
+### 类型化 DTO 投影（单实体查询）
+
+使用 `#[derive(Projection)]` 仅将需要的字段读入拥有自身值的 DTO。下面的独立示例假定 Employees 表包含所示的映射列和类型（包括可为空的 Nickname），并已有适合的连接。SQLite 映射仍需在基础实体上显式启用。SQL 筛选和类型化排序在消耗原查询的 `Select::<EmployeeSummary>()?` 转换之前配置。
+
+```rust
+use rquery_orm::{condition, DatabaseRef, Entity, GenericRepository, Projection, QueryExecutor};
+use rquery_orm::query::OrderColumns;
+
+#[derive(Entity, Debug)]
+#[table(name = "Employees", sqlite)]
+struct DirectoryEmployee {
+    #[key(name = "EmployeeId")]
+    id: i32,
+    #[column(name = "FirstName")]
+    first_name: String,
+    #[column(name = "CountryId")]
+    country_id: String,
+    #[column(name = "Nickname", allow_null)]
+    nickname: Option<String>,
+}
+
+#[derive(Projection, Debug)]
+#[projection(entity = DirectoryEmployee)]
+struct EmployeeSummary {
+    id: i32,
+    #[projection(source = first_name)]
+    display_name: String,
+    nickname: Option<String>,
+}
+
+async fn employee_summaries(db: DatabaseRef) -> anyhow::Result<Vec<EmployeeSummary>> {
+    let repo = GenericRepository::<DirectoryEmployee>::new(db);
+    Ok(repo.Select()
+        .Where(condition!(DirectoryEmployee::country_id == "Mex"))
+        .OrderByAsc(DirectoryEmployee::columns().id)?
+        .Top(10)
+        .Select::<EmployeeSummary>()?
+        .to_list_async().await?)
+}
+```
+
+DTO 字段名可以不同于实体字段名：`#[projection(source = first_name)]` 指向 Rust 字段，而非数据库列。选择的字段必须互不重复、可直接访问、属于同一基础实体，且语义类型相同（直接 i32、i64、bool 或 String 及其 Option 形式）。支持这些相同类型的别名；不支持强制转换、任意表达式、计算字段、关系以及日期或 Decimal 等未支持类型。投影按 DTO 声明顺序使用内部结果别名。未选择字段不会被物化。
+
+复用上面的类型和导入。投影查询提供经过检查的 SQL 生成以及列表、单行终结操作。单行操作最多返回一行（因此 Top(5) 会被限制为 1）；显式按唯一 ID 排序使此示例具备确定性。`try_to_sql()` 返回供检查的 SQL 和参数，并不执行查询。
+
+```rust
+async fn first_summary(db: DatabaseRef) -> anyhow::Result<Option<EmployeeSummary>> {
+    let repo = GenericRepository::<DirectoryEmployee>::new(db);
+    let projected = repo.Select()
+        .Where(condition!(DirectoryEmployee::country_id == "Mex"))
+        .OrderByAsc(DirectoryEmployee::columns().id)?
+        .Top(5)
+        .Select::<EmployeeSummary>()?;
+    let (_sql, _params) = projected.try_to_sql()?;
+    Ok(projected.to_single_async().await?)
+}
+```
+
+初始契约仅支持规范的单一基础表，不支持连接、原始排序、带别名的数据源、DualQuery、分组或任意投影表达式。`ProjectionError`（位于 `rquery_orm::query`）区分无效查询计划及异常结果，例如缺失或重复的别名、必需值为 NULL、原生类型不兼容或读取失败。已选择的可选值保留 None。SQL Server 的 DTO 读取使用原生转换 API；现有测试尚未验证不同类型 NULL 值的元数据等价性。拒绝负数 Top；Top(0) 在验证计划、已配置后端和 SQLite 映射启用状态后，不进行 I/O 即返回空列表或 None（不是实时连接检查）。已有实体终结操作保持不变。
+
+<a name="count-any"></a>
+
+### Count 和 Any（单实体查询）
+
+使用 `CountAsync()` 获取匹配行数（i64），包括未选择列中含 NULL 的行；使用 `AnyAsync()` 检查是否存在匹配行（bool）。复用上面的 DirectoryEmployee 和仓储导入。每个终结操作消耗一个新的 Query，失败时返回类型化的 `AggregateError`；不会物化实体或 DTO。
+
+```rust
+async fn employee_cardinality(db: DatabaseRef) -> anyhow::Result<(i64, i64, bool)> {
+    let repo = GenericRepository::<DirectoryEmployee>::new(db);
+    let count: i64 = repo.Select()
+        .Where(condition!(DirectoryEmployee::country_id == "Mex"))
+        .CountAsync().await?;
+    let capped: i64 = repo.Select()
+        .Where(condition!(DirectoryEmployee::country_id == "Mex"))
+        .Top(10)
+        .CountAsync().await?;
+    let any: bool = repo.Select()
+        .Where(condition!(DirectoryEmployee::country_id == "Mex"))
+        .AnyAsync().await?;
+    Ok((count, capped, any))
+}
+```
+
+Count 在 SQL Server 使用原生 COUNT_BIG(*)，在 PostgreSQL/SQLite 使用 COUNT(*)。正数 Top 限制 Count，但不改变 Any（原生 EXISTS）的存在性结果。Top(0) 在验证计划、已配置后端和 SQLite 映射启用状态后返回 0 或 false，不检查实时连接。拒绝负数 Top。保留已有筛选参数绑定；有效的类型化排序不影响基数。拒绝原始排序、连接和非规范表名。结果必须恰好包含一行一列非 NULL 的原生标量，原生类型正确且计数非负。这些终结操作属于 Query<T>，而非 ProjectedQuery 或 DualQuery；分组、distinct、求和、平均值和更广泛的聚合语义不属于初始契约。
+
+[DTO/Count/Any 集成 PR CI #446](https://github.com/LuigimonSoft/rquery-orm/actions/runs/53341793483) 通过全部五个任务（包括 Sonar）：专门的 Linux 通用任务验证 1 个 DTO 旧行为用例、14 个行为测试和 22 个独立编译用例、现有 PostgreSQL/SQL Server 本地夹具及原生标量契约，以及 Linux、macOS 和 Windows 上的 SQLite 回归任务（包括 Count/Any）。这些是限定范围的仓库测试，并不证明这些 README 示例可独立编译，也不证明 DTO 专项跨平台、各引擎全面或性能等价。
 
 ### Join
 

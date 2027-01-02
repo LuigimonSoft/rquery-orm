@@ -9,6 +9,8 @@
 - [SQL Server](#sql-server)
 - [Shared usage](#shared-usage)
 - [Validation rules and examples](#validation-rules)
+- [Typed DTO projection](#typed-projection)
+- [Count and Any](#count-any)
 - [How to contribute](#contributing)
 
 Lightweight Rust ORM with a SQL-style query builder, entity derivation, row mapping and asynchronous repositories. This guide describes Unreleased development source, not a published package. Backend semantics differ.
@@ -180,6 +182,95 @@ async fn employees_by_country(db: DatabaseRef) -> anyhow::Result<Vec<Employee>> 
 On `Query<T>`, `OrderByAsc` and `OrderByDesc` replace the preceding order; `ThenByAsc` and `ThenByDesc` append to an existing typed primary order. A group has one direction, preserves field order, and must be nonempty. Fields must belong to the same canonical base entity; unknown, ignored, ambiguous, unsupported or duplicate mapped columns are rejected. The setters consume the builder and return a `Result`; propagate errors with `?`. The existing raw `OrderBy(&str)` and generated string column constants remain available, unchanged and not deprecated. Raw ordering replaces typed ordering; this initial typed contract does not cover joined or aliased sources, `DualQuery`, arbitrary expressions, NULL ordering or collation equivalence.
 
 [Post-merge CI #435](https://github.com/LuigimonSoft/rquery-orm/actions/runs/53265836886) on the development source verified nine exact returned-ID sequences per run using a five-row local fixture with non-NULL integer ID, bucket and rank: SQLite on Linux, macOS and Windows, and PostgreSQL and SQL Server in Linux CI (45 assertions across five runs). They cover single/group ascending and descending order, mixed directions with an explicit tie-breaker, filtered Top(2), Top(4), Top(0), and raw replacement. The fixture does not establish date, string collation or NULL ordering behavior. The README examples have not been independently compiled as a standalone consumer.
+
+<a name="typed-projection"></a>
+
+### Typed DTO projection (single-entity queries)
+
+Use `#[derive(Projection)]` to select only the requested fields into an owned DTO. The following independent example assumes an Employees table with the exact indicated mapped columns and types (including nullable Nickname) and an appropriate existing connection. SQLite mapping is opt-in on the base entity. The SQL filter and typed order are configured before the consuming `Select::<EmployeeSummary>()?` transition.
+
+```rust
+use rquery_orm::{condition, DatabaseRef, Entity, GenericRepository, Projection, QueryExecutor};
+use rquery_orm::query::OrderColumns;
+
+#[derive(Entity, Debug)]
+#[table(name = "Employees", sqlite)]
+struct DirectoryEmployee {
+    #[key(name = "EmployeeId")]
+    id: i32,
+    #[column(name = "FirstName")]
+    first_name: String,
+    #[column(name = "CountryId")]
+    country_id: String,
+    #[column(name = "Nickname", allow_null)]
+    nickname: Option<String>,
+}
+
+#[derive(Projection, Debug)]
+#[projection(entity = DirectoryEmployee)]
+struct EmployeeSummary {
+    id: i32,
+    #[projection(source = first_name)]
+    display_name: String,
+    nickname: Option<String>,
+}
+
+async fn employee_summaries(db: DatabaseRef) -> anyhow::Result<Vec<EmployeeSummary>> {
+    let repo = GenericRepository::<DirectoryEmployee>::new(db);
+    Ok(repo.Select()
+        .Where(condition!(DirectoryEmployee::country_id == "Mex"))
+        .OrderByAsc(DirectoryEmployee::columns().id)?
+        .Top(10)
+        .Select::<EmployeeSummary>()?
+        .to_list_async().await?)
+}
+```
+
+The DTO field name may differ from the entity field name: `#[projection(source = first_name)]` names the Rust field, not the database column. The selected fields must be distinct, directly accessible, belong to the same base entity, and have the same semantic type (direct i32, i64, bool or String, and their Option forms). Type aliases of these same types are allowed; coercion, arbitrary expressions, computed fields, relations and unsupported types such as dates or Decimal are not. The projection preserves DTO declaration order and uses internal result aliases. Unselected fields are not materialized.
+
+Reuse the types and imports above. A projected query has checked SQL generation, list and single-row terminals. The latter returns at most one row (so Top(5) is clamped to one); the explicit unique-ID order makes this example deterministic. `try_to_sql()` returns SQL and parameters for inspection and does not execute the query.
+
+```rust
+async fn first_summary(db: DatabaseRef) -> anyhow::Result<Option<EmployeeSummary>> {
+    let repo = GenericRepository::<DirectoryEmployee>::new(db);
+    let projected = repo.Select()
+        .Where(condition!(DirectoryEmployee::country_id == "Mex"))
+        .OrderByAsc(DirectoryEmployee::columns().id)?
+        .Top(5)
+        .Select::<EmployeeSummary>()?;
+    let (_sql, _params) = projected.try_to_sql()?;
+    Ok(projected.to_single_async().await?)
+}
+```
+
+The initial contract is limited to a canonical single base table; joins, raw ordering, aliased sources, DualQuery, grouping and arbitrary projection expressions are not supported. `ProjectionError` (in `rquery_orm::query`) distinguishes invalid plans and malformed results such as missing or duplicate aliases, required NULL, incompatible native type or failed reads. An optional selected value preserves None. DTO-specific SQL Server reads use the native conversion API; the current tests do not establish metadata equivalence for differently typed NULL values. Negative Top is rejected; Top(0) returns an empty list or None after validating the plan, configured backend and SQLite opt-in, without I/O (not a live connection check). Existing entity terminals remain unchanged.
+
+<a name="count-any"></a>
+
+### Count and Any (single-entity queries)
+
+Use `CountAsync()` for the number of matching rows (i64), including rows with NULL in unselected columns, and `AnyAsync()` for existence (bool). Reuse DirectoryEmployee and the repository imports above. Each terminal consumes a fresh Query and returns a typed `AggregateError` on failure; there is no entity or DTO materialization.
+
+```rust
+async fn employee_cardinality(db: DatabaseRef) -> anyhow::Result<(i64, i64, bool)> {
+    let repo = GenericRepository::<DirectoryEmployee>::new(db);
+    let count: i64 = repo.Select()
+        .Where(condition!(DirectoryEmployee::country_id == "Mex"))
+        .CountAsync().await?;
+    let capped: i64 = repo.Select()
+        .Where(condition!(DirectoryEmployee::country_id == "Mex"))
+        .Top(10)
+        .CountAsync().await?;
+    let any: bool = repo.Select()
+        .Where(condition!(DirectoryEmployee::country_id == "Mex"))
+        .AnyAsync().await?;
+    Ok((count, capped, any))
+}
+```
+
+Count uses native COUNT_BIG(*) on SQL Server and COUNT(*) on PostgreSQL/SQLite. A positive Top caps Count, while it does not change Any (native EXISTS). Top(0) returns 0 or false after validating the plan, configured backend and SQLite mapping opt-in, without a live connection check. Negative Top is rejected. Existing filter bindings are retained; valid typed order is immaterial to cardinality. Raw order, joins and noncanonical table names are rejected. The result must be exactly one non-null native scalar row/column, with correct native type and a nonnegative count. These terminals are on Query<T>, not ProjectedQuery or DualQuery; grouping, distinct, sum, average and broader aggregate semantics are outside this initial contract.
+
+[Integrated DTO/Count/Any PR CI #446](https://github.com/LuigimonSoft/rquery-orm/actions/runs/53341793483) passed all five jobs including Sonar: the dedicated Linux general job verified 1 DTO legacy case, 14 behavior tests and 22 isolated compile fixtures, the existing local PostgreSQL/SQL Server fixture and native scalar contracts, and SQLite regression jobs on Linux, macOS and Windows (including Count/Any). These are scoped repository tests, not standalone compilation of these README examples or evidence of cross-platform DTO-specific, engine-wide or performance parity.
 
 ### Join
 
