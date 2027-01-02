@@ -418,19 +418,18 @@ struct ConditionalField {
     ident: syn::Ident,
     is_relation: bool,
     is_bool: bool,
+    comparison_type: Option<(ValidationKind, bool)>,
 }
 
-type LiteralRuleItem = (bool, proc_macro2::Span, Option<syn::LitStr>);
+type LiteralRuleItem = (usize, proc_macro2::Span, Option<syn::LitStr>);
 
-// Shared only by the two opt-in literal rules; legacy parsing remains independent.
-fn literal_rule_key(ident: &syn::Ident, keys: [&str; 2]) -> Option<bool> {
+// Shared by the opt-in literal rules; legacy parsing remains independent.
+fn literal_rule_key(ident: &syn::Ident, keys: &[&str]) -> Option<usize> {
     let name = ident.to_string();
-    if name == keys[0] { Some(false) }
-    else if name == keys[1] { Some(true) }
-    else { None }
+    keys.iter().position(|key| *key == name.as_str())
 }
 
-fn literal_rule_item(item: NestedMeta, keys: [&str; 2]) -> Option<LiteralRuleItem> {
+fn literal_rule_item(item: NestedMeta, keys: &[&str]) -> Option<LiteralRuleItem> {
     let NestedMeta::Meta(meta) = item else { return None };
     let path = match &meta {
         Meta::Path(path) => path,
@@ -450,7 +449,7 @@ fn literal_rule_item(item: NestedMeta, keys: [&str; 2]) -> Option<LiteralRuleIte
     Some((message, span, literal))
 }
 
-fn malformed_literal_rule_item(tokens: proc_macro2::TokenStream, keys: [&str; 2]) -> Option<LiteralRuleItem> {
+fn malformed_literal_rule_item(tokens: proc_macro2::TokenStream, keys: &[&str]) -> Option<LiteralRuleItem> {
     use proc_macro2::TokenTree;
     if let Ok(item) = syn::parse2::<NestedMeta>(tokens.clone()) {
         // Do not enable a valid rule from an otherwise malformed attribute.
@@ -465,10 +464,12 @@ fn malformed_literal_rule_item(tokens: proc_macro2::TokenStream, keys: [&str; 2]
     Some((message, ident.span(), None))
 }
 
-fn literal_rule(
+type LiteralRule = (proc_macro2::Span, syn::LitStr, Option<(proc_macro2::Span, syn::LitStr)>);
+
+fn literal_rules(
     attrs: &[syn::Attribute],
-    keys: [&str; 2],
-) -> syn::Result<Option<(proc_macro2::Span, syn::LitStr, Option<(proc_macro2::Span, syn::LitStr)>)>> {
+    keys: &[&str],
+) -> syn::Result<Vec<Option<LiteralRule>>> {
     use proc_macro2::{Delimiter, TokenStream, TokenTree};
     let mut items = Vec::new();
     for attr in attrs.iter().filter(|a| a.path.is_ident("column")) {
@@ -514,31 +515,63 @@ fn literal_rule(
         }
     }
 
-    // Shape errors first, then duplicates, orphan message, field/type and reference.
-    for message in [false, true] {
-        if let Some((_, span, _)) = items.iter().find(|(m, _, lit)| *m == message && lit.is_none()) {
-            let key = if message { keys[1] } else { keys[0] };
-            let text = format!("{} requires a string literal", key);
-            return Err(syn::Error::new(*span, text));
+    // Rule shapes in declared order, then message shapes, duplicates in
+    // source order, then orphan messages in declared operator order.
+    for (index, key) in keys.iter().enumerate() {
+        if let Some((_, span, _)) = items.iter().find(|(i, _, lit)| *i == index && lit.is_none()) {
+            return Err(syn::Error::new(*span, format!("{} requires a string literal", key)));
         }
     }
-    let mut rule = None;
-    let mut message = None;
-    for (is_message, span, literal) in items {
-        let slot = if is_message { &mut message } else { &mut rule };
-        if slot.is_some() {
-            let text = format!("duplicate {}", if is_message { keys[1] } else { keys[0] });
-            return Err(syn::Error::new(span, text));
+    let mut slots = vec![None; keys.len()];
+    for (index, span, literal) in items {
+        if slots[index].is_some() {
+            return Err(syn::Error::new(span, format!("duplicate {}", keys[index])));
         }
-        *slot = Some((span, literal.expect("shape checked")));
+        slots[index] = Some((span, literal.expect("shape checked")));
     }
-    let Some((span, literal)) = rule else {
-        if let Some((span, _)) = message {
-            return Err(syn::Error::new(span, format!("{} requires {}", keys[1], keys[0])));
+    let count = keys.len() / 2;
+    let mut rules = Vec::with_capacity(count);
+    for index in 0..count {
+        let message = slots[index + count].take();
+        let rule = slots[index].take();
+        if let Some((span, literal)) = rule {
+            rules.push(Some((span, literal, message)));
+        } else if let Some((span, _)) = message {
+            return Err(syn::Error::new(span, format!("{} requires {}", keys[index + count], keys[index])));
+        } else {
+            rules.push(None);
         }
-        return Ok(None);
+    }
+    Ok(rules)
+}
+
+fn literal_rule(attrs: &[syn::Attribute], keys: [&str; 2]) -> syn::Result<Option<LiteralRule>> {
+    Ok(literal_rules(attrs, &keys)?.pop().expect("one rule pair"))
+}
+
+fn resolve_validation_field<'a>(
+    key: &str,
+    span: proc_macro2::Span,
+    literal: &syn::LitStr,
+    own: &syn::Ident,
+    fields: &'a [ConditionalField],
+) -> syn::Result<&'a ConditionalField> {
+    let name = literal.value();
+    let simple = matches!(syn::parse_str::<syn::Ident>(&name),
+        Ok(parsed) if parsed.to_string() == name && name != "_" && !name.starts_with("r#"));
+    if !simple {
+        return Err(syn::Error::new(span, format!("{} requires an unqualified Rust field name", key)));
+    }
+    if own.to_string() == name {
+        return Err(syn::Error::new(span, format!("{} cannot reference its own field", key)));
+    }
+    let Some(trigger) = fields.iter().find(|candidate| candidate.ident == name.as_str()) else {
+        return Err(syn::Error::new(span, format!("{} references an unknown field", key)));
     };
-    Ok(Some((span, literal, message)))
+    if trigger.is_relation {
+        return Err(syn::Error::new(span, format!("{} cannot reference a relation field", key)));
+    }
+    Ok(trigger)
 }
 
 fn conditional_rule(
@@ -558,21 +591,7 @@ fn conditional_rule(
         return Err(syn::Error::new(span, "required_when requires String or Option<String>"));
     }
 
-    let name = literal.value();
-    let simple = matches!(syn::parse_str::<syn::Ident>(&name),
-        Ok(parsed) if parsed.to_string() == name && name != "_" && !name.starts_with("r#"));
-    if !simple {
-        return Err(syn::Error::new(span, "required_when requires an unqualified Rust field name"));
-    }
-    if own.to_string() == name {
-        return Err(syn::Error::new(span, "required_when cannot reference its own field"));
-    }
-    let Some(trigger) = fields.iter().find(|candidate| candidate.ident == name.as_str()) else {
-        return Err(syn::Error::new(span, "required_when references an unknown field"));
-    };
-    if trigger.is_relation {
-        return Err(syn::Error::new(span, "required_when cannot reference a relation field"));
-    }
+    let trigger = resolve_validation_field("required_when", span, &literal, own, fields)?;
     if !trigger.is_bool {
         return Err(syn::Error::new(span, "required_when trigger requires bool"));
     }
@@ -613,24 +632,112 @@ fn custom_rule(
     Ok(Some((path, message.map(|(_, value)| value.value()))))
 }
 
-fn custom_type(ty: &syn::Type) -> bool {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ValidationKind { String, I32, I64, Bool }
+
+fn validation_type(ty: &syn::Type) -> Option<(ValidationKind, bool)> {
     use syn::{GenericArgument, PathArguments, Type};
-    fn direct(ty: &Type) -> bool {
-        let Type::Path(p) = ty else { return false };
+    fn direct(ty: &Type) -> Option<ValidationKind> {
+        let Type::Path(p) = ty else { return None };
         if p.qself.is_some() || p.path.leading_colon.is_some() || p.path.segments.len() != 1 {
-            return false;
+            return None;
         }
         let s = &p.path.segments[0];
-        matches!(&s.arguments, PathArguments::None)
-            && matches!(s.ident.to_string().as_str(), "String" | "i32" | "i64" | "bool")
+        if !matches!(&s.arguments, PathArguments::None) { return None; }
+        match s.ident.to_string().as_str() {
+            "String" => Some(ValidationKind::String),
+            "i32" => Some(ValidationKind::I32),
+            "i64" => Some(ValidationKind::I64),
+            "bool" => Some(ValidationKind::Bool),
+            _ => None,
+        }
     }
-    if direct(ty) { return true; }
-    let Type::Path(p) = ty else { return false };
-    if p.qself.is_some() || p.path.leading_colon.is_some() || p.path.segments.len() != 1 { return false; }
+    if let Some(kind) = direct(ty) { return Some((kind, false)); }
+    let Type::Path(p) = ty else { return None };
+    if p.qself.is_some() || p.path.leading_colon.is_some() || p.path.segments.len() != 1 { return None; }
     let s = &p.path.segments[0];
-    if s.ident != "Option" { return false; }
-    let PathArguments::AngleBracketed(args) = &s.arguments else { return false };
-    matches!(args.args.first(), Some(GenericArgument::Type(inner)) if args.args.len() == 1 && direct(inner))
+    if s.ident != "Option" { return None; }
+    let PathArguments::AngleBracketed(args) = &s.arguments else { return None };
+    if args.args.len() != 1 { return None; }
+    match args.args.first()? {
+        GenericArgument::Type(inner) => direct(inner).map(|kind| (kind, true)),
+        _ => None,
+    }
+}
+
+fn custom_type(ty: &syn::Type) -> bool {
+    validation_type(ty).is_some()
+}
+
+// VAL-001-06a: explicit same-struct comparisons. Only literal field names.
+const COMPARISON_KEYS: [&str; 12] = [
+    "greater_than_field", "greater_than_or_equal_field",
+    "less_than_field", "less_than_or_equal_field", "equal_to_field", "not_equal_to_field",
+    "error_greater_than_field", "error_greater_than_or_equal_field",
+    "error_less_than_field", "error_less_than_or_equal_field",
+    "error_equal_to_field", "error_not_equal_to_field",
+];
+
+struct ComparisonRule {
+    operator: usize,
+    rhs: syn::Ident,
+    rhs_optional: bool,
+    message: Option<String>,
+}
+
+fn comparison_kind(ty: Option<(ValidationKind, bool)>, index: usize) -> Option<(ValidationKind, bool)> {
+    ty.filter(|(kind, _)| index >= 4 || matches!(*kind, ValidationKind::I32 | ValidationKind::I64))
+}
+
+fn comparison_rules(
+    attrs: &[syn::Attribute],
+    ty: &syn::Type,
+    is_relation: bool,
+    own: &syn::Ident,
+    fields: &[ConditionalField],
+) -> syn::Result<Vec<ComparisonRule>> {
+    let mut comparisons = Vec::new();
+    for (index, rule) in literal_rules(attrs, &COMPARISON_KEYS)?.into_iter().enumerate() {
+        let Some((span, literal, message)) = rule else { continue };
+        let key = COMPARISON_KEYS[index];
+        if is_relation {
+            return Err(syn::Error::new(span, format!("{} is not supported on relation fields", key)));
+        }
+        let Some((lhs_kind, _)) = comparison_kind(validation_type(ty), index) else {
+            return Err(syn::Error::new(span, format!("{} requires supported field types", key)));
+        };
+        let rhs = resolve_validation_field(key, span, &literal, own, fields)?;
+        let Some((rhs_kind, rhs_optional)) = comparison_kind(rhs.comparison_type, index) else {
+            return Err(syn::Error::new(span, format!("{} requires supported field types", key)));
+        };
+        if lhs_kind != rhs_kind {
+            return Err(syn::Error::new(span, format!("{} requires matching inner field types", key)));
+        }
+        comparisons.push(ComparisonRule {
+            operator: index, rhs: rhs.ident.clone(), rhs_optional,
+            message: message.map(|(_, value)| value.value()),
+        });
+    }
+    Ok(comparisons)
+}
+
+fn comparison_check(rule: &ComparisonRule, lhs_name: &str) -> proc_macro2::TokenStream {
+    let rhs = &rule.rhs;
+    let (predicate, phrase) = match rule.operator {
+        0 => (quote! { value > rhs }, "must be greater than field"),
+        1 => (quote! { value >= rhs }, "must be greater than or equal to field"),
+        2 => (quote! { value < rhs }, "must be less than field"),
+        3 => (quote! { value <= rhs }, "must be less than or equal to field"),
+        4 => (quote! { value == rhs }, "must be equal to field"),
+        _ => (quote! { value != rhs }, "must not be equal to field"),
+    };
+    let message = rule.message.clone().unwrap_or_else(|| format!("{} {} {}", lhs_name, phrase, rhs));
+    let check = quote! { if !(#predicate) { errors.push(#message.to_string()); } };
+    if rule.rhs_optional {
+        quote! { if let Some(rhs) = &self.#rhs { #check } }
+    } else {
+        quote! {{ let rhs = &self.#rhs; #check }}
+    }
 }
 
 // VAL-001-03a: independent numeric parser; legacy/blank parser stays unchanged.
@@ -934,6 +1041,7 @@ pub fn entity(input: TokenStream) -> TokenStream {
                     is_relation: field.attrs.iter().any(|attr| attr.path.is_ident("relation")),
                     is_bool: matches!(&field.ty, syn::Type::Path(p)
                         if p.qself.is_none() && p.path.is_ident("bool")),
+                    comparison_type: validation_type(&field.ty),
                 })).collect();
             for field in fields_named.named {
                 let ident = field.ident.unwrap();
@@ -1052,6 +1160,14 @@ pub fn entity(input: TokenStream) -> TokenStream {
                 };
                 let custom = match custom_rule(&field.attrs, &ty, is_relation) {
                     Ok(rule) => rule,
+                    Err(error) => {
+                        if let Some(errors) = &mut blank_errors { errors.combine(error); }
+                        else { blank_errors = Some(error); }
+                        continue;
+                    }
+                };
+                let comparisons = match comparison_rules(&field.attrs, &ty, is_relation, &ident, &conditional_fields) {
+                    Ok(rules) => rules,
                     Err(error) => {
                         if let Some(errors) = &mut blank_errors { errors.combine(error); }
                         else { blank_errors = Some(error); }
@@ -1463,6 +1579,8 @@ pub fn entity(input: TokenStream) -> TokenStream {
                         format!("{} must be {} {}", field_literal, phrase, bound));
                     quote! { if !(#predicate) { errors.push(#message.to_string()); } }
                 }).collect();
+                let comparison_checks: Vec<_> = comparisons.iter()
+                    .map(|rule| comparison_check(rule, &field_literal)).collect();
                 if is_option {
                     let some_branch = if is_string {
                         quote! {
@@ -1479,10 +1597,11 @@ pub fn entity(input: TokenStream) -> TokenStream {
                             #blank_check
                             #one_of_check
                             #(#string_checks)*
+                            #(#comparison_checks)*
                             #custom_check
                         }
                     } else {
-                        quote! { #(#numeric_checks)* #custom_check }
+                        quote! { #(#numeric_checks)* #(#comparison_checks)* #custom_check }
                     };
                     validate_stmts.push(quote! {
                         match &self.#ident {
@@ -1512,12 +1631,14 @@ pub fn entity(input: TokenStream) -> TokenStream {
                         #blank_check
                         #one_of_check
                         #(#string_checks)*
+                        #(#comparison_checks)*
                         #custom_check
                     });
-                } else if !numeric_checks.is_empty() || !custom_check.is_empty() {
+                } else if !numeric_checks.is_empty() || !comparison_checks.is_empty() || !custom_check.is_empty() {
                     validate_stmts.push(quote! {
                         let value = &self.#ident;
                         #(#numeric_checks)*
+                        #(#comparison_checks)*
                         #custom_check
                     });
                 }

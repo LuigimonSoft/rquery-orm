@@ -1,0 +1,876 @@
+{
+  "schema": "val-001-06a-matrix-1",
+  "base": "09b211e28580e3498a7490f8f0c389bef2663b90",
+  "status": "NOT_RUN",
+  "behavior": {
+    "path": "tests/val_001_06a_behavior.rs",
+    "cases": [
+      {
+        "selector": "b01_gt_i32_boundary",
+        "predicted_baseline": "CAUSAL_ASSERTION_MISMATCH",
+        "predicted_baseline_debug": "[Ok(()), Ok(()), Ok(()), Ok(())]",
+        "predicted_green": "PASS",
+        "expected_debug": "[Err([\"value must be greater than field rhs\"]), Ok(()), Err([\"value must be greater than field rhs\"]), Ok(())]",
+        "assertion_line": 28
+      },
+      {
+        "selector": "b02_gte_i64_boundary",
+        "predicted_baseline": "CAUSAL_ASSERTION_MISMATCH",
+        "predicted_baseline_debug": "[Ok(()), Ok(()), Ok(())]",
+        "predicted_green": "PASS",
+        "expected_debug": "[Ok(()), Err([\"value must be greater than or equal to field rhs\"]), Ok(())]",
+        "assertion_line": 53
+      },
+      {
+        "selector": "b03_lt_i32_boundary",
+        "predicted_baseline": "CAUSAL_ASSERTION_MISMATCH",
+        "predicted_baseline_debug": "[Ok(()), Ok(()), Ok(())]",
+        "predicted_green": "PASS",
+        "expected_debug": "[Err([\"value must be less than field rhs\"]), Ok(()), Err([\"value must be less than field rhs\"])]",
+        "assertion_line": 78
+      },
+      {
+        "selector": "b04_lte_i64_boundary",
+        "predicted_baseline": "CAUSAL_ASSERTION_MISMATCH",
+        "predicted_baseline_debug": "[Ok(()), Ok(()), Ok(())]",
+        "predicted_green": "PASS",
+        "expected_debug": "[Ok(()), Err([\"value must be less than or equal to field rhs\"]), Ok(())]",
+        "assertion_line": 103
+      },
+      {
+        "selector": "b05_eq_string_exact",
+        "predicted_baseline": "CAUSAL_ASSERTION_MISMATCH",
+        "predicted_baseline_debug": "[Ok(()), Ok(()), Ok(()), Ok(())]",
+        "predicted_green": "PASS",
+        "expected_debug": "[Ok(()), Err([\"value must be equal to field rhs\"]), Err([\"value must be equal to field rhs\"]), Ok(())]",
+        "assertion_line": 129
+      },
+      {
+        "selector": "b06_ne_string_empty",
+        "predicted_baseline": "CAUSAL_ASSERTION_MISMATCH",
+        "predicted_baseline_debug": "[Ok(()), Ok(()), Ok(())]",
+        "predicted_green": "PASS",
+        "expected_debug": "[Err([\"value must not be equal to field rhs\"]), Ok(()), Ok(())]",
+        "assertion_line": 154
+      },
+      {
+        "selector": "b07_bool_equality",
+        "predicted_baseline": "CAUSAL_ASSERTION_MISMATCH",
+        "predicted_baseline_debug": "[Ok(()), Ok(()), Ok(())]",
+        "predicted_green": "PASS",
+        "expected_debug": "[Ok(()), Err([\"same must be equal to field rhs\", \"different must not be equal to field rhs\", \"optional must be equal to field optional_rhs\"]), Ok(())]",
+        "assertion_line": 185
+      },
+      {
+        "selector": "b08_integer_equality",
+        "predicted_baseline": "CAUSAL_ASSERTION_MISMATCH",
+        "predicted_baseline_debug": "[Ok(()), Ok(())]",
+        "predicted_green": "PASS",
+        "expected_debug": "[Ok(()), Err([\"first must be equal to field rhs32\", \"second must not be equal to field rhs64\"])]",
+        "assertion_line": 212
+      },
+      {
+        "selector": "b09_direct_optional_rhs",
+        "predicted_baseline": "CAUSAL_ASSERTION_MISMATCH",
+        "predicted_baseline_debug": "[Ok(()), Ok(()), Ok(())]",
+        "predicted_green": "PASS",
+        "expected_debug": "[Ok(()), Err([\"value must be greater than field rhs\"]), Ok(())]",
+        "assertion_line": 238
+      },
+      {
+        "selector": "b10_optional_lhs_direct",
+        "predicted_baseline": "CAUSAL_ASSERTION_MISMATCH",
+        "predicted_baseline_debug": "[Ok(()), Ok(()), Ok(())]",
+        "predicted_green": "PASS",
+        "expected_debug": "[Ok(()), Err([\"value must be less than field rhs\"]), Ok(())]",
+        "assertion_line": 263
+      },
+      {
+        "selector": "b11_optional_both_present_only",
+        "predicted_baseline": "CAUSAL_ASSERTION_MISMATCH",
+        "predicted_baseline_debug": "[Ok(()), Ok(()), Ok(()), Err([\"value is required\"]), Ok(())]",
+        "predicted_green": "PASS",
+        "expected_debug": "[Ok(()), Ok(()), Ok(()), Err([\"value is required\", \"value must be equal to field rhs\"]), Ok(())]",
+        "assertion_line": 292
+      },
+      {
+        "selector": "b12_legacy_presence_none_control",
+        "predicted_baseline": "PASS",
+        "predicted_baseline_debug": "[Err([\"first is required\", \"second is required\"]), Err([\"first is required\", \"rhs cannot be null\"]), Err([\"rhs cannot be null\"])]",
+        "predicted_green": "PASS",
+        "expected_debug": "[Err([\"first is required\", \"second is required\"]), Err([\"first is required\", \"rhs cannot be null\"]), Err([\"rhs cannot be null\"])]",
+        "assertion_line": 321
+      },
+      {
+        "selector": "b13_mapped_name_and_override",
+        "predicted_baseline": "CAUSAL_ASSERTION_MISMATCH",
+        "predicted_baseline_debug": "[Ok(()), Ok(())]",
+        "predicted_green": "PASS",
+        "expected_debug": "[Err([\"Lower must be greater than field rhs\", \"Limit exceeded\"]), Ok(())]",
+        "assertion_line": 348
+      },
+      {
+        "selector": "b14_all_comparisons_before_custom",
+        "predicted_baseline": "CAUSAL_ASSERTION_MISMATCH",
+        "predicted_baseline_debug": "([Err([\"value must be greater than 2\", \"value fails custom validation\"]), Err([\"value is required\", \"value cannot be blank\", \"value fails custom validation\"])], 1, 1)",
+        "predicted_green": "PASS",
+        "expected_debug": "([Err([\"value must be greater than 2\", \"value must be greater than field gt\", \"value must be greater than or equal to field gte\", \"value must be less than field lt\", \"value must be less than or equal to field lte\", \"value must be equal to field eq\", \"value must not be equal to field ne\", \"value fails custom validation\"]), Err([\"value is required\", \"value cannot be blank\", \"value must be equal to field rhs\", \"value fails custom validation\"])], 1, 1)",
+        "assertion_line": 396
+      },
+      {
+        "selector": "b15_unicode_reciprocal_and_forward",
+        "predicted_baseline": "CAUSAL_ASSERTION_MISMATCH",
+        "predicted_baseline_debug": "[Ok(()), Ok(())]",
+        "predicted_green": "PASS",
+        "expected_debug": "[Ok(()), Err([\"value must be equal to field référence\", \"référence must be equal to field value\"])]",
+        "assertion_line": 421
+      },
+      {
+        "selector": "b16_unrelated_legacy_control",
+        "predicted_baseline": "PASS",
+        "predicted_baseline_debug": "[Ok(()), Err([\"name cannot be blank\"])]",
+        "predicted_green": "PASS",
+        "expected_debug": "[Ok(()), Err([\"name cannot be blank\"])]",
+        "assertion_line": 453
+      }
+    ]
+  },
+  "diagnostics": {
+    "groups": [
+      "D01",
+      "D02",
+      "D03",
+      "D04",
+      "D05",
+      "D06",
+      "D07",
+      "D08",
+      "D09",
+      "D10",
+      "D11",
+      "D12"
+    ],
+    "fixtures": [
+      {
+        "path": "tests/val_001_06a_ui/d01_bare.rs",
+        "group": "D01",
+        "kind": "macro",
+        "expected": "greater_than_field requires a string literal",
+        "predicted_baseline": "NO_NEW_COMPARISON_DIAGNOSTIC_BASELINE_NOT_RUN",
+        "predicted_green": "EXACT_MACRO_MESSAGE",
+        "bytes": 214,
+        "sha256": "e0dc511b170894e996fdc9b908260ea37f4f55079afa1514291d472a111f782f",
+        "primary": {
+          "key": "greater_than_field",
+          "line": 7,
+          "column_start": 14,
+          "column_end": 32,
+          "byte_start": 148,
+          "byte_end": 166
+        }
+      },
+      {
+        "path": "tests/val_001_06a_ui/d01_non_string.rs",
+        "group": "D01",
+        "kind": "macro",
+        "expected": "greater_than_field requires a string literal",
+        "predicted_baseline": "NO_NEW_COMPARISON_DIAGNOSTIC_BASELINE_NOT_RUN",
+        "predicted_green": "EXACT_MACRO_MESSAGE",
+        "bytes": 221,
+        "sha256": "b2f920864184497802d36b82107ca72a74bbd2185207b6aad520167baee1680b",
+        "primary": {
+          "key": "greater_than_field",
+          "line": 7,
+          "column_start": 14,
+          "column_end": 32,
+          "byte_start": 148,
+          "byte_end": 166
+        }
+      },
+      {
+        "path": "tests/val_001_06a_ui/d01_suffixed.rs",
+        "group": "D01",
+        "kind": "macro",
+        "expected": "greater_than_field requires a string literal",
+        "predicted_baseline": "NO_NEW_COMPARISON_DIAGNOSTIC_BASELINE_NOT_RUN",
+        "predicted_green": "EXACT_MACRO_MESSAGE",
+        "bytes": 228,
+        "sha256": "98abc729c00756a460cb17e154692d4b10aef99e98f6230e28860a5b83f4ee83",
+        "primary": {
+          "key": "greater_than_field",
+          "line": 7,
+          "column_start": 14,
+          "column_end": 32,
+          "byte_start": 148,
+          "byte_end": 166
+        }
+      },
+      {
+        "path": "tests/val_001_06a_ui/d01_ambiguous.rs",
+        "group": "D01",
+        "kind": "macro",
+        "expected": "greater_than_field requires a string literal",
+        "predicted_baseline": "NO_NEW_COMPARISON_DIAGNOSTIC_BASELINE_NOT_RUN",
+        "predicted_green": "EXACT_MACRO_MESSAGE",
+        "bytes": 224,
+        "sha256": "774d730852ec790c9764f139d952d3be2671b57420a55a323d278889e2ddb47c",
+        "primary": {
+          "key": "greater_than_field",
+          "line": 7,
+          "column_start": 14,
+          "column_end": 32,
+          "byte_start": 148,
+          "byte_end": 166
+        }
+      },
+      {
+        "path": "tests/val_001_06a_ui/d02_duplicate_same.rs",
+        "group": "D02",
+        "kind": "macro",
+        "expected": "duplicate greater_than_field",
+        "predicted_baseline": "NO_NEW_COMPARISON_DIAGNOSTIC_BASELINE_NOT_RUN",
+        "predicted_green": "EXACT_MACRO_MESSAGE",
+        "bytes": 250,
+        "sha256": "619f9de617bb87ef23bb12aee3ffc179cd9e884e28922308a4e2dddf6261bb24",
+        "primary": {
+          "key": "greater_than_field",
+          "line": 7,
+          "column_start": 42,
+          "column_end": 60,
+          "byte_start": 176,
+          "byte_end": 194
+        }
+      },
+      {
+        "path": "tests/val_001_06a_ui/d02_duplicate_across.rs",
+        "group": "D02",
+        "kind": "macro",
+        "expected": "duplicate equal_to_field",
+        "predicted_baseline": "NO_NEW_COMPARISON_DIAGNOSTIC_BASELINE_NOT_RUN",
+        "predicted_green": "EXACT_MACRO_MESSAGE",
+        "bytes": 256,
+        "sha256": "f8df992b9e5365892835951c5f7692a4707d41d2f6b07f419462cef740d95812",
+        "primary": {
+          "key": "equal_to_field",
+          "line": 8,
+          "column_start": 14,
+          "column_end": 28,
+          "byte_start": 186,
+          "byte_end": 200
+        }
+      },
+      {
+        "path": "tests/val_001_06a_ui/d03_orphan.rs",
+        "group": "D03",
+        "kind": "macro",
+        "expected": "error_less_than_field requires less_than_field",
+        "predicted_baseline": "NO_NEW_COMPARISON_DIAGNOSTIC_BASELINE_NOT_RUN",
+        "predicted_green": "EXACT_MACRO_MESSAGE",
+        "bytes": 230,
+        "sha256": "960e0d29bc93f5fb561b3057e595b171ebba5967f999016473a65c1dfc48bbca",
+        "primary": {
+          "key": "error_less_than_field",
+          "line": 7,
+          "column_start": 14,
+          "column_end": 35,
+          "byte_start": 148,
+          "byte_end": 169
+        }
+      },
+      {
+        "path": "tests/val_001_06a_ui/d03_duplicate_message.rs",
+        "group": "D03",
+        "kind": "macro",
+        "expected": "duplicate error_not_equal_to_field",
+        "predicted_baseline": "NO_NEW_COMPARISON_DIAGNOSTIC_BASELINE_NOT_RUN",
+        "predicted_green": "EXACT_MACRO_MESSAGE",
+        "bytes": 286,
+        "sha256": "bf90f81c118138797f0c343814393a422cf9431b0058e23f997c84dd7fc2ef90",
+        "primary": {
+          "key": "error_not_equal_to_field",
+          "line": 7,
+          "column_start": 74,
+          "column_end": 98,
+          "byte_start": 208,
+          "byte_end": 232
+        }
+      },
+      {
+        "path": "tests/val_001_06a_ui/d04_non_string.rs",
+        "group": "D04",
+        "kind": "macro",
+        "expected": "error_greater_than_or_equal_field requires a string literal",
+        "predicted_baseline": "NO_NEW_COMPARISON_DIAGNOSTIC_BASELINE_NOT_RUN",
+        "predicted_green": "EXACT_MACRO_MESSAGE",
+        "bytes": 273,
+        "sha256": "cb4a267bbace9fa2db0bfa7ceb1e10d403df6ac9e6b3f0e4b08decde37826511",
+        "primary": {
+          "key": "error_greater_than_or_equal_field",
+          "line": 7,
+          "column_start": 51,
+          "column_end": 84,
+          "byte_start": 185,
+          "byte_end": 218
+        }
+      },
+      {
+        "path": "tests/val_001_06a_ui/d04_suffixed.rs",
+        "group": "D04",
+        "kind": "macro",
+        "expected": "error_greater_than_or_equal_field requires a string literal",
+        "predicted_baseline": "NO_NEW_COMPARISON_DIAGNOSTIC_BASELINE_NOT_RUN",
+        "predicted_green": "EXACT_MACRO_MESSAGE",
+        "bytes": 285,
+        "sha256": "022493886155c2d9a59ba604f58512d12374f1d6238b36da2923d892b6294473",
+        "primary": {
+          "key": "error_greater_than_or_equal_field",
+          "line": 7,
+          "column_start": 51,
+          "column_end": 84,
+          "byte_start": 185,
+          "byte_end": 218
+        }
+      },
+      {
+        "path": "tests/val_001_06a_ui/d04_ambiguous.rs",
+        "group": "D04",
+        "kind": "macro",
+        "expected": "error_greater_than_or_equal_field requires a string literal",
+        "predicted_baseline": "NO_NEW_COMPARISON_DIAGNOSTIC_BASELINE_NOT_RUN",
+        "predicted_green": "EXACT_MACRO_MESSAGE",
+        "bytes": 277,
+        "sha256": "cec38ee9cc59c5dba7d4db0fabd609db431f977b7aa4a1313f328e911bbbe8bc",
+        "primary": {
+          "key": "error_greater_than_or_equal_field",
+          "line": 7,
+          "column_start": 51,
+          "column_end": 84,
+          "byte_start": 185,
+          "byte_end": 218
+        }
+      },
+      {
+        "path": "tests/val_001_06a_ui/d05_raw.rs",
+        "group": "D05",
+        "kind": "macro",
+        "expected": "less_than_or_equal_field requires an unqualified Rust field name",
+        "predicted_baseline": "NO_NEW_COMPARISON_DIAGNOSTIC_BASELINE_NOT_RUN",
+        "predicted_green": "EXACT_MACRO_MESSAGE",
+        "bytes": 230,
+        "sha256": "3e500f9997a5d0c78678bb8df5f31f8def97e4adc27ff61cf74b0277e6c36162",
+        "primary": {
+          "key": "less_than_or_equal_field",
+          "line": 7,
+          "column_start": 14,
+          "column_end": 38,
+          "byte_start": 148,
+          "byte_end": 172
+        }
+      },
+      {
+        "path": "tests/val_001_06a_ui/d05_path.rs",
+        "group": "D05",
+        "kind": "macro",
+        "expected": "less_than_or_equal_field requires an unqualified Rust field name",
+        "predicted_baseline": "NO_NEW_COMPARISON_DIAGNOSTIC_BASELINE_NOT_RUN",
+        "predicted_green": "EXACT_MACRO_MESSAGE",
+        "bytes": 234,
+        "sha256": "fb72936278f8c3b0c62e8c041f80283e2f91cf6547d8e0354d8dbc2d92a678bc",
+        "primary": {
+          "key": "less_than_or_equal_field",
+          "line": 7,
+          "column_start": 14,
+          "column_end": 38,
+          "byte_start": 148,
+          "byte_end": 172
+        }
+      },
+      {
+        "path": "tests/val_001_06a_ui/d05_whitespace.rs",
+        "group": "D05",
+        "kind": "macro",
+        "expected": "less_than_or_equal_field requires an unqualified Rust field name",
+        "predicted_baseline": "NO_NEW_COMPARISON_DIAGNOSTIC_BASELINE_NOT_RUN",
+        "predicted_green": "EXACT_MACRO_MESSAGE",
+        "bytes": 230,
+        "sha256": "c9b75874640042e1718c9c29aa612c419a26da6d776d929fe586165f087b99e4",
+        "primary": {
+          "key": "less_than_or_equal_field",
+          "line": 7,
+          "column_start": 14,
+          "column_end": 38,
+          "byte_start": 148,
+          "byte_end": 172
+        }
+      },
+      {
+        "path": "tests/val_001_06a_ui/d05_empty.rs",
+        "group": "D05",
+        "kind": "macro",
+        "expected": "less_than_or_equal_field requires an unqualified Rust field name",
+        "predicted_baseline": "NO_NEW_COMPARISON_DIAGNOSTIC_BASELINE_NOT_RUN",
+        "predicted_green": "EXACT_MACRO_MESSAGE",
+        "bytes": 225,
+        "sha256": "4dc7ef1c77c56ab49caf50542f66f91f06701606572cb5a87478ba6cd5d477af",
+        "primary": {
+          "key": "less_than_or_equal_field",
+          "line": 7,
+          "column_start": 14,
+          "column_end": 38,
+          "byte_start": 148,
+          "byte_end": 172
+        }
+      },
+      {
+        "path": "tests/val_001_06a_ui/d06_self.rs",
+        "group": "D06",
+        "kind": "macro",
+        "expected": "equal_to_field cannot reference its own field",
+        "predicted_baseline": "NO_NEW_COMPARISON_DIAGNOSTIC_BASELINE_NOT_RUN",
+        "predicted_green": "EXACT_MACRO_MESSAGE",
+        "bytes": 220,
+        "sha256": "36df35623b26623e4c39d4d466a6df881741ded3b7c7f846f4c6c1f31d2dbdcd",
+        "primary": {
+          "key": "equal_to_field",
+          "line": 7,
+          "column_start": 14,
+          "column_end": 28,
+          "byte_start": 148,
+          "byte_end": 162
+        }
+      },
+      {
+        "path": "tests/val_001_06a_ui/d06_unknown.rs",
+        "group": "D06",
+        "kind": "macro",
+        "expected": "greater_than_field references an unknown field",
+        "predicted_baseline": "NO_NEW_COMPARISON_DIAGNOSTIC_BASELINE_NOT_RUN",
+        "predicted_green": "EXACT_MACRO_MESSAGE",
+        "bytes": 226,
+        "sha256": "8ad5ba3ba99f46b06db495de5bcfe629e4985a9f0985f28f848f19c4cfd866e5",
+        "primary": {
+          "key": "greater_than_field",
+          "line": 7,
+          "column_start": 14,
+          "column_end": 32,
+          "byte_start": 148,
+          "byte_end": 166
+        }
+      },
+      {
+        "path": "tests/val_001_06a_ui/d06_mapped_alias.rs",
+        "group": "D06",
+        "kind": "macro",
+        "expected": "greater_than_field references an unknown field",
+        "predicted_baseline": "NO_NEW_COMPARISON_DIAGNOSTIC_BASELINE_NOT_RUN",
+        "predicted_green": "EXACT_MACRO_MESSAGE",
+        "bytes": 256,
+        "sha256": "d3b3e7c96762615b573f85889516b3a381c14291333c61f83563a440720fdd1d",
+        "primary": {
+          "key": "greater_than_field",
+          "line": 7,
+          "column_start": 14,
+          "column_end": 32,
+          "byte_start": 148,
+          "byte_end": 166
+        }
+      },
+      {
+        "path": "tests/val_001_06a_ui/d07_lhs_relation.rs",
+        "group": "D07",
+        "kind": "macro",
+        "expected": "equal_to_field is not supported on relation fields",
+        "predicted_baseline": "NO_NEW_COMPARISON_DIAGNOSTIC_BASELINE_NOT_RUN",
+        "predicted_green": "EXACT_MACRO_MESSAGE",
+        "bytes": 285,
+        "sha256": "44e30f57bacaffa1b3554baf91c38c2d0fc440774f4890377221cfa7d1222f1c",
+        "primary": {
+          "key": "equal_to_field",
+          "line": 8,
+          "column_start": 14,
+          "column_end": 28,
+          "byte_start": 201,
+          "byte_end": 215
+        }
+      },
+      {
+        "path": "tests/val_001_06a_ui/d07_rhs_relation.rs",
+        "group": "D07",
+        "kind": "macro",
+        "expected": "equal_to_field cannot reference a relation field",
+        "predicted_baseline": "NO_NEW_COMPARISON_DIAGNOSTIC_BASELINE_NOT_RUN",
+        "predicted_green": "EXACT_MACRO_MESSAGE",
+        "bytes": 285,
+        "sha256": "567099b872966c63af30dbcfffb6a9084432da40c3f5289ab3d9b3e0efd1635d",
+        "primary": {
+          "key": "equal_to_field",
+          "line": 7,
+          "column_start": 14,
+          "column_end": 28,
+          "byte_start": 148,
+          "byte_end": 162
+        }
+      },
+      {
+        "path": "tests/val_001_06a_ui/d08_alias.rs",
+        "group": "D08",
+        "kind": "macro",
+        "expected": "equal_to_field requires supported field types",
+        "predicted_baseline": "NO_NEW_COMPARISON_DIAGNOSTIC_BASELINE_NOT_RUN",
+        "predicted_green": "EXACT_MACRO_MESSAGE",
+        "bytes": 240,
+        "sha256": "f01f6a026df3bbfc2ddfd48bdd70526db9837e1639dac392197fcb6a4f4ac301",
+        "primary": {
+          "key": "equal_to_field",
+          "line": 8,
+          "column_start": 14,
+          "column_end": 28,
+          "byte_start": 166,
+          "byte_end": 180
+        }
+      },
+      {
+        "path": "tests/val_001_06a_ui/d08_qualified.rs",
+        "group": "D08",
+        "kind": "macro",
+        "expected": "equal_to_field requires supported field types",
+        "predicted_baseline": "NO_NEW_COMPARISON_DIAGNOSTIC_BASELINE_NOT_RUN",
+        "predicted_green": "EXACT_MACRO_MESSAGE",
+        "bytes": 250,
+        "sha256": "49896c0d61ddd27051c3de70be8d805a4f62968eabc16014f7d88810fa87904d",
+        "primary": {
+          "key": "equal_to_field",
+          "line": 7,
+          "column_start": 14,
+          "column_end": 28,
+          "byte_start": 148,
+          "byte_end": 162
+        }
+      },
+      {
+        "path": "tests/val_001_06a_ui/d08_unsupported.rs",
+        "group": "D08",
+        "kind": "macro",
+        "expected": "equal_to_field requires supported field types",
+        "predicted_baseline": "NO_NEW_COMPARISON_DIAGNOSTIC_BASELINE_NOT_RUN",
+        "predicted_green": "EXACT_MACRO_MESSAGE",
+        "bytes": 218,
+        "sha256": "84c065cdf1294b7e39d52459c8887dfba18c4496671f949d04a0a76a667f5fa3",
+        "primary": {
+          "key": "equal_to_field",
+          "line": 7,
+          "column_start": 14,
+          "column_end": 28,
+          "byte_start": 148,
+          "byte_end": 162
+        }
+      },
+      {
+        "path": "tests/val_001_06a_ui/d08_ordered_string.rs",
+        "group": "D08",
+        "kind": "macro",
+        "expected": "greater_than_field requires supported field types",
+        "predicted_baseline": "NO_NEW_COMPARISON_DIAGNOSTIC_BASELINE_NOT_RUN",
+        "predicted_green": "EXACT_MACRO_MESSAGE",
+        "bytes": 228,
+        "sha256": "beeffcd9fa2d7b9654a4829edabdea5c95004693d78fb661f9c74316a72c1054",
+        "primary": {
+          "key": "greater_than_field",
+          "line": 7,
+          "column_start": 14,
+          "column_end": 32,
+          "byte_start": 148,
+          "byte_end": 166
+        }
+      },
+      {
+        "path": "tests/val_001_06a_ui/d08_ordered_bool.rs",
+        "group": "D08",
+        "kind": "macro",
+        "expected": "greater_than_field requires supported field types",
+        "predicted_baseline": "NO_NEW_COMPARISON_DIAGNOSTIC_BASELINE_NOT_RUN",
+        "predicted_green": "EXACT_MACRO_MESSAGE",
+        "bytes": 224,
+        "sha256": "224fcab4a64ce290dbfbbb8154381ddbb1c5bab79d2a73266be7a8043d950ff3",
+        "primary": {
+          "key": "greater_than_field",
+          "line": 7,
+          "column_start": 14,
+          "column_end": 32,
+          "byte_start": 148,
+          "byte_end": 166
+        }
+      },
+      {
+        "path": "tests/val_001_06a_ui/d09_alias.rs",
+        "group": "D09",
+        "kind": "macro",
+        "expected": "equal_to_field requires supported field types",
+        "predicted_baseline": "NO_NEW_COMPARISON_DIAGNOSTIC_BASELINE_NOT_RUN",
+        "predicted_green": "EXACT_MACRO_MESSAGE",
+        "bytes": 238,
+        "sha256": "4fd59b2042d40d3e855134bfca80560023c290fd3bb8a665b85821922f6f57c1",
+        "primary": {
+          "key": "equal_to_field",
+          "line": 8,
+          "column_start": 14,
+          "column_end": 28,
+          "byte_start": 166,
+          "byte_end": 180
+        }
+      },
+      {
+        "path": "tests/val_001_06a_ui/d09_qualified.rs",
+        "group": "D09",
+        "kind": "macro",
+        "expected": "equal_to_field requires supported field types",
+        "predicted_baseline": "NO_NEW_COMPARISON_DIAGNOSTIC_BASELINE_NOT_RUN",
+        "predicted_green": "EXACT_MACRO_MESSAGE",
+        "bytes": 234,
+        "sha256": "e8d143865d5a102028806e2dde9e19559ddaced372bfa9c1ec2bf2dba0275954",
+        "primary": {
+          "key": "equal_to_field",
+          "line": 7,
+          "column_start": 14,
+          "column_end": 28,
+          "byte_start": 148,
+          "byte_end": 162
+        }
+      },
+      {
+        "path": "tests/val_001_06a_ui/d09_unsupported.rs",
+        "group": "D09",
+        "kind": "macro",
+        "expected": "equal_to_field requires supported field types",
+        "predicted_baseline": "NO_NEW_COMPARISON_DIAGNOSTIC_BASELINE_NOT_RUN",
+        "predicted_green": "EXACT_MACRO_MESSAGE",
+        "bytes": 218,
+        "sha256": "01247f5e323ce3803de9cc315c5330fd3dc3577b3401c56f68058e9073fabfc3",
+        "primary": {
+          "key": "equal_to_field",
+          "line": 7,
+          "column_start": 14,
+          "column_end": 28,
+          "byte_start": 148,
+          "byte_end": 162
+        }
+      },
+      {
+        "path": "tests/val_001_06a_ui/d09_ordered_string.rs",
+        "group": "D09",
+        "kind": "macro",
+        "expected": "greater_than_field requires supported field types",
+        "predicted_baseline": "NO_NEW_COMPARISON_DIAGNOSTIC_BASELINE_NOT_RUN",
+        "predicted_green": "EXACT_MACRO_MESSAGE",
+        "bytes": 225,
+        "sha256": "50f5a18d93e48d369dc1d1d238fcd5be7aaf2832d597b9d22498a9997e718e0f",
+        "primary": {
+          "key": "greater_than_field",
+          "line": 7,
+          "column_start": 14,
+          "column_end": 32,
+          "byte_start": 148,
+          "byte_end": 166
+        }
+      },
+      {
+        "path": "tests/val_001_06a_ui/d09_ordered_bool.rs",
+        "group": "D09",
+        "kind": "macro",
+        "expected": "greater_than_field requires supported field types",
+        "predicted_baseline": "NO_NEW_COMPARISON_DIAGNOSTIC_BASELINE_NOT_RUN",
+        "predicted_green": "EXACT_MACRO_MESSAGE",
+        "bytes": 223,
+        "sha256": "5d8b0b948fa8dc4ba77dc6e65fd3f476fbd54c7222d8f2b687d9964190dba7cc",
+        "primary": {
+          "key": "greater_than_field",
+          "line": 7,
+          "column_start": 14,
+          "column_end": 32,
+          "byte_start": 148,
+          "byte_end": 166
+        }
+      },
+      {
+        "path": "tests/val_001_06a_ui/d10_i32_i64.rs",
+        "group": "D10",
+        "kind": "macro",
+        "expected": "greater_than_field requires matching inner field types",
+        "predicted_baseline": "NO_NEW_COMPARISON_DIAGNOSTIC_BASELINE_NOT_RUN",
+        "predicted_green": "EXACT_MACRO_MESSAGE",
+        "bytes": 230,
+        "sha256": "4d5cd651f4cb15e470f83249b953e89cf1067bf80c93b8ef7b76da7d494edbd4",
+        "primary": {
+          "key": "greater_than_field",
+          "line": 7,
+          "column_start": 14,
+          "column_end": 32,
+          "byte_start": 148,
+          "byte_end": 166
+        }
+      },
+      {
+        "path": "tests/val_001_06a_ui/d10_string_bool.rs",
+        "group": "D10",
+        "kind": "macro",
+        "expected": "equal_to_field requires matching inner field types",
+        "predicted_baseline": "NO_NEW_COMPARISON_DIAGNOSTIC_BASELINE_NOT_RUN",
+        "predicted_green": "EXACT_MACRO_MESSAGE",
+        "bytes": 230,
+        "sha256": "53259bb95c1e77b3731142b1ad6fec8a6a1124aaecfc75d0afad9d8895635cfa",
+        "primary": {
+          "key": "equal_to_field",
+          "line": 7,
+          "column_start": 14,
+          "column_end": 28,
+          "byte_start": 148,
+          "byte_end": 162
+        }
+      },
+      {
+        "path": "tests/val_001_06a_ui/d11_prior_custom.rs",
+        "group": "D11",
+        "kind": "macro",
+        "expected": "custom requires a string literal",
+        "predicted_baseline": "EXISTING_CUSTOM_MACRO_ERROR",
+        "predicted_green": "EXACT_MACRO_MESSAGE",
+        "bytes": 236,
+        "sha256": "9515b90dc060b7722881d8c0abd0615ce32e307e9eae8ecda27a0efb2af89aa1",
+        "primary": {
+          "key": "custom",
+          "line": 7,
+          "column_start": 14,
+          "column_end": 20,
+          "byte_start": 148,
+          "byte_end": 154
+        }
+      },
+      {
+        "path": "tests/val_001_06a_ui/d11_shape_before_duplicate.rs",
+        "group": "D11",
+        "kind": "macro",
+        "expected": "equal_to_field requires a string literal",
+        "predicted_baseline": "NO_NEW_COMPARISON_DIAGNOSTIC_BASELINE_NOT_RUN",
+        "predicted_green": "EXACT_MACRO_MESSAGE",
+        "bytes": 273,
+        "sha256": "e460f29354ccd7b2909820202cdc9e4e111c975333dae49c49daa3cfffed563c",
+        "primary": {
+          "key": "equal_to_field",
+          "line": 7,
+          "column_start": 70,
+          "column_end": 84,
+          "byte_start": 204,
+          "byte_end": 218
+        }
+      },
+      {
+        "path": "tests/val_001_06a_ui/d11_rule_before_message_shape.rs",
+        "group": "D11",
+        "kind": "macro",
+        "expected": "not_equal_to_field requires a string literal",
+        "predicted_baseline": "NO_NEW_COMPARISON_DIAGNOSTIC_BASELINE_NOT_RUN",
+        "predicted_green": "EXACT_MACRO_MESSAGE",
+        "bytes": 254,
+        "sha256": "01b6438887d4c3824b8d307c719def58d9f020665934f56156a889bcb98dbd3f",
+        "primary": {
+          "key": "not_equal_to_field",
+          "line": 7,
+          "column_start": 47,
+          "column_end": 65,
+          "byte_start": 181,
+          "byte_end": 199
+        }
+      },
+      {
+        "path": "tests/val_001_06a_ui/d11_operator_shape_order.rs",
+        "group": "D11",
+        "kind": "macro",
+        "expected": "greater_than_field requires a string literal",
+        "predicted_baseline": "NO_NEW_COMPARISON_DIAGNOSTIC_BASELINE_NOT_RUN",
+        "predicted_green": "EXACT_MACRO_MESSAGE",
+        "bytes": 248,
+        "sha256": "a43110f379d13b9cc30e5f60af1ee26092838cd064ff87e8ee1e9cedc24c775c",
+        "primary": {
+          "key": "greater_than_field",
+          "line": 7,
+          "column_start": 41,
+          "column_end": 59,
+          "byte_start": 175,
+          "byte_end": 193
+        }
+      },
+      {
+        "path": "tests/val_001_06a_ui/d12_duplicate_before_orphan.rs",
+        "group": "D12",
+        "kind": "macro",
+        "expected": "duplicate equal_to_field",
+        "predicted_baseline": "NO_NEW_COMPARISON_DIAGNOSTIC_BASELINE_NOT_RUN",
+        "predicted_green": "EXACT_MACRO_MESSAGE",
+        "bytes": 274,
+        "sha256": "65e6e964b86b755b75f0adb835f199718197293e7e1ed12353f41288f370582c",
+        "primary": {
+          "key": "equal_to_field",
+          "line": 7,
+          "column_start": 70,
+          "column_end": 84,
+          "byte_start": 204,
+          "byte_end": 218
+        }
+      },
+      {
+        "path": "tests/val_001_06a_ui/d12_orphan_operator_order.rs",
+        "group": "D12",
+        "kind": "macro",
+        "expected": "error_greater_than_field requires greater_than_field",
+        "predicted_baseline": "NO_NEW_COMPARISON_DIAGNOSTIC_BASELINE_NOT_RUN",
+        "predicted_green": "EXACT_MACRO_MESSAGE",
+        "bytes": 258,
+        "sha256": "ae90be09583df121ad67316ed4861f8473a1b9d194f97906b914046d1e48d5cc",
+        "primary": {
+          "key": "error_greater_than_field",
+          "line": 7,
+          "column_start": 46,
+          "column_end": 70,
+          "byte_start": 180,
+          "byte_end": 204
+        }
+      },
+      {
+        "path": "tests/val_001_06a_ui/d12_lhs_before_self.rs",
+        "group": "D12",
+        "kind": "macro",
+        "expected": "greater_than_field requires supported field types",
+        "predicted_baseline": "NO_NEW_COMPARISON_DIAGNOSTIC_BASELINE_NOT_RUN",
+        "predicted_green": "EXACT_MACRO_MESSAGE",
+        "bytes": 230,
+        "sha256": "07cc9c476fe8b9ba9dc4ca5246e372cb648453066554991e98efd1ba8b67007b",
+        "primary": {
+          "key": "greater_than_field",
+          "line": 7,
+          "column_start": 14,
+          "column_end": 32,
+          "byte_start": 148,
+          "byte_end": 166
+        }
+      },
+      {
+        "path": "tests/val_001_06a_ui/d12_resolution_order.rs",
+        "group": "D12",
+        "kind": "macro",
+        "expected": "greater_than_field references an unknown field",
+        "predicted_baseline": "NO_NEW_COMPARISON_DIAGNOSTIC_BASELINE_NOT_RUN",
+        "predicted_green": "EXACT_MACRO_MESSAGE",
+        "bytes": 256,
+        "sha256": "fa867ea7cfd2329a3d376f66d6e3d8932fda034d9eaccdae649f2e1196ac4917",
+        "primary": {
+          "key": "greater_than_field",
+          "line": 7,
+          "column_start": 44,
+          "column_end": 62,
+          "byte_start": 178,
+          "byte_end": 196
+        }
+      }
+    ]
+  }
+}
