@@ -1,0 +1,186 @@
+{
+  "schema": "linq04a-red-1",
+  "base": "c8919e3608c72e848fe1228193902ad094763708",
+  "status": "NOT_RUN",
+  "behavior": {
+    "path": "tests/linq04a_behavior.rs",
+    "phase": "GREEN_ONLY_AFTER_PUBLIC_API",
+    "cases": [
+      "b01_single_accessor_asc",
+      "b02_single_macro_desc_then_accessor",
+      "b03_group_order_and_mixed_directions",
+      "b04_primary_and_legacy_replace",
+      "b05_append_requires_typed_primary",
+      "b06_empty_groups_precede_missing_primary",
+      "b07_duplicate_and_casefold_ambiguous_columns",
+      "b08_table_and_identifier_validation",
+      "b09_ignored_and_unknown_metadata",
+      "b10_exact_dialect_top_and_params",
+      "b11_legacy_and_no_order_unchanged",
+      "b12_visibility_and_namespace_compatibility"
+    ]
+  },
+  "legacy": {
+    "path": "tests/linq04a_legacy.rs",
+    "phase": "BASELINE_AND_GREEN_PASS",
+    "cases": [
+      "legacy_raw_and_constants",
+      "legacy_no_order_and_raw_replacement"
+    ]
+  },
+  "compile": {
+    "groups": [
+      "C01",
+      "C02",
+      "C03",
+      "C04",
+      "C05"
+    ],
+    "fixtures": [
+      {
+        "path": "tests/linq04a_ui/c01_order_column.rs",
+        "group": "C01",
+        "phase": "BASELINE_RED_THEN_GREEN_PASS",
+        "expected": "E0432 unresolved import of exact symbol; prospective GREEN compile PASS",
+        "bytes": 49,
+        "sha256": "a14f444caf74f88a460f4bab7ed7c5fe562e7b0be3309b6f9f2fbca0d7f474c7"
+      },
+      {
+        "path": "tests/linq04a_ui/c01_order_columns_trait.rs",
+        "group": "C01",
+        "phase": "BASELINE_RED_THEN_GREEN_PASS",
+        "expected": "E0432 unresolved import of exact symbol; prospective GREEN compile PASS",
+        "bytes": 50,
+        "sha256": "452cfa87151e2f2b93ea4eb9ce5a316a53934c0ec319052c008f6f42de901cd4"
+      },
+      {
+        "path": "tests/linq04a_ui/c01_order_columns_macro.rs",
+        "group": "C01",
+        "phase": "BASELINE_RED_THEN_GREEN_PASS",
+        "expected": "E0432 unresolved import of exact symbol; prospective GREEN compile PASS",
+        "bytes": 44,
+        "sha256": "dcc6ea981d7bcdf2978e41cd4eb2a67edc7fc5afba0979db9a9ab82c6d5347d9"
+      },
+      {
+        "path": "tests/linq04a_ui/c02_accessor_unknown.rs",
+        "group": "C02",
+        "phase": "GREEN_NEGATIVE_ONLY",
+        "expected": "Unknown accessor field (E0609)",
+        "bytes": 293,
+        "sha256": "14c8796b818c8bffbee8a2d420abf32ac87e6e20557fb3e7f2894ccbbb8d780b"
+      },
+      {
+        "path": "tests/linq04a_ui/c02_macro_unknown.rs",
+        "group": "C02",
+        "phase": "GREEN_NEGATIVE_ONLY",
+        "expected": "Unknown field and/or missing mapped accessor/associated constant; one or multiple attributable compiler errors possible; exact codes/count NotRun",
+        "bytes": 299,
+        "sha256": "4188aa2dd9b231bfcfc5cf84e0d1462d11c866e747375f99b9a7372920893db7"
+      },
+      {
+        "path": "tests/linq04a_ui/c02_empty_macro.rs",
+        "group": "C02",
+        "phase": "GREEN_NEGATIVE_ONLY",
+        "expected": "Macro syntax rejects empty list",
+        "bytes": 290,
+        "sha256": "c76b7d8fa683b33f544e33334daf85eb897a405b9ea99f320ad7782a009a79cc"
+      },
+      {
+        "path": "tests/linq04a_ui/c02_invalid_expression.rs",
+        "group": "C02",
+        "phase": "GREEN_NEGATIVE_ONLY",
+        "expected": "Macro syntax rejects arbitrary expression",
+        "bytes": 304,
+        "sha256": "a0b8c7164ac4277da624ed560476d52fca5dfdb2226ccc9c7cbf171f4e59bc22"
+      },
+      {
+        "path": "tests/linq04a_ui/c02_qualified_type.rs",
+        "group": "C02",
+        "phase": "GREEN_NEGATIVE_ONLY",
+        "expected": "Macro syntax requires TypeIdent",
+        "bytes": 303,
+        "sha256": "0c1e790ebb76b68339d96b9988cc496b77958fb40d22ff7e0c508970c7f8f4d6"
+      },
+      {
+        "path": "tests/linq04a_ui/c03_wrong_entity.rs",
+        "group": "C03",
+        "phase": "GREEN_NEGATIVE_ONLY",
+        "expected": "Wrong entity descriptor (E0277/E0308)",
+        "bytes": 457,
+        "sha256": "427c8ea72a126ffa936a01ddd34a5904e019580f76fa2a408984ad968aad01de"
+      },
+      {
+        "path": "tests/linq04a_ui/c03_mixed_array.rs",
+        "group": "C03",
+        "phase": "GREEN_NEGATIVE_ONLY",
+        "expected": "Mixed typed array (E0308)",
+        "bytes": 483,
+        "sha256": "cee01d9810d6a8059469057af5ac8022b2e580741ca821e0624fe1d9ddadb610"
+      },
+      {
+        "path": "tests/linq04a_ui/c03_raw_str.rs",
+        "group": "C03",
+        "phase": "GREEN_NEGATIVE_ONLY",
+        "expected": "Raw string is not IntoOrderColumns (E0277)",
+        "bytes": 452,
+        "sha256": "ae327f73882a8b536007e1fd79e16ce484fcfa2987752382fcfa2f399b9a1978"
+      },
+      {
+        "path": "tests/linq04a_ui/c03_expr.rs",
+        "group": "C03",
+        "phase": "GREEN_NEGATIVE_ONLY",
+        "expected": "Expr is not IntoOrderColumns (E0277)",
+        "bytes": 458,
+        "sha256": "0db277d5031f99919e935e73a6215a50e4ce18e3e2479990dd3c28c2e7ebdca0"
+      },
+      {
+        "path": "tests/linq04a_ui/c03_vec.rs",
+        "group": "C03",
+        "phase": "GREEN_NEGATIVE_ONLY",
+        "expected": "Vec is not IntoOrderColumns (E0277)",
+        "bytes": 466,
+        "sha256": "c9f58312e95b8c32c568ec514567804091b93ad9e67f54d35961fbfc7b68eb82"
+      },
+      {
+        "path": "tests/linq04a_ui/c03_legacy_associated_const.rs",
+        "group": "C03",
+        "phase": "GREEN_NEGATIVE_ONLY",
+        "expected": "Legacy &str const not typed descriptor (E0277)",
+        "bytes": 452,
+        "sha256": "53c26c1b33d6569c0e356f8dbd59a48c7d9b4ed626c68921b2dba65afb115be7"
+      },
+      {
+        "path": "tests/linq04a_ui/c04_private_field.rs",
+        "group": "C04",
+        "phase": "GREEN_NEGATIVE_ONLY",
+        "expected": "Private accessor field not accessible (E0616 or scoped privacy diagnostic)",
+        "bytes": 459,
+        "sha256": "b8cd52af67d51eae1cd8df7a1645c67e4c0316c957503f9094572a58da7e9167"
+      },
+      {
+        "path": "tests/linq04a_ui/c04_relation_accessor.rs",
+        "group": "C04",
+        "phase": "GREEN_NEGATIVE_ONLY",
+        "expected": "Relation accessor omitted (E0609)",
+        "bytes": 481,
+        "sha256": "6a5df76a9c32fa7a83e7b940b7652b9f9919ead8d905a7ae6cd3194b9a8955ec"
+      },
+      {
+        "path": "tests/linq04a_ui/c05_dualquery.rs",
+        "group": "C05",
+        "phase": "GREEN_NEGATIVE_ONLY",
+        "expected": "DualQuery typed ordering absent (E0599); not a v1 API",
+        "bytes": 489,
+        "sha256": "cbb3e65519944f73042fa1fdf1ecaf0569d6cab5a5e12f181d8fb673c0490ddd"
+      },
+      {
+        "path": "tests/linq04a_ui/c05_manual_constructor.rs",
+        "group": "C05",
+        "phase": "GREEN_NEGATIVE_ONLY",
+        "expected": "Private descriptor layout not a public construction API (compile failure; exact internals not contracted)",
+        "bytes": 340,
+        "sha256": "dc9354e8bf78e4a79bb6f82c84577e85afa718522454dc37948f540b4e9ec521"
+      }
+    ]
+  }
+}
