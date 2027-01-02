@@ -273,3 +273,65 @@ fn b15_false_present_runs_later_rules() {
     assert_eq!((entity.id, entity.value.clone(), entity.enabled), before, "b15_false_present_runs_later_rules mutated");
     assert_eq!(actual, Err(vec!["value has invalid format".to_string(), "value cannot be blank".to_string(), "value is not an allowed value".to_string(), "value has invalid prefix".to_string(), "value has invalid suffix".to_string(), "value is missing required substring".to_string()]), "b15_false_present_runs_later_rules");
 }
+
+#[test]
+fn b16_unicode_trigger_true_false() {
+    #[derive(Entity, Debug)]
+    #[table(name = "Users")]
+    struct Fixture {
+        #[key(is_identity = true)]
+        id: i32,
+        #[column(required_when = "activé")]
+        value: String,
+        activé: bool,
+    }
+    let mut entity = Fixture { id: 1, value: "".into(), activé: true };
+    let before = (entity.id, entity.value.clone(), entity.activé);
+    let actual = entity.validate();
+    assert_eq!((entity.id, entity.value.clone(), entity.activé), before);
+    assert_eq!(actual, Err(vec!["value is required".to_string()]));
+    entity.activé = false;
+    let before = (entity.id, entity.value.clone(), entity.activé);
+    let actual = entity.validate();
+    assert_eq!((entity.id, entity.value.clone(), entity.activé), before);
+    assert_eq!(actual, Ok(()));
+}
+
+#[test]
+fn b17_unrelated_malformed_column_legacy_control() {
+    #[derive(Entity, Debug)]
+    #[table(name = "Users")]
+    struct Unrelated {
+        #[key(is_identity = true)]
+        id: i32,
+        #[column(legacy = enabled > 0)]
+        value: String,
+        enabled: bool,
+    }
+    #[derive(Entity, Debug)]
+    #[table(name = "Users")]
+    struct Nested {
+        #[key(is_identity = true)]
+        id: i32,
+        #[column(legacy(required_when = enabled > 0))]
+        value: String,
+        enabled: bool,
+    }
+    #[derive(Entity, Debug)]
+    #[table(name = "Users")]
+    struct Discarded {
+        #[key(is_identity = true)]
+        id: i32,
+        #[column(required_when = "enabled", legacy = enabled > 0)]
+        value: String,
+        enabled: bool,
+    }
+    let a = Unrelated { id: 1, value: "".into(), enabled: true };
+    let b = Nested { id: 2, value: "".into(), enabled: true };
+    let c = Discarded { id: 3, value: "".into(), enabled: true };
+    let before = (a.id, a.value.clone(), a.enabled, b.id, b.value.clone(), b.enabled,
+                  c.id, c.value.clone(), c.enabled);
+    assert_eq!((a.validate(), b.validate(), c.validate()), (Ok(()), Ok(()), Ok(())));
+    assert_eq!((a.id, a.value.clone(), a.enabled, b.id, b.value.clone(), b.enabled,
+                c.id, c.value.clone(), c.enabled), before);
+}

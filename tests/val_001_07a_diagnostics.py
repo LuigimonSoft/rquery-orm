@@ -1,4 +1,4 @@
-"""VAL-001-07a: 22 isolated compile-fail oracles (22 errors); no DB access."""
+"""VAL-001-07a: 28 isolated compile-fail oracles (28 errors); no DB access."""
 import argparse
 import hashlib
 import json
@@ -137,6 +137,30 @@ fixture_pins = {
     "tests/val_001_07a_ui/d10d_raw_reference.rs": [
         231,
         "120a85a6e2d56d396ed2a84ebe3ad3559c1083a3acc655bc55549cc234591178"
+    ],
+    "tests/val_001_07a_ui/d01d_ambiguous_rule_comparison.rs": [
+        231,
+        "ee5bc47ab8847df6138d73d0811b35d713919e0e7dadab2a27c4450f11299682"
+    ],
+    "tests/val_001_07a_ui/d01e_ambiguous_rule_empty_rhs.rs": [
+        227,
+        "9e82e56b2cef1b2acfb697156e5519faf611c4017dbccd405c149e0ffff2f933"
+    ],
+    "tests/val_001_07a_ui/d01f_ambiguous_rule_literal_prefix.rs": [
+        249,
+        "5b82de3bf7aefde874b7ea5ccc71c01b5922d5e1965587a55fa27fac4d17a541"
+    ],
+    "tests/val_001_07a_ui/d10e_ambiguous_message_comparison.rs": [
+        264,
+        "dd3e0afc42a1e86271a02e633051c83822742b4b8cca31145cafc0538a28f6ae"
+    ],
+    "tests/val_001_07a_ui/d10f_ambiguous_message_empty_rhs.rs": [
+        260,
+        "1f064a0f838b2377ef35dbd93e60adcccdf6b9b40224952a7ca96d07a9222e5d"
+    ],
+    "tests/val_001_07a_ui/d10g_whitespace_reference.rs": [
+        231,
+        "7a818c2e9e353498c8216b28570235a4451ff5e7455b6843f0d056ae3e584ace"
     ]
 }
 fixture_pins = {path: tuple(value) for path, value in fixture_pins.items()}
@@ -383,6 +407,72 @@ diagnostics = {
             "byte_end": 161,
             "primary_text": "required_when"
         }
+    ],
+    "d01d_ambiguous_rule_comparison": [
+        {
+            "message": "required_when requires a string literal",
+            "line": 7,
+            "column_start": 14,
+            "column_end": 27,
+            "byte_start": 148,
+            "byte_end": 161,
+            "primary_text": "required_when"
+        }
+    ],
+    "d01e_ambiguous_rule_empty_rhs": [
+        {
+            "message": "required_when requires a string literal",
+            "line": 7,
+            "column_start": 14,
+            "column_end": 27,
+            "byte_start": 148,
+            "byte_end": 161,
+            "primary_text": "required_when"
+        }
+    ],
+    "d01f_ambiguous_rule_literal_prefix": [
+        {
+            "message": "required_when requires a string literal",
+            "line": 7,
+            "column_start": 24,
+            "column_end": 37,
+            "byte_start": 158,
+            "byte_end": 171,
+            "primary_text": "required_when"
+        }
+    ],
+    "d10e_ambiguous_message_comparison": [
+        {
+            "message": "error_required_when requires a string literal",
+            "line": 7,
+            "column_start": 41,
+            "column_end": 60,
+            "byte_start": 175,
+            "byte_end": 194,
+            "primary_text": "error_required_when"
+        }
+    ],
+    "d10f_ambiguous_message_empty_rhs": [
+        {
+            "message": "error_required_when requires a string literal",
+            "line": 7,
+            "column_start": 41,
+            "column_end": 60,
+            "byte_start": 175,
+            "byte_end": 194,
+            "primary_text": "error_required_when"
+        }
+    ],
+    "d10g_whitespace_reference": [
+        {
+            "message": "required_when requires an unqualified Rust field name",
+            "line": 7,
+            "column_start": 14,
+            "column_end": 27,
+            "byte_start": 148,
+            "byte_end": 161,
+            "primary_text": "required_when"
+        }
     ]
 }
 
@@ -574,8 +664,8 @@ def main():
     status = "STOP"
     reason = "incomplete"
     try:
-        need(len(diagnostics) == len(fixture_pins) == 22
-             and sum(map(len, diagnostics.values())) == 22
+        need(len(diagnostics) == len(fixture_pins) == 28
+             and sum(map(len, diagnostics.values())) == 28
              and set(fixture_pins) == {"tests/val_001_07a_ui/" + k + ".rs" for k in diagnostics},
              "diagnostic denominator")
         source_pins = {p: pin(root / p) for p in ("Cargo.toml", "Cargo.lock",
@@ -597,7 +687,7 @@ def main():
         check_sources()
         need(all(x == "MATCH" for x in states.values()), "incomplete diagnostics")
         status = "MATCH"
-        reason = "22 fixtures, 22 exact errors"
+        reason = "28 fixtures, 28 exact errors"
     except BaseException as ex:
         reason = type(ex).__name__ + ": " + str(ex)
     finally:
@@ -605,7 +695,7 @@ def main():
     if status != "MATCH":
         print("VAL-001-07a diagnostics STOP: " + reason, file=sys.stderr, flush=True)
         return 1
-    print("VAL-001-07a diagnostics: 22/22 PASS, 22 errors", flush=True)
+    print("VAL-001-07a diagnostics: 28/28 PASS, 28 errors", flush=True)
     return 0
 
 if __name__ == "__main__":

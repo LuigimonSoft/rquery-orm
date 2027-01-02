@@ -488,6 +488,21 @@ fn conditional_rule(
                 let mut ambiguous = false;
                 for token in group.stream() {
                     if matches!(&token, TokenTree::Punct(p) if matches!(p.as_char(), '<' | '>' | '|')) {
+                        // A direct key followed by '=' is already a definite conditional
+                        // assignment, even if its RHS becomes ambiguous here.
+                        let mut prefix = item.clone().into_iter();
+                        if let (Some(TokenTree::Ident(ident)), Some(TokenTree::Punct(eq))) =
+                            (prefix.next(), prefix.next())
+                        {
+                            if eq.as_char() == '=' {
+                                match ident.to_string().as_str() {
+                                    "required_when" => items.push((false, ident.span(), None)),
+                                    "error_required_when" => items.push((true, ident.span(), None)),
+                                    _ => {}
+                                }
+                            }
+                        }
+                        // Do not scan beyond an uncertain top-level boundary.
                         ambiguous = true;
                         break;
                     }
@@ -536,10 +551,8 @@ fn conditional_rule(
     }
 
     let name = literal.value();
-    let mut chars = name.chars();
-    let simple = chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-        && name != "_" && syn::parse_str::<syn::Ident>(&name).is_ok();
+    let simple = matches!(syn::parse_str::<syn::Ident>(&name),
+        Ok(parsed) if parsed.to_string() == name && name != "_" && !name.starts_with("r#"));
     if !simple {
         return Err(syn::Error::new(span, "required_when requires an unqualified Rust field name"));
     }

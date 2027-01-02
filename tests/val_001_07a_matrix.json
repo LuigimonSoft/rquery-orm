@@ -79,6 +79,16 @@
         "selector": "b15_false_present_runs_later_rules",
         "predicted_baseline": "PASS",
         "predicted_green": "PASS"
+      },
+      {
+        "selector": "b16_unicode_trigger_true_false",
+        "predicted_baseline": "PR53_UNICODE_TRIGGER_COMPILE_REJECTED",
+        "predicted_green": "PASS"
+      },
+      {
+        "selector": "b17_unrelated_malformed_column_legacy_control",
+        "predicted_baseline": "PR53_PREDICTED_PASS",
+        "predicted_green": "PASS"
       }
     ]
   },
@@ -248,6 +258,48 @@
         "group": "D10",
         "expected_message": "required_when requires an unqualified Rust field name",
         "predicted_baseline": "COMPILES_IF_LEGACY_MAPPING_ACCEPTS",
+        "predicted_green": "COMPILE_FAIL_EXACT_DIAGNOSTIC"
+      },
+      {
+        "path": "tests/val_001_07a_ui/d01d_ambiguous_rule_comparison.rs",
+        "group": "D01",
+        "expected_message": "required_when requires a string literal",
+        "predicted_baseline": "PR53_PREDICTED_COMPILES",
+        "predicted_green": "COMPILE_FAIL_EXACT_DIAGNOSTIC"
+      },
+      {
+        "path": "tests/val_001_07a_ui/d01e_ambiguous_rule_empty_rhs.rs",
+        "group": "D01",
+        "expected_message": "required_when requires a string literal",
+        "predicted_baseline": "PR53_PREDICTED_COMPILES",
+        "predicted_green": "COMPILE_FAIL_EXACT_DIAGNOSTIC"
+      },
+      {
+        "path": "tests/val_001_07a_ui/d01f_ambiguous_rule_literal_prefix.rs",
+        "group": "D01",
+        "expected_message": "required_when requires a string literal",
+        "predicted_baseline": "PR53_PREDICTED_COMPILES",
+        "predicted_green": "COMPILE_FAIL_EXACT_DIAGNOSTIC"
+      },
+      {
+        "path": "tests/val_001_07a_ui/d10e_ambiguous_message_comparison.rs",
+        "group": "D10",
+        "expected_message": "error_required_when requires a string literal",
+        "predicted_baseline": "PR53_PREDICTED_COMPILES",
+        "predicted_green": "COMPILE_FAIL_EXACT_DIAGNOSTIC"
+      },
+      {
+        "path": "tests/val_001_07a_ui/d10f_ambiguous_message_empty_rhs.rs",
+        "group": "D10",
+        "expected_message": "error_required_when requires a string literal",
+        "predicted_baseline": "PR53_PREDICTED_COMPILES",
+        "predicted_green": "COMPILE_FAIL_EXACT_DIAGNOSTIC"
+      },
+      {
+        "path": "tests/val_001_07a_ui/d10g_whitespace_reference.rs",
+        "group": "D10",
+        "expected_message": "required_when requires an unqualified Rust field name",
+        "predicted_baseline": "PR53_PREDICTED_EXACT_DIAGNOSTIC",
         "predicted_green": "COMPILE_FAIL_EXACT_DIAGNOSTIC"
       }
     ]
