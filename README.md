@@ -462,7 +462,98 @@ fn main() {
 }
 ```
 
-For each present string, error order is required/conditional presence/empty, maximum length, minimum length, regex, `not_blank`, `one_of`, `starts_with`, `ends_with`, `contains`, then custom when enabled. Numeric bounds precede custom. Independent checks can return several messages; absent optional values only follow presence rules. Prefer `not_blank` for human-entered names, membership for finite statuses and simple predicates for literal patterns. Validate at the application boundary and retain database constraints. Do not log original messages containing application-defined data in public logs. General conditional predicates, async validators, Decimal precision/scale and structured error objects are not implemented by these increments.
+#### Same-struct field comparisons
+
+Use `greater_than_field`, `greater_than_or_equal_field`, `less_than_field`, `less_than_or_equal_field` for ordered comparisons of direct `i32` or `i64` fields and their direct `Option` forms. `equal_to_field` and `not_equal_to_field` also support direct `String` and `bool` and their direct `Option` forms. Both fields must have the same supported inner type; direct/direct, direct/optional, optional/direct and optional/optional operands are allowed. There are no casts. Each rule compares only when both values are present. If either is `None`, it skips that comparison; existing presence checks (including `required`, `required_when` and `allow_null`) still apply independently. Present empty strings participate; strings compare exactly, with no trimming, case folding, Unicode normalization or mutation.
+
+Each comparison references a different ordinary non-relation field of the same struct by its exact Rust field name, not its mapped column name. Forward and backward references and ordinary Unicode identifiers are supported. Raw identifiers, qualified paths, whitespace, self/unknown references, differently named aliases and qualified types are rejected; the macro recognizes the supported syntactic type spellings and cannot prove semantic name resolution or reject every shadowed type name. Each operator and its optional corresponding `error_<operator>_field` suffix-free string literal (for example `error_equal_to_field`) may occur once; an error message requires its rule. Distinct rules are independent even if contradictory or reciprocal, with no dependency recursion. Default messages use the mapped left column name, comparison phrase and exact Rust right field name, never the field values. The explicit message overrides that default.
+
+##### Ordered field comparisons
+
+```rust
+use rquery_orm::{Entity, Validatable};
+
+#[derive(Entity)]
+#[table(name = "Limits")]
+struct Limits {
+    #[key(is_identity = true)]
+    id: i32,
+    minimum: i32,
+    #[column(allow_null = true)]
+    maximum: Option<i32>,
+    #[column(greater_than_field = "minimum", less_than_or_equal_field = "maximum")]
+    value: i32,
+    strict_max: i32,
+    #[column(allow_null = true, greater_than_or_equal_field = "minimum",
+             less_than_field = "strict_max")]
+    optional: Option<i32>,
+}
+
+fn main() {
+    let mut limits = Limits { id: 1, minimum: 1, maximum: None,
+        value: 2, strict_max: 5, optional: None };
+    assert!(limits.validate().is_ok());
+
+    limits.value = 1;
+    limits.maximum = Some(0);
+    limits.optional = Some(5);
+    assert_eq!(limits.validate().unwrap_err(), vec![
+        "value must be greater than field minimum".to_string(),
+        "value must be less than or equal to field maximum".to_string(),
+        "optional must be less than field strict_max".to_string(),
+    ]);
+
+    limits.value = 2;
+    limits.maximum = Some(5);
+    limits.optional = Some(0);
+    assert_eq!(limits.validate().unwrap_err(), vec![
+        "optional must be greater than or equal to field minimum".to_string(),
+    ]);
+}
+```
+
+##### Equality and inequality of fields
+
+```rust
+use rquery_orm::{Entity, Validatable};
+
+#[derive(Entity)]
+#[table(name = "Requests")]
+struct Request {
+    #[key(is_identity = true)]
+    id: i32,
+    #[column(name = "Code", required, equal_to_field = "confirmation",
+             error_equal_to_field = "Codes differ", not_equal_to_field = "reserved")]
+    code: String,
+    #[column(allow_null = true)]
+    confirmation: Option<String>,
+    reserved: String,
+    #[column(equal_to_field = "expected")]
+    accepted: bool,
+    expected: bool,
+}
+
+fn main() {
+    let mut request = Request { id: 1, code: "A".into(),
+        confirmation: None, reserved: "B".into(), accepted: true, expected: true };
+    assert!(request.validate().is_ok());
+
+    request.code = "".into();
+    request.confirmation = Some("X".into());
+    request.reserved = "".into();
+    request.accepted = false;
+    assert_eq!(request.validate().unwrap_err(), vec![
+        "Code is required".to_string(),
+        "Codes differ".to_string(),
+        "Code must not be equal to field reserved".to_string(),
+        "accepted must be equal to field expected".to_string(),
+    ]);
+}
+```
+
+These rules are opt-in and operate only on the in-memory entity. Date comparisons, Decimal precision/scale, other numeric types and arbitrary predicates are outside this increment. They are not database constraints.
+
+For each present string, error order is required/conditional presence/empty, maximum length, minimum length, regex, `not_blank`, `one_of`, `starts_with`, `ends_with`, `contains`, then field comparisons in the fixed order GT/GTE/LT/LTE/EQ/NE when enabled, then custom. Numeric bounds also precede field comparisons, then custom. Independent checks can return several messages; absent optional values only follow presence rules. Prefer `not_blank` for human-entered names, membership for finite statuses and simple predicates for literal patterns. Validate at the application boundary and retain database constraints. Do not log original messages containing application-defined data in public logs. General conditional predicates, async validators, Decimal precision/scale and structured error objects are not implemented by these increments.
 
 #### Repository validation and SQLite errors
 
