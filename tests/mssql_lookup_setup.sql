@@ -33,3 +33,7 @@ IF OBJECT_ID('CompositeUpdateLegacy','U') IS NOT NULL DROP TABLE CompositeUpdate
 CREATE TABLE CompositeUpdateLegacy(PartA INT NOT NULL,PartB INT NOT NULL,Label NVARCHAR(50) NOT NULL,PRIMARY KEY(PartA,PartB));
 INSERT INTO CompositeUpdateLegacy VALUES (7,1,'North'),(7,2,'South'),(17,2,'East');
 GO
+
+CREATE TABLE Linq04OrderRows (Id INT NOT NULL PRIMARY KEY, Bucket INT NOT NULL, Rank INT NOT NULL);
+INSERT INTO Linq04OrderRows (Id, Bucket, Rank) VALUES (40,2,7),(10,1,9),(30,1,9),(20,2,3),(50,1,4);
+GO
