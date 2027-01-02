@@ -571,6 +571,173 @@ fn conditional_rule(
     Ok(Some((trigger.ident.clone(), message.map(|(_, value)| value.value()))))
 }
 
+// VAL-001-08a: independently recognize a named synchronous callback.
+type CustomItem = (bool, proc_macro2::Span, Option<syn::LitStr>);
+
+fn custom_item(item: NestedMeta) -> Option<CustomItem> {
+    let NestedMeta::Meta(meta) = item else { return None };
+    let path = match &meta {
+        Meta::Path(path) => path,
+        Meta::List(list) => &list.path,
+        Meta::NameValue(nv) => &nv.path,
+    };
+    let ident = path.get_ident()?;
+    let message = match ident.to_string().as_str() {
+        "custom" => false,
+        "error_custom" => true,
+        _ => return None,
+    };
+    let span = ident.span();
+    let literal = match meta {
+        Meta::NameValue(nv) => match nv.lit {
+            Lit::Str(s) if s.suffix().is_empty() => Some(s),
+            _ => None,
+        },
+        _ => None,
+    };
+    Some((message, span, literal))
+}
+
+fn malformed_custom_item(tokens: proc_macro2::TokenStream) -> Option<CustomItem> {
+    use proc_macro2::TokenTree;
+    if let Ok(item) = syn::parse2::<NestedMeta>(tokens.clone()) {
+        // Do not enable a valid rule from an otherwise malformed attribute.
+        return custom_item(item).filter(|(_, _, literal)| literal.is_none());
+    }
+    let mut tokens = tokens.into_iter();
+    let Some(TokenTree::Ident(ident)) = tokens.next() else { return None };
+    let message = match ident.to_string().as_str() {
+        "custom" => false,
+        "error_custom" => true,
+        _ => return None,
+    };
+    if matches!(tokens.next(), Some(TokenTree::Punct(p)) if p.as_char() == ':') {
+        return None;
+    }
+    Some((message, ident.span(), None))
+}
+
+fn custom_rule(
+    attrs: &[syn::Attribute],
+    ty: &syn::Type,
+    is_relation: bool,
+) -> syn::Result<Option<(syn::Path, Option<String>)>> {
+    use proc_macro2::{Delimiter, TokenStream, TokenTree};
+    let mut items = Vec::new();
+    for attr in attrs.iter().filter(|a| a.path.is_ident("column")) {
+        match attr.parse_meta() {
+            Ok(Meta::List(list)) => items.extend(list.nested.into_iter().filter_map(custom_item)),
+            Ok(_) => {}
+            Err(_) => {
+                let mut outer = attr.tokens.clone().into_iter();
+                let group = match (outer.next(), outer.next()) {
+                    (Some(TokenTree::Group(g)), None) if g.delimiter() == Delimiter::Parenthesis => g,
+                    _ => continue,
+                };
+                let mut item = TokenStream::new();
+                let mut ambiguous = false;
+                for token in group.stream() {
+                    if matches!(&token, TokenTree::Punct(p) if matches!(p.as_char(), '<' | '>' | '|')) {
+                        // A direct key followed by '=' is already a definite custom
+                        // assignment, even if its RHS becomes ambiguous here.
+                        let mut prefix = item.clone().into_iter();
+                        if let (Some(TokenTree::Ident(ident)), Some(TokenTree::Punct(eq))) =
+                            (prefix.next(), prefix.next())
+                        {
+                            if eq.as_char() == '=' {
+                                match ident.to_string().as_str() {
+                                    "custom" => items.push((false, ident.span(), None)),
+                                    "error_custom" => items.push((true, ident.span(), None)),
+                                    _ => {}
+                                }
+                            }
+                        }
+                        // Do not scan beyond an uncertain top-level boundary.
+                        ambiguous = true;
+                        break;
+                    }
+                    if matches!(&token, TokenTree::Punct(p) if p.as_char() == ',') {
+                        items.extend(malformed_custom_item(std::mem::take(&mut item)));
+                    } else {
+                        item.extend(std::iter::once(token));
+                    }
+                }
+                if !ambiguous {
+                    items.extend(malformed_custom_item(item));
+                }
+            }
+        }
+    }
+
+    // Shape errors first, then duplicates, orphan message, field/type and reference.
+    for message in [false, true] {
+        if let Some((_, span, _)) = items.iter().find(|(m, _, lit)| *m == message && lit.is_none()) {
+            let text = if message { "error_custom requires a string literal" }
+                       else { "custom requires a string literal" };
+            return Err(syn::Error::new(*span, text));
+        }
+    }
+    let mut rule = None;
+    let mut message = None;
+    for (is_message, span, literal) in items {
+        let slot = if is_message { &mut message } else { &mut rule };
+        if slot.is_some() {
+            let text = if is_message { "duplicate error_custom" } else { "duplicate custom" };
+            return Err(syn::Error::new(span, text));
+        }
+        *slot = Some((span, literal.expect("shape checked")));
+    }
+    let Some((span, literal)) = rule else {
+        if let Some((span, _)) = message {
+            return Err(syn::Error::new(span, "error_custom requires custom"));
+        }
+        return Ok(None);
+    };
+    if is_relation {
+        return Err(syn::Error::new(span, "custom is not supported on relation fields"));
+    }
+    if !custom_type(ty) {
+        return Err(syn::Error::new(span, "custom requires String, i32, i64, bool or their direct Option forms"));
+    }
+
+    let name = literal.value();
+    let parsed = syn::parse_str::<syn::Path>(&name);
+    let Ok(mut path) = parsed else {
+        return Err(syn::Error::new(span, "custom requires a named function path"));
+    };
+    let names: Vec<_> = path.segments.iter().map(|s| s.ident.to_string()).collect();
+    if path.leading_colon.is_some() || names.is_empty() || names.join("::") != name
+        || names.iter().any(|n| n == "_" || n.starts_with("r#"))
+        || path.segments.iter().any(|s| !matches!(&s.arguments, syn::PathArguments::None)) {
+        return Err(syn::Error::new(span, "custom requires a named function path"));
+    }
+    // Locate Rust's typed assignment diagnostic at the attribute key where possible.
+    for segment in path.segments.iter_mut() {
+        segment.ident.set_span(span);
+    }
+    Ok(Some((path, message.map(|(_, value)| value.value()))))
+}
+
+fn custom_type(ty: &syn::Type) -> bool {
+    use syn::{GenericArgument, PathArguments, Type};
+    fn direct(ty: &Type) -> bool {
+        let Type::Path(p) = ty else { return false };
+        if p.qself.is_some() || p.path.leading_colon.is_some() || p.path.segments.len() != 1 {
+            return false;
+        }
+        let s = &p.path.segments[0];
+        matches!(&s.arguments, PathArguments::None)
+            && matches!(s.ident.to_string().as_str(), "String" | "i32" | "i64" | "bool")
+    }
+    if direct(ty) { return true; }
+    let Type::Path(p) = ty else { return false };
+    if p.qself.is_some() || p.path.leading_colon.is_some() || p.path.segments.len() != 1 { return false; }
+    let s = &p.path.segments[0];
+    if s.ident != "Option" { return false; }
+    let PathArguments::AngleBracketed(args) = &s.arguments else { return false };
+    matches!(args.args.first(), Some(GenericArgument::Type(inner)) if args.args.len() == 1 && direct(inner))
+}
+
 // VAL-001-03a: independent numeric parser; legacy/blank parser stays unchanged.
 const BOUND_NAMES: [&str; 4] = [
     "greater_than", "greater_than_or_equal", "less_than", "less_than_or_equal",
@@ -857,6 +1024,7 @@ pub fn entity(input: TokenStream) -> TokenStream {
     let mut update_where_stmts = Vec::new();
     let mut delete_where_stmts = Vec::new();
     let mut validate_stmts = Vec::new();
+    let mut custom_bindings = Vec::new();
     let mut blank_errors: Option<syn::Error> = None;
     let mut first_key_col = String::new();
     let mut has_identity = false;
@@ -980,6 +1148,14 @@ pub fn entity(input: TokenStream) -> TokenStream {
                     }
                 };
                 let conditional = match conditional_rule(&field.attrs, &ty, is_relation, &ident, &conditional_fields) {
+                    Ok(rule) => rule,
+                    Err(error) => {
+                        if let Some(errors) = &mut blank_errors { errors.combine(error); }
+                        else { blank_errors = Some(error); }
+                        continue;
+                    }
+                };
+                let custom = match custom_rule(&field.attrs, &ty, is_relation) {
                     Ok(rule) => rule,
                     Err(error) => {
                         if let Some(errors) = &mut blank_errors { errors.combine(error); }
@@ -1359,6 +1535,24 @@ pub fn entity(input: TokenStream) -> TokenStream {
                     let message = custom.clone().unwrap_or_else(|| format!("{} {}", field_literal, suffix));
                     Some(quote! { if !(#predicate) { errors.push(#message.to_string()); } })
                 }).collect();
+                let custom_check = if let Some((path, message)) = custom {
+                    let message = message.unwrap_or_else(|| format!("{} fails custom validation", field_literal));
+                    let (arg_type, arg) = if is_string {
+                        (quote! { &str }, quote! { value.as_str() })
+                    } else {
+                        (quote! { &#inner_ty }, quote! { value })
+                    };
+                    // Resolve named callbacks before generated value/errors locals
+                    // can shadow an ordinary unqualified function path.
+                    let binding = syn::Ident::new(
+                        &format!("__rquery_custom_validator_{}", custom_bindings.len()),
+                        proc_macro2::Span::mixed_site(),
+                    );
+                    custom_bindings.push(quote! { let #binding: fn(#arg_type) -> bool = #path; });
+                    quote! {{
+                        if !#binding(#arg) { errors.push(#message.to_string()); }
+                    }}
+                } else { quote! {} };
                 let numeric_checks: Vec<_> = numeric.iter().map(|(index, bound, custom)| {
                     // All bounds already fit the exact field type; compare in that
                     // type, not via a possibly lossy conversion of entity data.
@@ -1390,9 +1584,10 @@ pub fn entity(input: TokenStream) -> TokenStream {
                             #blank_check
                             #one_of_check
                             #(#string_checks)*
+                            #custom_check
                         }
                     } else {
-                        quote! { #(#numeric_checks)* }
+                        quote! { #(#numeric_checks)* #custom_check }
                     };
                     validate_stmts.push(quote! {
                         match &self.#ident {
@@ -1422,11 +1617,13 @@ pub fn entity(input: TokenStream) -> TokenStream {
                         #blank_check
                         #one_of_check
                         #(#string_checks)*
+                        #custom_check
                     });
-                } else if !numeric_checks.is_empty() {
+                } else if !numeric_checks.is_empty() || !custom_check.is_empty() {
                     validate_stmts.push(quote! {
                         let value = &self.#ident;
                         #(#numeric_checks)*
+                        #custom_check
                     });
                 }
             }
@@ -1552,6 +1749,7 @@ pub fn entity(input: TokenStream) -> TokenStream {
 
         impl ::rquery_orm::mapping::Validatable for #struct_name {
             fn validate(&self) -> Result<(), Vec<String>> {
+                #(#custom_bindings)*
                 let mut errors = Vec::new();
                 #(#validate_stmts)*
                 if errors.is_empty() { Ok(()) } else { Err(errors) }

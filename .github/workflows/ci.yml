@@ -220,6 +220,40 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: VAL-001-08a custom behavior and diagnostics
+        id: custom_regression
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/val-001-08a-integration"
+          mkdir "$evidence"
+          cargo test --locked --test val_001_08a_behavior -- --test-threads=1 --color never 2>&1 | tee "$evidence/behavior.log"
+          python3 - "$evidence/behavior.log" <<'PY'
+          import json, re, sys
+          from pathlib import Path
+          m = json.loads(Path("tests/val_001_08a_matrix.json").read_text())
+          expected = sorted(x["selector"] for x in m["behavior"]["cases"])
+          log = Path(sys.argv[1]).read_text()
+          rows = re.findall(r"^test ([A-Za-z0-9_]+) \.\.\. (.+)$", log, re.M)
+          if (len(expected) != 12 or len(set(expected)) != 12 or len(rows) != 12
+              or sorted(rows) != [(x, "ok") for x in expected]
+              or re.findall(r"^running (\d+) tests$", log, re.M) != ["12"]
+              or len(re.findall(r"^test result: ok\. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in \d+(?:\.\d+)?s$", log, re.M)) != 1):
+              raise SystemExit("VAL-001-08a behavior roster mismatch")
+          PY
+          python3 tests/val_001_08a_diagnostics.py --evidence-dir "$evidence/diagnostics" 2>&1 | tee "$evidence/diagnostics.log"
+          test "$(grep -Fxc 'VAL-001-08a diagnostics: 29/29 PASS, 22 macro messages, 7 Rust codes' "$evidence/diagnostics.log")" -eq 1
+          echo 'VAL-001-08a: 12 behavior and 29 diagnostic fixtures PASS.'
+      - name: Upload custom rule evidence
+        if: ${{ always() && (steps.custom_regression.outcome == 'success' || steps.custom_regression.outcome == 'failure') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: val-001-08a-integration
+          path: ${{ runner.temp }}/val-001-08a-integration
+          if-no-files-found: error
+          retention-days: 7
+
   sqlite:
     name: SQLite fixture (${{ matrix.os }})
     runs-on: ${{ matrix.os }}

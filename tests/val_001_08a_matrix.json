@@ -1,0 +1,342 @@
+{
+  "schema": "val-001-08a-matrix-1",
+  "base": "b4dd4c851b83a46a4e918da197d29c1e24cef5b9",
+  "status": "NOT_RUN",
+  "behavior": {
+    "path": "tests/val_001_08a_behavior.rs",
+    "cases": [
+      {
+        "selector": "b01_direct_string_valid",
+        "predicted_baseline": "CAUSAL_ASSERTION_MISMATCH",
+        "predicted_baseline_debug": "(Ok(()), 0)",
+        "predicted_green": "PASS",
+        "expected_debug": "(Ok(()), 1)"
+      },
+      {
+        "selector": "b02_direct_false_mapped_default",
+        "predicted_baseline": "CAUSAL_ASSERTION_MISMATCH",
+        "predicted_baseline_debug": "(Ok(()), 0)",
+        "predicted_green": "PASS",
+        "expected_debug": "(Err([\"TaxNumber fails custom validation\"]), 1)"
+      },
+      {
+        "selector": "b03_custom_message",
+        "predicted_baseline": "CAUSAL_ASSERTION_MISMATCH",
+        "predicted_baseline_debug": "(Ok(()), 0)",
+        "predicted_green": "PASS",
+        "expected_debug": "(Err([\"Invalid tax number\"]), 1)"
+      },
+      {
+        "selector": "b04_optional_none_skips",
+        "predicted_baseline": "PASS",
+        "predicted_baseline_debug": "(Ok(()), 0)",
+        "predicted_green": "PASS",
+        "expected_debug": "(Ok(()), 0)"
+      },
+      {
+        "selector": "b05_required_and_conditional_none_skip",
+        "predicted_baseline": "PASS",
+        "predicted_baseline_debug": "(Err([\"first is required\", \"second is required\"]), 0)",
+        "predicted_green": "PASS",
+        "expected_debug": "(Err([\"first is required\", \"second is required\"]), 0)"
+      },
+      {
+        "selector": "b06_present_empty_after_required",
+        "predicted_baseline": "CAUSAL_ASSERTION_MISMATCH",
+        "predicted_baseline_debug": "(Err([\"value is required\"]), 0)",
+        "predicted_green": "PASS",
+        "expected_debug": "(Err([\"value is required\", \"value fails custom validation\"]), 1)"
+      },
+      {
+        "selector": "b07_present_option_valid",
+        "predicted_baseline": "CAUSAL_ASSERTION_MISMATCH",
+        "predicted_baseline_debug": "(Ok(()), 0)",
+        "predicted_green": "PASS",
+        "expected_debug": "(Ok(()), 1)"
+      },
+      {
+        "selector": "b08_all_legacy_before_custom",
+        "predicted_baseline": "CAUSAL_ASSERTION_MISMATCH",
+        "predicted_baseline_debug": "(Err([\"value exceeds max length 1\", \"value below min length 3\", \"value has invalid format\", \"value cannot be blank\", \"value is not an allowed value\", \"value has invalid prefix\", \"value has invalid suffix\", \"value is missing required substring\"]), 0)",
+        "predicted_green": "PASS",
+        "expected_debug": "(Err([\"value exceeds max length 1\", \"value below min length 3\", \"value has invalid format\", \"value cannot be blank\", \"value is not an allowed value\", \"value has invalid prefix\", \"value has invalid suffix\", \"value is missing required substring\", \"value fails custom validation\"]), 1)"
+      },
+      {
+        "selector": "b09_numeric_bound_before_custom",
+        "predicted_baseline": "CAUSAL_ASSERTION_MISMATCH",
+        "predicted_baseline_debug": "(Err([\"value must be greater than 0\"]), 0)",
+        "predicted_green": "PASS",
+        "expected_debug": "(Err([\"value must be greater than 0\", \"value fails custom validation\"]), 2)"
+      },
+      {
+        "selector": "b10_i64_option_all_presence",
+        "predicted_baseline": "CAUSAL_ASSERTION_MISMATCH",
+        "predicted_baseline_debug": "((Ok(()), Ok(()), Ok(())), 0)",
+        "predicted_green": "PASS",
+        "expected_debug": "((Ok(()), Err([\"value fails custom validation\"]), Ok(())), 5)"
+      },
+      {
+        "selector": "b11_bool_direct_and_optional",
+        "predicted_baseline": "CAUSAL_ASSERTION_MISMATCH",
+        "predicted_baseline_debug": "((Ok(()), Ok(())), 0)",
+        "predicted_green": "PASS",
+        "expected_debug": "((Err([\"second fails custom validation\"]), Ok(())), 3)"
+      },
+      {
+        "selector": "b12_reuse_named_paths_and_order",
+        "predicted_baseline": "CAUSAL_ASSERTION_MISMATCH",
+        "predicted_baseline_debug": "((Ok(()), Ok(())), 0)",
+        "predicted_green": "PASS",
+        "expected_debug": "((Err([\"first fails custom validation\", \"Second invalid\"]), Err([\"label fails custom validation\"])), 3)"
+      }
+    ]
+  },
+  "diagnostics": {
+    "groups": [
+      "D01",
+      "D02",
+      "D03",
+      "D04",
+      "D05",
+      "D06",
+      "D07",
+      "D08",
+      "D09",
+      "D10"
+    ],
+    "fixtures": [
+      {
+        "path": "tests/val_001_08a_ui/d01a_bare_custom.rs",
+        "group": "D01",
+        "kind": "macro",
+        "expected": "custom requires a string literal",
+        "predicted_baseline": "COMPILES_IF_LEGACY_MAPPING_ACCEPTS",
+        "predicted_green": "EXACT_MACRO_MESSAGE"
+      },
+      {
+        "path": "tests/val_001_08a_ui/d01b_non_string_custom.rs",
+        "group": "D01",
+        "kind": "macro",
+        "expected": "custom requires a string literal",
+        "predicted_baseline": "COMPILES_IF_LEGACY_MAPPING_ACCEPTS",
+        "predicted_green": "EXACT_MACRO_MESSAGE"
+      },
+      {
+        "path": "tests/val_001_08a_ui/d01c_suffixed_custom.rs",
+        "group": "D01",
+        "kind": "macro",
+        "expected": "custom requires a string literal",
+        "predicted_baseline": "COMPILES_IF_LEGACY_MAPPING_ACCEPTS",
+        "predicted_green": "EXACT_MACRO_MESSAGE"
+      },
+      {
+        "path": "tests/val_001_08a_ui/d02a_call_path.rs",
+        "group": "D02",
+        "kind": "macro",
+        "expected": "custom requires a named function path",
+        "predicted_baseline": "COMPILES_IF_LEGACY_MAPPING_ACCEPTS",
+        "predicted_green": "EXACT_MACRO_MESSAGE"
+      },
+      {
+        "path": "tests/val_001_08a_ui/d02b_closure_path.rs",
+        "group": "D02",
+        "kind": "macro",
+        "expected": "custom requires a named function path",
+        "predicted_baseline": "COMPILES_IF_LEGACY_MAPPING_ACCEPTS",
+        "predicted_green": "EXACT_MACRO_MESSAGE"
+      },
+      {
+        "path": "tests/val_001_08a_ui/d02c_turbofish_path.rs",
+        "group": "D02",
+        "kind": "macro",
+        "expected": "custom requires a named function path",
+        "predicted_baseline": "COMPILES_IF_LEGACY_MAPPING_ACCEPTS",
+        "predicted_green": "EXACT_MACRO_MESSAGE"
+      },
+      {
+        "path": "tests/val_001_08a_ui/d02d_qualified_trait_path.rs",
+        "group": "D02",
+        "kind": "macro",
+        "expected": "custom requires a named function path",
+        "predicted_baseline": "COMPILES_IF_LEGACY_MAPPING_ACCEPTS",
+        "predicted_green": "EXACT_MACRO_MESSAGE"
+      },
+      {
+        "path": "tests/val_001_08a_ui/d02e_raw_path.rs",
+        "group": "D02",
+        "kind": "macro",
+        "expected": "custom requires a named function path",
+        "predicted_baseline": "COMPILES_IF_LEGACY_MAPPING_ACCEPTS",
+        "predicted_green": "EXACT_MACRO_MESSAGE"
+      },
+      {
+        "path": "tests/val_001_08a_ui/d02f_whitespace_path.rs",
+        "group": "D02",
+        "kind": "macro",
+        "expected": "custom requires a named function path",
+        "predicted_baseline": "COMPILES_IF_LEGACY_MAPPING_ACCEPTS",
+        "predicted_green": "EXACT_MACRO_MESSAGE"
+      },
+      {
+        "path": "tests/val_001_08a_ui/d02g_empty_path.rs",
+        "group": "D02",
+        "kind": "macro",
+        "expected": "custom requires a named function path",
+        "predicted_baseline": "COMPILES_IF_LEGACY_MAPPING_ACCEPTS",
+        "predicted_green": "EXACT_MACRO_MESSAGE"
+      },
+      {
+        "path": "tests/val_001_08a_ui/d03a_duplicate_custom.rs",
+        "group": "D03",
+        "kind": "macro",
+        "expected": "duplicate custom",
+        "predicted_baseline": "COMPILES_IF_LEGACY_MAPPING_ACCEPTS",
+        "predicted_green": "EXACT_MACRO_MESSAGE"
+      },
+      {
+        "path": "tests/val_001_08a_ui/d03b_duplicate_across_attrs.rs",
+        "group": "D03",
+        "kind": "macro",
+        "expected": "duplicate custom",
+        "predicted_baseline": "COMPILES_IF_LEGACY_MAPPING_ACCEPTS",
+        "predicted_green": "EXACT_MACRO_MESSAGE"
+      },
+      {
+        "path": "tests/val_001_08a_ui/d04a_orphan_message.rs",
+        "group": "D04",
+        "kind": "macro",
+        "expected": "error_custom requires custom",
+        "predicted_baseline": "COMPILES_IF_LEGACY_MAPPING_ACCEPTS",
+        "predicted_green": "EXACT_MACRO_MESSAGE"
+      },
+      {
+        "path": "tests/val_001_08a_ui/d04b_duplicate_message.rs",
+        "group": "D04",
+        "kind": "macro",
+        "expected": "duplicate error_custom",
+        "predicted_baseline": "COMPILES_IF_LEGACY_MAPPING_ACCEPTS",
+        "predicted_green": "EXACT_MACRO_MESSAGE"
+      },
+      {
+        "path": "tests/val_001_08a_ui/d05a_non_string_message.rs",
+        "group": "D05",
+        "kind": "macro",
+        "expected": "error_custom requires a string literal",
+        "predicted_baseline": "COMPILES_IF_LEGACY_MAPPING_ACCEPTS",
+        "predicted_green": "EXACT_MACRO_MESSAGE"
+      },
+      {
+        "path": "tests/val_001_08a_ui/d05b_suffixed_message.rs",
+        "group": "D05",
+        "kind": "macro",
+        "expected": "error_custom requires a string literal",
+        "predicted_baseline": "COMPILES_IF_LEGACY_MAPPING_ACCEPTS",
+        "predicted_green": "EXACT_MACRO_MESSAGE"
+      },
+      {
+        "path": "tests/val_001_08a_ui/d06a_relation.rs",
+        "group": "D06",
+        "kind": "macro",
+        "expected": "custom is not supported on relation fields",
+        "predicted_baseline": "COMPILES_IF_LEGACY_MAPPING_ACCEPTS",
+        "predicted_green": "EXACT_MACRO_MESSAGE"
+      },
+      {
+        "path": "tests/val_001_08a_ui/d06b_unsupported_type.rs",
+        "group": "D06",
+        "kind": "macro",
+        "expected": "custom requires String, i32, i64, bool or their direct Option forms",
+        "predicted_baseline": "COMPILES_IF_LEGACY_MAPPING_ACCEPTS",
+        "predicted_green": "EXACT_MACRO_MESSAGE"
+      },
+      {
+        "path": "tests/val_001_08a_ui/d06c_qualified_type.rs",
+        "group": "D06",
+        "kind": "macro",
+        "expected": "custom requires String, i32, i64, bool or their direct Option forms",
+        "predicted_baseline": "COMPILES_IF_LEGACY_MAPPING_ACCEPTS",
+        "predicted_green": "EXACT_MACRO_MESSAGE"
+      },
+      {
+        "path": "tests/val_001_08a_ui/d06d_alias_type.rs",
+        "group": "D06",
+        "kind": "macro",
+        "expected": "custom requires String, i32, i64, bool or their direct Option forms",
+        "predicted_baseline": "COMPILES_IF_LEGACY_MAPPING_ACCEPTS",
+        "predicted_green": "EXACT_MACRO_MESSAGE"
+      },
+      {
+        "path": "tests/val_001_08a_ui/d07a_missing_function.rs",
+        "group": "D07",
+        "kind": "compiler",
+        "expected": "E0425",
+        "predicted_baseline": "COMPILES_IF_LEGACY_MAPPING_ACCEPTS",
+        "predicted_green": "ATTRIBUTED_RUST_COMPILER_ERROR_CODE"
+      },
+      {
+        "path": "tests/val_001_08a_ui/d08a_wrong_string_arg.rs",
+        "group": "D08",
+        "kind": "compiler",
+        "expected": "E0308",
+        "predicted_baseline": "COMPILES_IF_LEGACY_MAPPING_ACCEPTS",
+        "predicted_green": "ATTRIBUTED_RUST_COMPILER_ERROR_CODE"
+      },
+      {
+        "path": "tests/val_001_08a_ui/d08b_wrong_numeric_arg.rs",
+        "group": "D08",
+        "kind": "compiler",
+        "expected": "E0308",
+        "predicted_baseline": "COMPILES_IF_LEGACY_MAPPING_ACCEPTS",
+        "predicted_green": "ATTRIBUTED_RUST_COMPILER_ERROR_CODE"
+      },
+      {
+        "path": "tests/val_001_08a_ui/d08c_optional_wrapper_arg.rs",
+        "group": "D08",
+        "kind": "compiler",
+        "expected": "E0308",
+        "predicted_baseline": "COMPILES_IF_LEGACY_MAPPING_ACCEPTS",
+        "predicted_green": "ATTRIBUTED_RUST_COMPILER_ERROR_CODE"
+      },
+      {
+        "path": "tests/val_001_08a_ui/d09a_wrong_return.rs",
+        "group": "D09",
+        "kind": "compiler",
+        "expected": "E0308",
+        "predicted_baseline": "COMPILES_IF_LEGACY_MAPPING_ACCEPTS",
+        "predicted_green": "ATTRIBUTED_RUST_COMPILER_ERROR_CODE"
+      },
+      {
+        "path": "tests/val_001_08a_ui/d09b_async_function.rs",
+        "group": "D09",
+        "kind": "compiler",
+        "expected": "E0308",
+        "predicted_baseline": "COMPILES_IF_LEGACY_MAPPING_ACCEPTS",
+        "predicted_green": "ATTRIBUTED_RUST_COMPILER_ERROR_CODE"
+      },
+      {
+        "path": "tests/val_001_08a_ui/d10a_unsafe_function.rs",
+        "group": "D10",
+        "kind": "compiler",
+        "expected": "E0308",
+        "predicted_baseline": "COMPILES_IF_LEGACY_MAPPING_ACCEPTS",
+        "predicted_green": "ATTRIBUTED_RUST_COMPILER_ERROR_CODE"
+      },
+      {
+        "path": "tests/val_001_08a_ui/d01d_ambiguous_assignment.rs",
+        "group": "D01",
+        "kind": "macro",
+        "expected": "custom requires a string literal",
+        "predicted_baseline": "COMPILES_IF_LEGACY_MAPPING_ACCEPTS",
+        "predicted_green": "EXACT_MACRO_MESSAGE"
+      },
+      {
+        "path": "tests/val_001_08a_ui/d05c_ambiguous_message_assignment.rs",
+        "group": "D05",
+        "kind": "macro",
+        "expected": "error_custom requires a string literal",
+        "predicted_baseline": "COMPILES_IF_LEGACY_MAPPING_ACCEPTS",
+        "predicted_green": "EXACT_MACRO_MESSAGE"
+      }
+    ]
+  }
+}
