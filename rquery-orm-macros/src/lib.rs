@@ -420,9 +420,17 @@ struct ConditionalField {
     is_bool: bool,
 }
 
-type ConditionalItem = (bool, proc_macro2::Span, Option<syn::LitStr>);
+type LiteralRuleItem = (bool, proc_macro2::Span, Option<syn::LitStr>);
 
-fn conditional_item(item: NestedMeta) -> Option<ConditionalItem> {
+// Shared only by the two opt-in literal rules; legacy parsing remains independent.
+fn literal_rule_key(ident: &syn::Ident, keys: [&str; 2]) -> Option<bool> {
+    let name = ident.to_string();
+    if name == keys[0] { Some(false) }
+    else if name == keys[1] { Some(true) }
+    else { None }
+}
+
+fn literal_rule_item(item: NestedMeta, keys: [&str; 2]) -> Option<LiteralRuleItem> {
     let NestedMeta::Meta(meta) = item else { return None };
     let path = match &meta {
         Meta::Path(path) => path,
@@ -430,11 +438,7 @@ fn conditional_item(item: NestedMeta) -> Option<ConditionalItem> {
         Meta::NameValue(nv) => &nv.path,
     };
     let ident = path.get_ident()?;
-    let message = match ident.to_string().as_str() {
-        "required_when" => false,
-        "error_required_when" => true,
-        _ => return None,
-    };
+    let message = literal_rule_key(ident, keys)?;
     let span = ident.span();
     let literal = match meta {
         Meta::NameValue(nv) => match nv.lit {
@@ -446,37 +450,30 @@ fn conditional_item(item: NestedMeta) -> Option<ConditionalItem> {
     Some((message, span, literal))
 }
 
-fn malformed_conditional_item(tokens: proc_macro2::TokenStream) -> Option<ConditionalItem> {
+fn malformed_literal_rule_item(tokens: proc_macro2::TokenStream, keys: [&str; 2]) -> Option<LiteralRuleItem> {
     use proc_macro2::TokenTree;
     if let Ok(item) = syn::parse2::<NestedMeta>(tokens.clone()) {
         // Do not enable a valid rule from an otherwise malformed attribute.
-        return conditional_item(item).filter(|(_, _, literal)| literal.is_none());
+        return literal_rule_item(item, keys).filter(|(_, _, literal)| literal.is_none());
     }
     let mut tokens = tokens.into_iter();
     let Some(TokenTree::Ident(ident)) = tokens.next() else { return None };
-    let message = match ident.to_string().as_str() {
-        "required_when" => false,
-        "error_required_when" => true,
-        _ => return None,
-    };
+    let message = literal_rule_key(&ident, keys)?;
     if matches!(tokens.next(), Some(TokenTree::Punct(p)) if p.as_char() == ':') {
         return None;
     }
     Some((message, ident.span(), None))
 }
 
-fn conditional_rule(
+fn literal_rule(
     attrs: &[syn::Attribute],
-    ty: &syn::Type,
-    is_relation: bool,
-    own: &syn::Ident,
-    fields: &[ConditionalField],
-) -> syn::Result<Option<(syn::Ident, Option<String>)>> {
+    keys: [&str; 2],
+) -> syn::Result<Option<(proc_macro2::Span, syn::LitStr, Option<(proc_macro2::Span, syn::LitStr)>)>> {
     use proc_macro2::{Delimiter, TokenStream, TokenTree};
     let mut items = Vec::new();
     for attr in attrs.iter().filter(|a| a.path.is_ident("column")) {
         match attr.parse_meta() {
-            Ok(Meta::List(list)) => items.extend(list.nested.into_iter().filter_map(conditional_item)),
+            Ok(Meta::List(list)) => items.extend(list.nested.into_iter().filter_map(|item| literal_rule_item(item, keys))),
             Ok(_) => {}
             Err(_) => {
                 let mut outer = attr.tokens.clone().into_iter();
@@ -488,17 +485,15 @@ fn conditional_rule(
                 let mut ambiguous = false;
                 for token in group.stream() {
                     if matches!(&token, TokenTree::Punct(p) if matches!(p.as_char(), '<' | '>' | '|')) {
-                        // A direct key followed by '=' is already a definite conditional
+                        // A direct key followed by '=' is already a definite literal-rule
                         // assignment, even if its RHS becomes ambiguous here.
                         let mut prefix = item.clone().into_iter();
                         if let (Some(TokenTree::Ident(ident)), Some(TokenTree::Punct(eq))) =
                             (prefix.next(), prefix.next())
                         {
                             if eq.as_char() == '=' {
-                                match ident.to_string().as_str() {
-                                    "required_when" => items.push((false, ident.span(), None)),
-                                    "error_required_when" => items.push((true, ident.span(), None)),
-                                    _ => {}
+                                if let Some(message) = literal_rule_key(&ident, keys) {
+                                    items.push((message, ident.span(), None));
                                 }
                             }
                         }
@@ -507,13 +502,13 @@ fn conditional_rule(
                         break;
                     }
                     if matches!(&token, TokenTree::Punct(p) if p.as_char() == ',') {
-                        items.extend(malformed_conditional_item(std::mem::take(&mut item)));
+                        items.extend(malformed_literal_rule_item(std::mem::take(&mut item), keys));
                     } else {
                         item.extend(std::iter::once(token));
                     }
                 }
                 if !ambiguous {
-                    items.extend(malformed_conditional_item(item));
+                    items.extend(malformed_literal_rule_item(item, keys));
                 }
             }
         }
@@ -522,8 +517,8 @@ fn conditional_rule(
     // Shape errors first, then duplicates, orphan message, field/type and reference.
     for message in [false, true] {
         if let Some((_, span, _)) = items.iter().find(|(m, _, lit)| *m == message && lit.is_none()) {
-            let text = if message { "error_required_when requires a string literal" }
-                       else { "required_when requires a string literal" };
+            let key = if message { keys[1] } else { keys[0] };
+            let text = format!("{} requires a string literal", key);
             return Err(syn::Error::new(*span, text));
         }
     }
@@ -532,15 +527,28 @@ fn conditional_rule(
     for (is_message, span, literal) in items {
         let slot = if is_message { &mut message } else { &mut rule };
         if slot.is_some() {
-            let text = if is_message { "duplicate error_required_when" } else { "duplicate required_when" };
+            let text = format!("duplicate {}", if is_message { keys[1] } else { keys[0] });
             return Err(syn::Error::new(span, text));
         }
         *slot = Some((span, literal.expect("shape checked")));
     }
     let Some((span, literal)) = rule else {
         if let Some((span, _)) = message {
-            return Err(syn::Error::new(span, "error_required_when requires required_when"));
+            return Err(syn::Error::new(span, format!("{} requires {}", keys[1], keys[0])));
         }
+        return Ok(None);
+    };
+    Ok(Some((span, literal, message)))
+}
+
+fn conditional_rule(
+    attrs: &[syn::Attribute],
+    ty: &syn::Type,
+    is_relation: bool,
+    own: &syn::Ident,
+    fields: &[ConditionalField],
+) -> syn::Result<Option<(syn::Ident, Option<String>)>> {
+    let Some((span, literal, message)) = literal_rule(attrs, ["required_when", "error_required_when"])? else {
         return Ok(None);
     };
     if is_relation {
@@ -572,125 +580,12 @@ fn conditional_rule(
 }
 
 // VAL-001-08a: independently recognize a named synchronous callback.
-type CustomItem = (bool, proc_macro2::Span, Option<syn::LitStr>);
-
-fn custom_item(item: NestedMeta) -> Option<CustomItem> {
-    let NestedMeta::Meta(meta) = item else { return None };
-    let path = match &meta {
-        Meta::Path(path) => path,
-        Meta::List(list) => &list.path,
-        Meta::NameValue(nv) => &nv.path,
-    };
-    let ident = path.get_ident()?;
-    let message = match ident.to_string().as_str() {
-        "custom" => false,
-        "error_custom" => true,
-        _ => return None,
-    };
-    let span = ident.span();
-    let literal = match meta {
-        Meta::NameValue(nv) => match nv.lit {
-            Lit::Str(s) if s.suffix().is_empty() => Some(s),
-            _ => None,
-        },
-        _ => None,
-    };
-    Some((message, span, literal))
-}
-
-fn malformed_custom_item(tokens: proc_macro2::TokenStream) -> Option<CustomItem> {
-    use proc_macro2::TokenTree;
-    if let Ok(item) = syn::parse2::<NestedMeta>(tokens.clone()) {
-        // Do not enable a valid rule from an otherwise malformed attribute.
-        return custom_item(item).filter(|(_, _, literal)| literal.is_none());
-    }
-    let mut tokens = tokens.into_iter();
-    let Some(TokenTree::Ident(ident)) = tokens.next() else { return None };
-    let message = match ident.to_string().as_str() {
-        "custom" => false,
-        "error_custom" => true,
-        _ => return None,
-    };
-    if matches!(tokens.next(), Some(TokenTree::Punct(p)) if p.as_char() == ':') {
-        return None;
-    }
-    Some((message, ident.span(), None))
-}
-
 fn custom_rule(
     attrs: &[syn::Attribute],
     ty: &syn::Type,
     is_relation: bool,
 ) -> syn::Result<Option<(syn::Path, Option<String>)>> {
-    use proc_macro2::{Delimiter, TokenStream, TokenTree};
-    let mut items = Vec::new();
-    for attr in attrs.iter().filter(|a| a.path.is_ident("column")) {
-        match attr.parse_meta() {
-            Ok(Meta::List(list)) => items.extend(list.nested.into_iter().filter_map(custom_item)),
-            Ok(_) => {}
-            Err(_) => {
-                let mut outer = attr.tokens.clone().into_iter();
-                let group = match (outer.next(), outer.next()) {
-                    (Some(TokenTree::Group(g)), None) if g.delimiter() == Delimiter::Parenthesis => g,
-                    _ => continue,
-                };
-                let mut item = TokenStream::new();
-                let mut ambiguous = false;
-                for token in group.stream() {
-                    if matches!(&token, TokenTree::Punct(p) if matches!(p.as_char(), '<' | '>' | '|')) {
-                        // A direct key followed by '=' is already a definite custom
-                        // assignment, even if its RHS becomes ambiguous here.
-                        let mut prefix = item.clone().into_iter();
-                        if let (Some(TokenTree::Ident(ident)), Some(TokenTree::Punct(eq))) =
-                            (prefix.next(), prefix.next())
-                        {
-                            if eq.as_char() == '=' {
-                                match ident.to_string().as_str() {
-                                    "custom" => items.push((false, ident.span(), None)),
-                                    "error_custom" => items.push((true, ident.span(), None)),
-                                    _ => {}
-                                }
-                            }
-                        }
-                        // Do not scan beyond an uncertain top-level boundary.
-                        ambiguous = true;
-                        break;
-                    }
-                    if matches!(&token, TokenTree::Punct(p) if p.as_char() == ',') {
-                        items.extend(malformed_custom_item(std::mem::take(&mut item)));
-                    } else {
-                        item.extend(std::iter::once(token));
-                    }
-                }
-                if !ambiguous {
-                    items.extend(malformed_custom_item(item));
-                }
-            }
-        }
-    }
-
-    // Shape errors first, then duplicates, orphan message, field/type and reference.
-    for message in [false, true] {
-        if let Some((_, span, _)) = items.iter().find(|(m, _, lit)| *m == message && lit.is_none()) {
-            let text = if message { "error_custom requires a string literal" }
-                       else { "custom requires a string literal" };
-            return Err(syn::Error::new(*span, text));
-        }
-    }
-    let mut rule = None;
-    let mut message = None;
-    for (is_message, span, literal) in items {
-        let slot = if is_message { &mut message } else { &mut rule };
-        if slot.is_some() {
-            let text = if is_message { "duplicate error_custom" } else { "duplicate custom" };
-            return Err(syn::Error::new(span, text));
-        }
-        *slot = Some((span, literal.expect("shape checked")));
-    }
-    let Some((span, literal)) = rule else {
-        if let Some((span, _)) = message {
-            return Err(syn::Error::new(span, "error_custom requires custom"));
-        }
+    let Some((span, literal, message)) = literal_rule(attrs, ["custom", "error_custom"])? else {
         return Ok(None);
     };
     if is_relation {
