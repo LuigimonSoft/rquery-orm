@@ -625,3 +625,50 @@ async fn mssql_linq03a_count_any_native() -> anyhow::Result<()> {
     let db = connect_mssql("localhost", 1433, "tempdb", "sa", "YourStrong!Passw0rd").await?;
     linq03a_native::verify(db, rquery_orm::SqlDialect::Mssql).await
 }
+
+#[derive(Entity, Debug)]
+#[table(name = "ProjectionProbe")]
+struct ProjectionProbeServer {
+    #[key(name = "ProbeId")] id: i32,
+    #[column(name = "DisplayName")] name: String,
+    #[column(name = "OptionalName")] optional: Option<String>,
+    #[column(name = "Large")] large: i64,
+    #[column(name = "Flag")] flag: bool,
+    #[column(name = "OptionalId")] optional_id: Option<i32>,
+    #[column(name = "OptionalLarge")] optional_large: Option<i64>,
+    #[column(name = "OptionalFlag")] optional_flag: Option<bool>,
+}
+#[derive(rquery_orm::Projection, Debug, PartialEq)]
+#[projection(entity = ProjectionProbeServer)]
+struct ProjectionServerDto {
+    id:i32, #[projection(source=name)] title:String, optional:Option<String>, large:i64, flag:bool,
+    optional_id:Option<i32>, optional_large:Option<i64>, optional_flag:Option<bool>,
+}
+#[derive(Entity, Debug)]
+#[table(name = "ProjectionProbe")]
+struct ProjectionWrongLarge {
+    #[key(name = "ProbeId")] id:i32,
+    #[column(name = "Large")] large:i32,
+}
+#[derive(rquery_orm::Projection, Debug)]
+#[projection(entity = ProjectionWrongLarge)]
+struct ProjectionWrongLargeDto { large:i32 }
+
+#[tokio::test]
+#[ignore]
+async fn mssql_linq01a_projected_owned_dto() -> anyhow::Result<()> {
+    use rquery_orm::query::{OrderColumns,ProjectionError};
+    anyhow::ensure!(std::env::var("GITHUB_ACTIONS").as_deref()==Ok("true"),"requires isolated GitHub Actions service");
+    let db=connect_mssql("localhost",1433,"tempdb","sa","YourStrong!Passw0rd").await?;
+    let repo=GenericRepository::<ProjectionProbeServer>::new(db);
+    let values=repo.Select().Where(col!("ProjectionProbe.ProbeId").lt(rquery_orm::val!(3)))
+        .OrderByAsc(ProjectionProbeServer::columns().id)?.Top(2).Select::<ProjectionServerDto>()?.to_list_async().await?;
+    assert_eq!(values,vec![ProjectionServerDto{id:1,title:"Ana".into(),optional:Some("A".into()),large:3000000001,flag:true,optional_id:Some(11),optional_large:Some(4000000001),optional_flag:Some(false)},ProjectionServerDto{id:2,title:"Beto".into(),optional:None,large:-3000000001,flag:false,optional_id:None,optional_large:None,optional_flag:None}]);
+    let first=repo.Select().Where(col!("ProjectionProbe.ProbeId").gt(rquery_orm::val!(2)))
+        .OrderByAsc(ProjectionProbeServer::columns().id)?.Top(3).Select::<ProjectionServerDto>()?.to_single_async().await?;
+    assert_eq!(first.map(|r|r.id),Some(3));
+    assert!(matches!(repo.Select().Where(condition!(ProjectionProbeServer::id == 4)).Select::<ProjectionServerDto>()?.to_list_async().await,Err(ProjectionError::UnexpectedNull)));
+    let wrong=GenericRepository::<ProjectionWrongLarge>::new(connect_mssql("localhost",1433,"tempdb","sa","YourStrong!Passw0rd").await?);
+    assert!(matches!(wrong.Select().Where(condition!(ProjectionWrongLarge::id == 1)).Select::<ProjectionWrongLargeDto>()?.to_list_async().await,Err(ProjectionError::TypeMismatch)));
+    Ok(())
+}

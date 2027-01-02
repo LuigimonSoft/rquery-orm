@@ -69,7 +69,7 @@ jobs:
           docker exec mssql /opt/mssql-tools18/bin/sqlcmd -S localhost -C -U sa -P "YourStrong!Passw0rd" -d tempdb -b -i /tmp/mssql_lookup_setup.sql
           PGPASSWORD=YourStrong!Passw0rd psql -h localhost -U postgres -d tempdb -v ON_ERROR_STOP=1 -f tests/pg_lookup_setup.sql
       - name: Run tests
-        run: cargo llvm-cov --no-report --remap-path-prefix --locked --lib --test unit_entity --test unit_query --test unit_validation --test linq04a_legacy --test linq04a_behavior --test linq03a_legacy
+        run: cargo llvm-cov --no-report --remap-path-prefix --locked --lib --test unit_entity --test unit_query --test unit_validation --test linq04a_legacy --test linq04a_behavior --test linq03a_legacy --test linq01a_legacy --test linq01a_behavior
       - name: Run ignored tests
         run: cargo llvm-cov --no-report --remap-path-prefix --locked --test it_mssql --test it_pg -- --ignored
       - name: Run native scalar shape contracts
@@ -323,6 +323,43 @@ jobs:
         with:
           name: linq04a-integration
           path: ${{ runner.temp }}/linq04a-integration
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: LINQ01a typed projection tests
+        id: typed_projection_regression
+        timeout-minutes: 18
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/linq01a-integration"
+          mkdir "$evidence"
+          cargo test --locked --test linq01a_legacy -- --test-threads=1 --color never 2>&1 | tee "$evidence/legacy.log"
+          cargo test --locked --test linq01a_behavior -- --test-threads=1 --color never 2>&1 | tee "$evidence/behavior.log"
+          python3 - "$evidence" <<'PY'
+          import json, re, sys
+          from pathlib import Path
+          m = json.loads(Path("tests/linq01a_matrix.json").read_text())
+          for label, count in (("legacy", 1), ("behavior", 14)):
+              expected = sorted(m["ci_roster"][label])
+              log = (Path(sys.argv[1]) / (label + ".log")).read_text()
+              rows = re.findall(r"^test ([A-Za-z0-9_]+) \.\.\. (.+)$", log, re.M)
+              suffix = " test" if count == 1 else " tests"
+              if (len(expected) != count or len(set(expected)) != count or len(rows) != count
+                  or sorted(rows) != [(x, "ok") for x in expected]
+                  or re.findall(r"^running (\d+)" + suffix + "$", log, re.M) != [str(count)]
+                  or len(re.findall(r"^test result: ok\. " + str(count) + r" passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in \d+(?:\.\d+)?s$", log, re.M)) != 1):
+                  raise SystemExit("LINQ01a test roster mismatch")
+          PY
+          python3 tests/linq01a_diagnostics.py --evidence-dir "$evidence/diagnostics" 2>&1 | tee "$evidence/diagnostics.log"
+          test "$(grep -Fxc 'LINQ01a diagnostics: 22/22 PASS, 3 compile-positive, 19 compile-negative' "$evidence/diagnostics.log")" -eq 1
+          echo 'LINQ01a: 1 legacy, 14 projected behavior and 22 compile fixtures PASS.'
+      - name: Upload typed projection evidence
+        if: ${{ always() && (steps.typed_projection_regression.outcome == 'success' || steps.typed_projection_regression.outcome == 'failure') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: linq01a-integration
+          path: ${{ runner.temp }}/linq01a-integration
           if-no-files-found: error
           retention-days: 7
 

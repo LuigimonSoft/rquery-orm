@@ -1848,3 +1848,78 @@ pub fn entity(input: TokenStream) -> TokenStream {
 
     TokenStream::from(expanded)
 }
+
+struct ProjectionEntityArg(syn::Path);
+impl syn::parse::Parse for ProjectionEntityArg {
+    fn parse(input: syn::parse::ParseStream<'_>) -> syn::Result<Self> {
+        let key: syn::Ident = input.parse()?;
+        if key != "entity" { return Err(syn::Error::new(key.span(),"expected projection(entity = EntityPath)")); }
+        input.parse::<syn::Token![=]>()?;
+        let path: syn::Path = input.parse()?;
+        if !input.is_empty() || path.segments.iter().any(|s| !matches!(&s.arguments,syn::PathArguments::None)) {
+            return Err(syn::Error::new_spanned(path,"expected plain entity type path"));
+        }
+        Ok(Self(path))
+    }
+}
+struct ProjectionSourceArg(syn::Ident);
+impl syn::parse::Parse for ProjectionSourceArg {
+    fn parse(input:syn::parse::ParseStream<'_>)->syn::Result<Self> {
+        let key:syn::Ident=input.parse()?;
+        if key!="source" { return Err(syn::Error::new(key.span(),"expected projection(source = field)")); }
+        input.parse::<syn::Token![=]>()?;
+        let source:syn::Ident=input.parse()?;
+        if !input.is_empty() { return Err(syn::Error::new(source.span(),"expected direct source field")); }
+        Ok(Self(source))
+    }
+}
+#[proc_macro_derive(Projection, attributes(projection))]
+pub fn projection_derive(input:TokenStream)->TokenStream {
+    let input=parse_macro_input!(input as DeriveInput);
+    expand_projection(input).unwrap_or_else(syn::Error::into_compile_error).into()
+}
+fn expand_projection(input:DeriveInput)->syn::Result<proc_macro2::TokenStream> {
+    if !input.generics.params.is_empty() || input.generics.where_clause.is_some() {
+        return Err(syn::Error::new_spanned(&input.generics,"projection does not support generic DTOs"));
+    }
+    let name=&input.ident;
+    let attrs:Vec<_>=input.attrs.iter().filter(|a|a.path.is_ident("projection")).collect();
+    if attrs.len()!=1 { return Err(syn::Error::new_spanned(name,"projection requires exactly one entity attribute")); }
+    let entity=attrs[0].parse_args::<ProjectionEntityArg>()?.0;
+    let fields=match &input.data {
+        Data::Struct(data)=>match &data.fields {
+            Fields::Named(f) if !f.named.is_empty()=>&f.named,
+            _=>return Err(syn::Error::new_spanned(name,"projection requires a nonempty named struct")),
+        },
+        _=>return Err(syn::Error::new_spanned(name,"projection requires a nonempty named struct")),
+    };
+    let mut seen=std::collections::HashSet::new();
+    let mut descriptors=Vec::new();
+    let mut values=Vec::new();
+    for (index,field) in fields.iter().enumerate() {
+        let ident=field.ident.as_ref().ok_or_else(||syn::Error::new_spanned(field,"named DTO field required"))?;
+        let attrs:Vec<_>=field.attrs.iter().filter(|a|a.path.is_ident("projection")).collect();
+        if attrs.len()>1 { return Err(syn::Error::new_spanned(ident,"duplicate projection source attribute")); }
+        let source=if let Some(attr)=attrs.first() { attr.parse_args::<ProjectionSourceArg>()?.0 } else { ident.clone() };
+        if !seen.insert(source.to_string()) { return Err(syn::Error::new_spanned(source,"duplicate projection source field")); }
+        let ty=&field.ty;
+        let alias=syn::LitStr::new(&format!("rq_proj_{index}"),ident.span());
+        descriptors.push(quote! {{
+            let _:fn(&#entity)->*const #ty=|entity|::core::ptr::addr_of!(entity.#source);
+            columns.#source
+        }});
+        values.push(quote! { #ident: <#ty as ::rquery_orm::query::ProjectionScalar>::__decode(row,#alias)? });
+    }
+    Ok(quote! {
+        impl ::rquery_orm::Projection for #name {
+            type Entity=#entity;
+            fn __columns()->::std::vec::Vec<::rquery_orm::query::OrderColumn<Self::Entity>> {
+                let columns=<#entity as ::rquery_orm::query::OrderColumns>::columns();
+                ::std::vec![#(#descriptors),*]
+            }
+            fn __decode(row:&::rquery_orm::query::ProjectionRow<'_>)->::std::result::Result<Self,::rquery_orm::query::ProjectionError> {
+                Ok(Self{#(#values),*})
+            }
+        }
+    })
+}

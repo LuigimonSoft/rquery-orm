@@ -924,18 +924,22 @@ where
     }
 
     fn render_sql(&self) -> (String, Vec<SqlParam>) {
+        self.render_sql_selection("*")
+    }
+
+    fn render_sql_selection(&self, selection: &str) -> (String, Vec<SqlParam>) {
         let mut params = Vec::new();
         let mut sql = String::new();
         match self.dialect {
             SqlDialect::Mssql => {
                 if let Some(n) = self.top {
-                    sql.push_str(&format!("SELECT TOP({}) * FROM {}", n, self.table));
+                    sql.push_str(&format!("SELECT TOP({}) {} FROM {}", n, selection, self.table));
                 } else {
-                    sql.push_str(&format!("SELECT * FROM {}", self.table));
+                    sql.push_str(&format!("SELECT {} FROM {}", selection, self.table));
                 }
             }
             SqlDialect::Postgres | SqlDialect::Sqlite => {
-                sql.push_str(&format!("SELECT * FROM {}", self.table));
+                sql.push_str(&format!("SELECT {} FROM {}", selection, self.table));
             }
         }
         for j in &self.joins {
@@ -986,13 +990,25 @@ where
         if (self.dialect == SqlDialect::Sqlite) != matches!(db.as_ref(), DatabaseRef::Sqlite(_)) {
             anyhow::bail!("SQLite query dialect and database backend do not match");
         }
-        match db.as_ref() {
+        if matches!(db.as_ref(), DatabaseRef::Sqlite(_)) && !T::supports_sqlite() {
+            return Err(crate::SqliteQueryError::MappingNotEnabled.into());
+        }
+        Self::execute_rows(db.as_ref(), sql, params,
+            |row| T::from_row_sqlite(&crate::SqliteRow::from_owned(row)),
+            T::from_row_ms, T::from_row_pg).await
+    }
+
+    // Shared private driver dispatch; existing entity mapping remains unchanged.
+    async fn execute_rows<U>(
+        db: &DatabaseRef, sql: String, params: Vec<SqlParam>,
+        map_sqlite: impl Fn(&crate::sqlite_mapping::OwnedSqliteRow) -> Result<U>,
+        map_ms: impl Fn(&tiberius::Row) -> Result<U>,
+        map_pg: impl Fn(&tokio_postgres::Row) -> Result<U>,
+    ) -> Result<Vec<U>> {
+        match db {
             DatabaseRef::Sqlite(conn) => {
-                if !T::supports_sqlite() {
-                    return Err(crate::SqliteQueryError::MappingNotEnabled.into());
-                }
                 let rows = conn.query_rows(sql, params).await?;
-                rows.iter().map(|row| T::from_row_sqlite(&crate::SqliteRow::from_owned(row))).collect()
+                rows.iter().map(map_sqlite).collect()
             }
             DatabaseRef::Mssql(conn) => {
                 let mut guard = conn.lock().await;
@@ -1017,7 +1033,7 @@ where
                 let mut out = Vec::new();
                 while let Some(item) = stream.try_next().await? {
                     if let Some(row) = item.into_row() {
-                        out.push(T::from_row_ms(&row)?);
+                        out.push(map_ms(&row)?);
                     }
                 }
                 Ok(out)
@@ -1044,7 +1060,7 @@ where
                 let rows = pg.query(&sql, &refs[..]).await?;
                 let mut out = Vec::new();
                 for row in rows {
-                    out.push(T::from_row_pg(&row)?);
+                    out.push(map_pg(&row)?);
                 }
                 Ok(out)
             }
@@ -1120,3 +1136,6 @@ where
         }).await
     }
 }
+
+mod projection;
+pub use projection::{Projection, ProjectedQuery, ProjectionError, ProjectionRow, ProjectionScalar};
