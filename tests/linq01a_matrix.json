@@ -1,0 +1,144 @@
+{
+  "baseline": "2543073c6c8908ec94884d7313058e8b7a8dd142",
+  "historical": {
+    "h01_derive_import": "compile failure unresolved Projection import only",
+    "h02_select_reference": "compile failure Query<Probe>::Select missing only; historic-only fixture, not future acceptance",
+    "linq01a_legacy": "positive legacy cargo test control"
+  },
+  "future_compile": {
+    "c01_direct": {
+      "outcome": "PASS",
+      "reason": "accept exact eight types"
+    },
+    "c02_alias": {
+      "outcome": "PASS",
+      "reason": "accept semantic equivalent alias types and field renames"
+    },
+    "c03_cross_module": {
+      "outcome": "PASS",
+      "reason": "accept public cross-module field; entity path support requires review"
+    },
+    "c04_missing_entity": {
+      "outcome": "FAIL",
+      "reason": "reject missing entity attribute"
+    },
+    "c05_unknown_source": {
+      "outcome": "FAIL",
+      "reason": "reject unknown field"
+    },
+    "c06_wrong_entity": {
+      "outcome": "FAIL",
+      "reason": "reject wrong query entity"
+    },
+    "c07_private_source": {
+      "outcome": "FAIL",
+      "reason": "reject inaccessible source"
+    },
+    "c08_relation_field": {
+      "outcome": "FAIL",
+      "reason": "reject relation field"
+    },
+    "c09_empty_struct": {
+      "outcome": "FAIL",
+      "reason": "reject empty struct"
+    },
+    "c10_tuple_struct": {
+      "outcome": "FAIL",
+      "reason": "reject tuple struct"
+    },
+    "c11_enum": {
+      "outcome": "FAIL",
+      "reason": "reject enum"
+    },
+    "c12_generic_struct": {
+      "outcome": "FAIL",
+      "reason": "reject generic struct"
+    },
+    "c13_duplicate_source": {
+      "outcome": "FAIL",
+      "reason": "reject repeated source Rust identity"
+    },
+    "c14_duplicate_attribute": {
+      "outcome": "FAIL",
+      "reason": "reject repeated source attribute"
+    },
+    "c15_wrong_type": {
+      "outcome": "FAIL",
+      "reason": "reject mismatch i32 vs i64"
+    },
+    "c16_option_mismatch": {
+      "outcome": "FAIL",
+      "reason": "reject nullable/required mismatch"
+    },
+    "c17a_decimal": {
+      "outcome": "FAIL",
+      "reason": "reject unsupported Decimal despite exact type"
+    },
+    "c17b_date": {
+      "outcome": "FAIL",
+      "reason": "reject unsupported date despite exact type"
+    },
+    "c17c_nested_option": {
+      "outcome": "FAIL",
+      "reason": "reject nested Option; direct source type also differs; dedicated equality control pending feasibility"
+    },
+    "c18_union": {
+      "outcome": "FAIL",
+      "reason": "reject union"
+    },
+    "c19_sql_alias_not_source": {
+      "outcome": "FAIL",
+      "reason": "reject mapped SQL name instead of source Rust field"
+    },
+    "c20_no_deref_coercion": {
+      "outcome": "FAIL",
+      "reason": "manual opt-in compatible metadata, Box<i32> source vs i32 DTO must fail exact semantic type witness E0308; no deref coercion"
+    }
+  },
+  "future_sql": {
+    "S01-S03": "exact SQL strings/parameter vectors",
+    "S04-S06": "legacy/no limit/Top0 exact",
+    "S07": "NegativeLimit (test currently error-only; tighten variant after API review)",
+    "S08-S10": "table mismatch, joins, raw order with compound precedence",
+    "S11": "unsupported ordinary mapped identifier fixture",
+    "S12": "empty metadata bridge",
+    "S13": "unknown metadata bridge",
+    "S14": "ambiguous casefold mapped name fixture",
+    "S15": "ignored mapped metadata fixture",
+    "S16": "duplicate resolved metadata; distinct source names collision precedence"
+  },
+  "future_behavior": {
+    "B01": "SQLite subset rename, filter, order unselected field, Top2",
+    "B02": "all eight types present and NULL, owned values",
+    "B03-B05": "ordered single, empty list and optional single, Top0",
+    "B06-B07": "required null and wrong type whole-list failure; current test error only; normalize category after review",
+    "B08": "missing/duplicate alias mapping failure, no None substitution; prospective only until generated bridge API exists",
+    "B09-B10": "missing database and configured backend mismatch even Top0",
+    "B11": "SQLite opt-in requirement before Top0, concrete fixture",
+    "B12": "Top0 no driver query after full validation, empty database fixture",
+    "B13": "PG and MSSQL real local existing service equivalent selected rows, nullable values, required NULL and invalid/missing alias tests; prospective only until fixture binding approved"
+  },
+  "status": "GREEN candidate offline only. Historical legacy PASS and H01 exact E0432 admitted; H02 diagnostic message mismatch unaccepted and historical run INCOMPLETE, no retry. Prospective 14 behavior tests, 22 future UI fixtures, SQLite unit B08 alias/NULL/type controls, PG/MS local existing ignored B13 tests NotRun. Native backend type/error behavior requires independent source review and CI.",
+  "green_base": "d21c879c67566f582ab602ebaf8b466d5ac3b296",
+  "ci_roster": {
+    "legacy": [
+      "historical_legacy_reference"
+    ],
+    "behavior": [
+      "s01_s03_exact_rendering",
+      "s04_s06_no_order_or_limit_legacy_and_zero",
+      "s07_negative_limit",
+      "s08_s10_table_join_raw_order",
+      "b01_subset_rename_filter_unselected_order_limit",
+      "b02_all_allowed_types_owned_and_null",
+      "b03_b04_b05_single_empty_and_zero",
+      "b06_b07_required_null_and_type_failure_abort_list",
+      "b09_b10_backend_and_missing_db_before_top_zero",
+      "b11_sqlite_opt_in_before_top_zero",
+      "b12_zero_no_driver_query_after_validation",
+      "s11_s14_s15_mapped_metadata_rejections",
+      "b01_invalid_unselected_value_is_not_materialized_and_single_clamps",
+      "s12_s13_s16_checked_metadata_bridge"
+    ]
+  }
+}

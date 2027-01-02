@@ -22,3 +22,6 @@ pub use sqlite::{SqliteBatchError, SqliteConnection, SqliteConnectionError, Sqli
 pub use repository::{Crud, QueryExecutor, Repository};
 
 pub use rquery_orm_macros::Entity; // derive macro
+
+pub use query::{Projection, ProjectedQuery};
+pub use rquery_orm_macros::Projection;
