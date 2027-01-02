@@ -978,7 +978,9 @@ fn numeric_rules(
 #[proc_macro_derive(Entity, attributes(table, column, key, relation))]
 pub fn entity(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
+    let struct_vis = input.vis.clone();
     let struct_name = input.ident;
+    let order_helper = quote::format_ident!("__RqueryOrderColumnsFor{}", struct_name);
 
     // table attributes
     let mut table_name = struct_name.to_string();
@@ -1019,6 +1021,8 @@ pub fn entity(input: TokenStream) -> TokenStream {
     let mut from_sqlite_fields = Vec::new();
     let mut from_sqlite_fields_with_prefix = Vec::new();
     let mut assoc_consts = Vec::new();
+    let mut order_fields = Vec::new();
+    let mut order_values = Vec::new();
     let mut insert_stmts = Vec::new();
     let mut sqlite_insert_stmts = Vec::new();
     let mut sqlite_update_stmts = Vec::new();
@@ -1044,6 +1048,7 @@ pub fn entity(input: TokenStream) -> TokenStream {
                     comparison_type: validation_type(&field.ty),
                 })).collect();
             for field in fields_named.named {
+                let field_vis = field.vis.clone();
                 let ident = field.ident.unwrap();
                 let ty = field.ty.clone();
 
@@ -1380,6 +1385,8 @@ pub fn entity(input: TokenStream) -> TokenStream {
 
                 // push associated const for this column
                 assoc_consts.push(quote! { pub const #ident: &'static str = #col_name_lit_inner; });
+                order_fields.push(quote! { #field_vis #ident: ::rquery_orm::query::OrderColumn<#struct_name> });
+                order_values.push(quote! { #ident: ::rquery_orm::query::OrderColumn::__from_mapped_name(#col_name_lit_inner) });
 
                 if ignore && !is_key {
                     from_sqlite_fields.push(quote! { #ident: ::std::default::Default::default() });
@@ -1823,6 +1830,20 @@ pub fn entity(input: TokenStream) -> TokenStream {
         }
 
         #(#key_trait_impls)*
+
+        const _: () = {
+            // The associated type is lexically scoped to this derive; only
+            // the original entity/field visibility is exposed.
+            #struct_vis struct #order_helper {
+                #(#order_fields),*
+            }
+            impl ::rquery_orm::query::OrderColumns for #struct_name {
+                type Columns = #order_helper;
+                fn columns() -> Self::Columns {
+                    #order_helper { #(#order_values),* }
+                }
+            }
+        };
     };
 
     TokenStream::from(expanded)
