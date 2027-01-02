@@ -1,0 +1,14 @@
+{
+  "probe": "SELECT id, label FROM rquery_tx_probe ORDER BY id",
+  "expected_initial": [[1, "baseline"]],
+  "TX-COMMIT": {
+    "orm_inserts": [[10, "first"], [11, "second"]],
+    "expected_public_result": "ok",
+    "expected_rows": [[1, "baseline"], [10, "first"], [11, "second"]]
+  },
+  "TX-ROLLBACK": {
+    "orm_inserts": [[20, "must-not-persist"], [1, "must-not-overwrite"]],
+    "expected_public_result": "duplicate_key_error",
+    "expected_rows": [[1, "baseline"], [10, "first"], [11, "second"]]
+  }
+}
