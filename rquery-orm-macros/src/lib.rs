@@ -420,9 +420,17 @@ struct ConditionalField {
     is_bool: bool,
 }
 
-type ConditionalItem = (bool, proc_macro2::Span, Option<syn::LitStr>);
+type LiteralRuleItem = (bool, proc_macro2::Span, Option<syn::LitStr>);
 
-fn conditional_item(item: NestedMeta) -> Option<ConditionalItem> {
+// Shared only by the two opt-in literal rules; legacy parsing remains independent.
+fn literal_rule_key(ident: &syn::Ident, keys: [&str; 2]) -> Option<bool> {
+    let name = ident.to_string();
+    if name == keys[0] { Some(false) }
+    else if name == keys[1] { Some(true) }
+    else { None }
+}
+
+fn literal_rule_item(item: NestedMeta, keys: [&str; 2]) -> Option<LiteralRuleItem> {
     let NestedMeta::Meta(meta) = item else { return None };
     let path = match &meta {
         Meta::Path(path) => path,
@@ -430,11 +438,7 @@ fn conditional_item(item: NestedMeta) -> Option<ConditionalItem> {
         Meta::NameValue(nv) => &nv.path,
     };
     let ident = path.get_ident()?;
-    let message = match ident.to_string().as_str() {
-        "required_when" => false,
-        "error_required_when" => true,
-        _ => return None,
-    };
+    let message = literal_rule_key(ident, keys)?;
     let span = ident.span();
     let literal = match meta {
         Meta::NameValue(nv) => match nv.lit {
@@ -446,37 +450,30 @@ fn conditional_item(item: NestedMeta) -> Option<ConditionalItem> {
     Some((message, span, literal))
 }
 
-fn malformed_conditional_item(tokens: proc_macro2::TokenStream) -> Option<ConditionalItem> {
+fn malformed_literal_rule_item(tokens: proc_macro2::TokenStream, keys: [&str; 2]) -> Option<LiteralRuleItem> {
     use proc_macro2::TokenTree;
     if let Ok(item) = syn::parse2::<NestedMeta>(tokens.clone()) {
         // Do not enable a valid rule from an otherwise malformed attribute.
-        return conditional_item(item).filter(|(_, _, literal)| literal.is_none());
+        return literal_rule_item(item, keys).filter(|(_, _, literal)| literal.is_none());
     }
     let mut tokens = tokens.into_iter();
     let Some(TokenTree::Ident(ident)) = tokens.next() else { return None };
-    let message = match ident.to_string().as_str() {
-        "required_when" => false,
-        "error_required_when" => true,
-        _ => return None,
-    };
+    let message = literal_rule_key(&ident, keys)?;
     if matches!(tokens.next(), Some(TokenTree::Punct(p)) if p.as_char() == ':') {
         return None;
     }
     Some((message, ident.span(), None))
 }
 
-fn conditional_rule(
+fn literal_rule(
     attrs: &[syn::Attribute],
-    ty: &syn::Type,
-    is_relation: bool,
-    own: &syn::Ident,
-    fields: &[ConditionalField],
-) -> syn::Result<Option<(syn::Ident, Option<String>)>> {
+    keys: [&str; 2],
+) -> syn::Result<Option<(proc_macro2::Span, syn::LitStr, Option<(proc_macro2::Span, syn::LitStr)>)>> {
     use proc_macro2::{Delimiter, TokenStream, TokenTree};
     let mut items = Vec::new();
     for attr in attrs.iter().filter(|a| a.path.is_ident("column")) {
         match attr.parse_meta() {
-            Ok(Meta::List(list)) => items.extend(list.nested.into_iter().filter_map(conditional_item)),
+            Ok(Meta::List(list)) => items.extend(list.nested.into_iter().filter_map(|item| literal_rule_item(item, keys))),
             Ok(_) => {}
             Err(_) => {
                 let mut outer = attr.tokens.clone().into_iter();
@@ -488,17 +485,15 @@ fn conditional_rule(
                 let mut ambiguous = false;
                 for token in group.stream() {
                     if matches!(&token, TokenTree::Punct(p) if matches!(p.as_char(), '<' | '>' | '|')) {
-                        // A direct key followed by '=' is already a definite conditional
+                        // A direct key followed by '=' is already a definite literal-rule
                         // assignment, even if its RHS becomes ambiguous here.
                         let mut prefix = item.clone().into_iter();
                         if let (Some(TokenTree::Ident(ident)), Some(TokenTree::Punct(eq))) =
                             (prefix.next(), prefix.next())
                         {
                             if eq.as_char() == '=' {
-                                match ident.to_string().as_str() {
-                                    "required_when" => items.push((false, ident.span(), None)),
-                                    "error_required_when" => items.push((true, ident.span(), None)),
-                                    _ => {}
+                                if let Some(message) = literal_rule_key(&ident, keys) {
+                                    items.push((message, ident.span(), None));
                                 }
                             }
                         }
@@ -507,13 +502,13 @@ fn conditional_rule(
                         break;
                     }
                     if matches!(&token, TokenTree::Punct(p) if p.as_char() == ',') {
-                        items.extend(malformed_conditional_item(std::mem::take(&mut item)));
+                        items.extend(malformed_literal_rule_item(std::mem::take(&mut item), keys));
                     } else {
                         item.extend(std::iter::once(token));
                     }
                 }
                 if !ambiguous {
-                    items.extend(malformed_conditional_item(item));
+                    items.extend(malformed_literal_rule_item(item, keys));
                 }
             }
         }
@@ -522,8 +517,8 @@ fn conditional_rule(
     // Shape errors first, then duplicates, orphan message, field/type and reference.
     for message in [false, true] {
         if let Some((_, span, _)) = items.iter().find(|(m, _, lit)| *m == message && lit.is_none()) {
-            let text = if message { "error_required_when requires a string literal" }
-                       else { "required_when requires a string literal" };
+            let key = if message { keys[1] } else { keys[0] };
+            let text = format!("{} requires a string literal", key);
             return Err(syn::Error::new(*span, text));
         }
     }
@@ -532,15 +527,28 @@ fn conditional_rule(
     for (is_message, span, literal) in items {
         let slot = if is_message { &mut message } else { &mut rule };
         if slot.is_some() {
-            let text = if is_message { "duplicate error_required_when" } else { "duplicate required_when" };
+            let text = format!("duplicate {}", if is_message { keys[1] } else { keys[0] });
             return Err(syn::Error::new(span, text));
         }
         *slot = Some((span, literal.expect("shape checked")));
     }
     let Some((span, literal)) = rule else {
         if let Some((span, _)) = message {
-            return Err(syn::Error::new(span, "error_required_when requires required_when"));
+            return Err(syn::Error::new(span, format!("{} requires {}", keys[1], keys[0])));
         }
+        return Ok(None);
+    };
+    Ok(Some((span, literal, message)))
+}
+
+fn conditional_rule(
+    attrs: &[syn::Attribute],
+    ty: &syn::Type,
+    is_relation: bool,
+    own: &syn::Ident,
+    fields: &[ConditionalField],
+) -> syn::Result<Option<(syn::Ident, Option<String>)>> {
+    let Some((span, literal, message)) = literal_rule(attrs, ["required_when", "error_required_when"])? else {
         return Ok(None);
     };
     if is_relation {
@@ -569,6 +577,60 @@ fn conditional_rule(
         return Err(syn::Error::new(span, "required_when trigger requires bool"));
     }
     Ok(Some((trigger.ident.clone(), message.map(|(_, value)| value.value()))))
+}
+
+// VAL-001-08a: independently recognize a named synchronous callback.
+fn custom_rule(
+    attrs: &[syn::Attribute],
+    ty: &syn::Type,
+    is_relation: bool,
+) -> syn::Result<Option<(syn::Path, Option<String>)>> {
+    let Some((span, literal, message)) = literal_rule(attrs, ["custom", "error_custom"])? else {
+        return Ok(None);
+    };
+    if is_relation {
+        return Err(syn::Error::new(span, "custom is not supported on relation fields"));
+    }
+    if !custom_type(ty) {
+        return Err(syn::Error::new(span, "custom requires String, i32, i64, bool or their direct Option forms"));
+    }
+
+    let name = literal.value();
+    let parsed = syn::parse_str::<syn::Path>(&name);
+    let Ok(mut path) = parsed else {
+        return Err(syn::Error::new(span, "custom requires a named function path"));
+    };
+    let names: Vec<_> = path.segments.iter().map(|s| s.ident.to_string()).collect();
+    if path.leading_colon.is_some() || names.is_empty() || names.join("::") != name
+        || names.iter().any(|n| n == "_" || n.starts_with("r#"))
+        || path.segments.iter().any(|s| !matches!(&s.arguments, syn::PathArguments::None)) {
+        return Err(syn::Error::new(span, "custom requires a named function path"));
+    }
+    // Locate Rust's typed assignment diagnostic at the attribute key where possible.
+    for segment in path.segments.iter_mut() {
+        segment.ident.set_span(span);
+    }
+    Ok(Some((path, message.map(|(_, value)| value.value()))))
+}
+
+fn custom_type(ty: &syn::Type) -> bool {
+    use syn::{GenericArgument, PathArguments, Type};
+    fn direct(ty: &Type) -> bool {
+        let Type::Path(p) = ty else { return false };
+        if p.qself.is_some() || p.path.leading_colon.is_some() || p.path.segments.len() != 1 {
+            return false;
+        }
+        let s = &p.path.segments[0];
+        matches!(&s.arguments, PathArguments::None)
+            && matches!(s.ident.to_string().as_str(), "String" | "i32" | "i64" | "bool")
+    }
+    if direct(ty) { return true; }
+    let Type::Path(p) = ty else { return false };
+    if p.qself.is_some() || p.path.leading_colon.is_some() || p.path.segments.len() != 1 { return false; }
+    let s = &p.path.segments[0];
+    if s.ident != "Option" { return false; }
+    let PathArguments::AngleBracketed(args) = &s.arguments else { return false };
+    matches!(args.args.first(), Some(GenericArgument::Type(inner)) if args.args.len() == 1 && direct(inner))
 }
 
 // VAL-001-03a: independent numeric parser; legacy/blank parser stays unchanged.
@@ -857,6 +919,7 @@ pub fn entity(input: TokenStream) -> TokenStream {
     let mut update_where_stmts = Vec::new();
     let mut delete_where_stmts = Vec::new();
     let mut validate_stmts = Vec::new();
+    let mut custom_bindings = Vec::new();
     let mut blank_errors: Option<syn::Error> = None;
     let mut first_key_col = String::new();
     let mut has_identity = false;
@@ -980,6 +1043,14 @@ pub fn entity(input: TokenStream) -> TokenStream {
                     }
                 };
                 let conditional = match conditional_rule(&field.attrs, &ty, is_relation, &ident, &conditional_fields) {
+                    Ok(rule) => rule,
+                    Err(error) => {
+                        if let Some(errors) = &mut blank_errors { errors.combine(error); }
+                        else { blank_errors = Some(error); }
+                        continue;
+                    }
+                };
+                let custom = match custom_rule(&field.attrs, &ty, is_relation) {
                     Ok(rule) => rule,
                     Err(error) => {
                         if let Some(errors) = &mut blank_errors { errors.combine(error); }
@@ -1359,6 +1430,24 @@ pub fn entity(input: TokenStream) -> TokenStream {
                     let message = custom.clone().unwrap_or_else(|| format!("{} {}", field_literal, suffix));
                     Some(quote! { if !(#predicate) { errors.push(#message.to_string()); } })
                 }).collect();
+                let custom_check = if let Some((path, message)) = custom {
+                    let message = message.unwrap_or_else(|| format!("{} fails custom validation", field_literal));
+                    let (arg_type, arg) = if is_string {
+                        (quote! { &str }, quote! { value.as_str() })
+                    } else {
+                        (quote! { &#inner_ty }, quote! { value })
+                    };
+                    // Resolve named callbacks before generated value/errors locals
+                    // can shadow an ordinary unqualified function path.
+                    let binding = syn::Ident::new(
+                        &format!("__rquery_custom_validator_{}", custom_bindings.len()),
+                        proc_macro2::Span::mixed_site(),
+                    );
+                    custom_bindings.push(quote! { let #binding: fn(#arg_type) -> bool = #path; });
+                    quote! {{
+                        if !#binding(#arg) { errors.push(#message.to_string()); }
+                    }}
+                } else { quote! {} };
                 let numeric_checks: Vec<_> = numeric.iter().map(|(index, bound, custom)| {
                     // All bounds already fit the exact field type; compare in that
                     // type, not via a possibly lossy conversion of entity data.
@@ -1390,9 +1479,10 @@ pub fn entity(input: TokenStream) -> TokenStream {
                             #blank_check
                             #one_of_check
                             #(#string_checks)*
+                            #custom_check
                         }
                     } else {
-                        quote! { #(#numeric_checks)* }
+                        quote! { #(#numeric_checks)* #custom_check }
                     };
                     validate_stmts.push(quote! {
                         match &self.#ident {
@@ -1422,11 +1512,13 @@ pub fn entity(input: TokenStream) -> TokenStream {
                         #blank_check
                         #one_of_check
                         #(#string_checks)*
+                        #custom_check
                     });
-                } else if !numeric_checks.is_empty() {
+                } else if !numeric_checks.is_empty() || !custom_check.is_empty() {
                     validate_stmts.push(quote! {
                         let value = &self.#ident;
                         #(#numeric_checks)*
+                        #custom_check
                     });
                 }
             }
@@ -1552,6 +1644,7 @@ pub fn entity(input: TokenStream) -> TokenStream {
 
         impl ::rquery_orm::mapping::Validatable for #struct_name {
             fn validate(&self) -> Result<(), Vec<String>> {
+                #(#custom_bindings)*
                 let mut errors = Vec::new();
                 #(#validate_stmts)*
                 if errors.is_empty() { Ok(()) } else { Err(errors) }
